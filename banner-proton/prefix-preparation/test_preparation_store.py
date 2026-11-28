@@ -326,5 +326,93 @@ except Invalid:
             with patch.object(storage, "MAX_OBJECTS", 2), self.assertRaises(Invalid):
                 self.cache(store)
 
+class MarkerTests(unittest.TestCase):
+    """The writer marker (design: lifecycle 9): 1.0.x requires the old marker exactly."""
+
+    def setUp(self):
+        StorageTests.setUp(self)
+
+    write_json = StorageTests.write_json
+    store = StorageTests.store
+
+    def marker(self):
+        return json.loads((self.store_root / "store.json").read_bytes())
+
+    def set_writer(self, writer):
+        path = self.store_root / "store.json"
+        path.write_text(json.dumps({**storage.MARKER, "writer": writer}))
+
+    def write(self):
+        with self.store() as store, store.locked(self.key):
+            store.write_record("runs", "a.json", {"value": 1})
+
+    def test_opening_and_locking_leave_a_1_0_marker_and_the_first_write_adds_the_writer(self):
+        with self.store() as store:
+            self.assertIsNone(store.writer())
+        with self.store() as store, store.locked(self.key):
+            pass
+        self.assertEqual(self.marker(), storage.MARKER)
+        self.assertFalse(storage.marked(self.store_root))
+        self.write()
+        self.assertEqual(self.marker(), {**storage.MARKER, "writer": storage.VERSION})
+        self.assertTrue(storage.marked(self.store_root))
+        # What 1.0.x does when it opens a store: the marker must equal MARKER.
+        self.assertNotEqual(storage.decode((self.store_root / "store.json").read_bytes()), storage.MARKER)
+        self.assertEqual([name for name in os.listdir(self.store_root) if name.startswith("tmp-")], [])
+
+    def test_every_write_operation_adds_the_writer(self):
+        operations = {
+            "record": lambda store: store.write_record("runs", "a.json", {"value": 1}),
+            "large": lambda store: store.write_new_large("runs", "b.json", {"value": 1}, 4096),
+            "retire": lambda store: store.retire_record("runs", "old.json", "redo-1"),
+            "asset": lambda store: store.cache_asset(self.spec, self.source_root),
+        }
+        for label, operation in operations.items():
+            with self.subTest(label=label):
+                self.store_root = self.root / ("store-" + label)
+                with self.store() as store, store.locked(self.key):
+                    store.write_record("runs", "old.json", {"value": 0})
+                (self.store_root / "store.json").write_text(json.dumps(storage.MARKER))
+                with self.store() as store, store.locked(self.key):
+                    operation(store)
+                self.assertEqual(self.marker()["writer"], storage.VERSION)
+
+    def test_an_older_writer_is_raised_and_a_newer_one_is_only_read(self):
+        self.write()
+        self.set_writer("1.0.9")
+        with self.store() as store, store.locked(self.key):
+            store.write_record("runs", "b.json", {"value": 2})
+        self.assertEqual(self.marker()["writer"], storage.VERSION)
+        newer = str(int(storage.VERSION.split(".")[0]) + 1) + ".0.0"
+        for writer in (newer, "1.10.0"):
+            with self.subTest(writer=writer):
+                self.set_writer(writer)
+                before = (self.store_root / "store.json").read_bytes()
+                with self.store(False) as store:
+                    self.assertEqual(store.read_record("runs", "a.json")[0], {"value": 1})
+                    with self.assertRaisesRegex(Invalid, "newer tool version"):
+                        store.require_writable()
+                    with self.assertRaisesRegex(Invalid, "newer tool version"), store.locked(self.key):
+                        self.fail("locked a store a newer tool wrote")
+                self.assertTrue(storage.marked(self.store_root))
+                self.assertEqual((self.store_root / "store.json").read_bytes(), before)
+
+    def test_a_writer_that_appears_while_locked_stops_the_write(self):
+        with self.store() as store, store.locked(self.key):
+            self.set_writer("99.0.0")
+            with self.assertRaisesRegex(Invalid, "newer tool version"):
+                store.write_record("runs", "a.json", {"value": 1})
+        self.assertFalse((self.store_root / "runs").exists())
+
+    def test_unknown_marker_shapes_are_refused(self):
+        self.write()
+        for value in ({**storage.MARKER, "writer": "x"}, {**storage.MARKER, "writer": 1}, {**storage.MARKER, "other": 1},
+                      {**storage.MARKER, "schema_version": 2, "writer": "1.1.0"}, {"writer": "1.1.0"}):
+            with self.subTest(value=value):
+                (self.store_root / "store.json").write_text(json.dumps(value))
+                with self.assertRaises(Invalid):
+                    self.store(False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,10 @@ from preparation_tool_writer import validate_installation_record
 
 MAX_OBJECTS = 4096
 MARKER = {"schema_version": 1, "application": "droiddeck-prefix-preparation"}
+# 1.1.0 and later add "writer" before their first write: 1.0.x requires MARKER exactly, so it
+# can no longer open the store (design: lifecycle 9). A tool older than the writer only reads.
+WRITER = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\Z", re.ASCII)
+NEWER_WRITER = "store written by a newer tool version"
 COMPONENT = re.compile(r"[a-z0-9][a-z0-9_.-]{0,127}\Z", re.ASCII)
 
 
@@ -57,8 +61,30 @@ def decode(raw):
 
 
 def valid_marker(raw):
+    """The version that wrote the marker as a number tuple, or None for a 1.0.x store."""
     value = decode(raw)
-    require(type(value) is dict and type(value.get("schema_version")) is int and value == MARKER, "unknown store schema")
+    require(type(value) is dict and type(value.get("schema_version")) is int and
+            {name: item for name, item in value.items() if name != "writer"} == MARKER, "unknown store schema")
+    if "writer" not in value:
+        return None
+    require(type(value["writer"]) is str and WRITER.fullmatch(value["writer"]), "unknown store schema")
+    return _version_tuple(value["writer"])
+
+
+def _version_tuple(text):
+    return tuple(int(part) for part in WRITER.fullmatch(text).groups())
+
+
+def marked(root):
+    """Whether a 1.1.0 or later tool has written the store at ``root`` (read-only). False also when
+    there is no store yet or it cannot be read: the confirmation then shows the notice."""
+    try:
+        if not os.path.lexists(root):
+            return False
+        with PrivateStore(root) as store:
+            return store.writer() is not None
+    except (OSError, Invalid):
+        return False
 
 
 def encode(value):
@@ -103,6 +129,35 @@ class PrivateStore:
 
     def __exit__(self, *_):
         os.close(self.fd)
+
+    def writer(self):
+        """The version in the marker (a number tuple), or None for a store only 1.0.x wrote."""
+        self._anchor()
+        return valid_marker(self._read(self.fd, "store.json"))
+
+    def require_writable(self):
+        """Raises when a newer tool version wrote the store; returns the marker's version otherwise."""
+        current = self.writer()
+        require(current is None or current <= _version_tuple(VERSION), NEWER_WRITER)
+        return current
+
+    def _claim(self):
+        """Before this tool's first write under the held lock: put its version into the marker."""
+        if self.require_writable() == _version_tuple(VERSION):
+            return
+        temporary = "tmp-" + secrets.token_hex(16) + ".json"
+        try:
+            with self._new(self.fd, temporary) as stream:
+                stream.write(encode({**MARKER, "writer": VERSION}))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, "store.json", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            os.fsync(self.fd)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=self.fd)
+            except FileNotFoundError:
+                pass
 
     def _anchor(self):
         safe_path(self.root)
@@ -218,6 +273,7 @@ class PrivateStore:
                         raise Invalid("preparation already locked") from error
                     current = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     require((info.st_dev, info.st_ino) == (current.st_dev, current.st_ino), "lock file replaced")
+                self.require_writable()
                 self._lock_directory = fd
                 self._held_target = key
                 yield self
@@ -230,6 +286,7 @@ class PrivateStore:
         self._guard()
         require(COMPONENT.fullmatch(name), "invalid record filename")
         raw = encode(value)
+        self._claim()
         with self.directory((directory,), create=True) as fd:
             old = self._read(fd, name, missing=True)
             require((None if old is None else hashlib.sha256(old).hexdigest()) == expected_hash, "record changed since read")
@@ -259,6 +316,7 @@ class PrivateStore:
         readers of ``directory`` no longer see it."""
         self._guard()
         require(COMPONENT.fullmatch(name) and not name.startswith("tmp-"), "invalid record filename")
+        self._claim()
         with self.directory((directory,)) as source, \
                 self.directory(("retired", destination, directory), create=True) as target:
             raw = self._read(source, name)
@@ -288,6 +346,7 @@ class PrivateStore:
         raw = (json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
         require(len(raw) <= limit, "record too large")
         rename = _rename_function()
+        self._claim()
         with self.directory((directory,), create=True) as fd:
             self._capacity(fd)
             temporary = "tmp-" + secrets.token_hex(16) + ".json"
@@ -356,6 +415,7 @@ class PrivateStore:
         require(not asset_blockers(spec, {"sha256": spec["expected_sha256"], "size": spec["expected_size"],
                                           "pe_machine": spec["pe_machine"]}), "asset evidence incomplete")
         path = source_path(source_root, spec)
+        self._claim()
         with self.directory(("assets",), create=True) as parent:
             name = self.cache_name(spec)
             if name in self._names(parent):
