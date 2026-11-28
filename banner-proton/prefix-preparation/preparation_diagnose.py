@@ -1,7 +1,7 @@
 """diagnose.sh (1.0.0): what in DroidDeck differs from what this tool was built against.
 
 Read-only. Measures the same items as the runtime check every write path makes
-(``preparation_runtime_context.plan_runtime_environment``), lists each one next to the
+(``preparation_runtime_context.write_check``), lists each one next to the
 bundle's reference and saves the comparison as the result JSON. Nothing is executed.
 Values are hashes, OS fields and presence flags; no paths, environment values or game data.
 """
@@ -30,7 +30,10 @@ def _flag(value):
 
 def _source(item):
     item = item if type(item) is dict else {}
-    return {"status": _word(item.get("status")), "sha256": _word(item.get("sha256")), "executable": _flag(item.get("executable"))}
+    status = _word(item.get("status"))
+    # A 1.0.x reference says whether the file matched the then pinned hash; only that it was read counts now.
+    status = "measured" if status in ("matched", "different") else status
+    return {"status": status, "sha256": _word(item.get("sha256")), "executable": _flag(item.get("executable"))}
 
 
 def _library(item):
@@ -77,8 +80,14 @@ def compare(reference, fresh, live=True):
     expected, measured = _mapping(reference.get("environment_presence")), _mapping(fresh.get("environment_presence"))
     for name in PRESENCE:
         items.append(("environment", name, _flag(expected.get(name)), _flag(measured.get(name))))
-    return [{"group": group, "name": name, "expected": want, "measured": have, "same": want == have}
-            for group, name, want, have in items]
+    from preparation_runtime_context import category
+    found = []
+    for group, name, want, have in items:
+        # "required": a write stops on it (design: lifecycle 3.4); "difference": confirmed, then written.
+        kind = category(fresh, name if group == "os" else group, name)
+        found.append({"group": group, "name": name, "expected": want, "measured": have, "same": want == have,
+                      "category": kind})
+    return found
 
 
 def interactive_diagnose(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
@@ -87,7 +96,7 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
 
     import preparation_selection as selection
     from preparation_runtime import inspect_runtime
-    from preparation_runtime_context import plan_runtime_environment
+    from preparation_runtime_context import write_check
     output = sys.stdout if output_stream is None else output_stream
     environment = os.environ if environment is None else environment
     try:
@@ -107,10 +116,10 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
         fresh = inspect_runtime(runtime_root, environment)
         items = compare(reference, fresh, live=safe_path(runtime_root) == Path("/"))
         report["items"] = items
-        try:
-            plan_runtime_environment(runtime_root, reference, environment)
+        _, error = write_check(runtime_root, reference, environment)
+        if error is None:
             report["tool_check"] = {"result": "passed"}
-        except FAILURES as error:
+        else:
             report["tool_check"] = {"result": "stopped", "error_class": type(error).__name__,
                                     "reason": str(error) if isinstance(error, Invalid) else None}
         different = [item for item in items if not item["same"]]
@@ -121,7 +130,8 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
             print(f"前提と違う項目: {len(different)}件（ツールの確認: " +
                   ("通過" if report["tool_check"]["result"] == "passed" else "止まります") + "）", file=output)
             for item in different:
-                print("  " + item["group"] + ": " + item["name"], file=output)
+                kind = "必須" if item["category"] == "required" else "違い"
+                print("  [" + kind + "] " + item["group"] + ": " + item["name"], file=output)
             if report["tool_check"]["result"] == "stopped":
                 print("  ツールの確認が止まる理由: " + str(report["tool_check"]["reason"] or report["tool_check"]["error_class"]),
                       file=output)

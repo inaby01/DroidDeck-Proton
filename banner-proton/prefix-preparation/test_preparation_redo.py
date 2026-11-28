@@ -2,6 +2,7 @@
 """recovery.sh 7 (1.0.0): prepare a game again under the same registration, and finishing an
 interrupted placement record in prepare.sh."""
 
+import json
 import os
 import runpy
 import sys
@@ -341,6 +342,24 @@ class RedoTests(BATCH['NewGameBatchTests']):
         self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
         self.assertFalse(os.path.lexists(leftover))
         self.assertIs(redo._remove_tree, original)
+
+    def test_before_the_first_1_1_write_the_leftover_removal_is_asked(self):
+        self.initialize()
+        with unittest.mock.patch.object(redo, '_remove_tree', return_value=False):
+            _, report, _ = self.redo('1\ny\n')
+        leftover = Path(report['leftover'])
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+        before = marker.read_bytes()
+        _, _, output = self.redo('n\nq\n')
+        self.assertIn('このあと1.0の版は使えなくなります。', output)
+        self.assertIn('前回消しきれなかったprefixを消しますか？', output)
+        self.assertTrue(leftover.is_dir())
+        self.assertEqual(marker.read_bytes(), before)
+        _, _, output = self.redo('y\nq\n')
+        self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
+        self.assertFalse(os.path.lexists(leftover))
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.1.0')
 
     def test_an_incomplete_removal_keeps_the_hidden_leftover_and_the_game_is_new(self):
         self.initialize()

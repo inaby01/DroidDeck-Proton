@@ -225,6 +225,32 @@ class MoveFixture:
 class MoveTests(MoveFixture, ONE['OnePassTests']):
     """A game prepared on an older slot this tool placed is moved to the bundle slot."""
 
+    def test_a_move_shows_differences_and_stops_when_they_change_after_the_confirmation(self):
+        path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
+
+        def change():
+            path.write_bytes(path.read_bytes() + b'\n# updated\n')
+        change()
+        (self.f.store_root / 'store.json').write_text(
+            json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+        before = self.selection()
+        _, report, output = self.move_menu('1\nq\n')
+        self.assertIsNone(report)
+        self.assertIn('違い: script: usr/local/bin/droiddeck-proton-run', output)
+        self.assertIn('このあと1.0の版は使えなくなります。', output)
+        real = update.apply_move
+
+        def changed(*args, **kwargs):
+            change()
+            return real(*args, **kwargs)
+        with unittest.mock.patch.object(update, 'apply_move', side_effect=changed):
+            _, report, output = self.move_menu('1\n1\n')
+        self.assertEqual(report['stage'], 'move-apply', output)
+        self.assertEqual(self.selection(), before)
+        _, report, output = self.move_menu('1\n1\n')
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'], output)
+        self.assertTrue(report['binding_written'])
+
     def test_move_writes_the_three_files_and_a_note(self):
         self.assertEqual(self.selection()['kind'], 'move')
         self.assertTrue(self.selection()['batch'])

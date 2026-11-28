@@ -593,6 +593,10 @@ def interactive_move(directory, renderer, config, *, input_stream=None, output_s
                       f"（他ゲームの保留選択 {summary['binding']['other_pending_count']}件は変更しません）", file=output)
                 print("DroidDeckの画面での切り替えと、同期のコマンドは要りません。", file=output)
                 print(FIRST_LAUNCH_NOTE, file=output)
+                if plan.base.runtime.drift:
+                    report["runtime_drift"] = list(plan.base.runtime.drift)
+                selection.print_drift(plan.base.runtime.drift, output)
+                selection.print_upgrade_note(management, output)
                 print("このゲームを " + selection._text(target) + " へ移す場合は1、取消はq（ゲームは起動しません）: ",
                       end="", file=output, flush=True)
                 if stream.readline(32).strip() != "1":
@@ -943,6 +947,7 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
                       "割り当てが途中で止まっても、移したキャッシュは移したままです（次の起動で作り直されます）。", file=output)
                 print("操作が終わるまで、ゲームを起動しないでください（戻す先のProtonを使うほかのゲームも含みます）。", file=output)
                 print(FIRST_LAUNCH_NOTE, file=output)
+                selection.print_upgrade_note(management, output)
                 print("このゲームを " + selection._text(target_dir) + " へ戻す場合は1、取消はq: ", end="", file=output, flush=True)
                 if stream.readline(32).strip() != "1":
                     print("取り消しました。", file=output)

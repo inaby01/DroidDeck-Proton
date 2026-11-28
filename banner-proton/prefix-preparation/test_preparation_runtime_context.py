@@ -11,15 +11,12 @@ from unittest.mock import patch
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test_preparation_runtime.py")))
 import preparation_runtime as runtime
 from preparation_common import Invalid
-from preparation_runtime_context import plan_runtime_environment
+from preparation_runtime_context import TEMPLATE_SOURCE, plan_runtime_environment
 
 
 class RuntimeContextTests(unittest.TestCase):
     def setUp(self):
         FIXTURES["RuntimeTests"].setUp(self)
-        source_patch = patch.dict(runtime.SOURCES,self.hashes,clear=True)
-        source_patch.start()
-        self.addCleanup(source_patch.stop)
         self.environment = {"DISPLAY":":7","WAYLAND_DISPLAY":"wayland-0","XDG_RUNTIME_DIR":str(self.root/"private-run"),
                             "PULSE_SERVER":"unix:"+str(self.root/"private-pulse"),"PROOT_FP_KEY":"DUMMY_PROTOCOL_SECRET"}
         self.reference = runtime.inspect_runtime(self.root,self.environment)
@@ -43,17 +40,81 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertFalse(plan.summary()["runtime_execution_verified"])
         self.assertFalse(plan.summary()["device_namespace_verified"])
 
-    def test_runtime_library_or_source_change_invalidates_reference(self):
+    def test_runtime_library_or_source_change_stops_the_planned_run(self):
         plan = self.plan()
-        path = self.root/runtime.LIBRARIES[0]
-        raw = path.read_bytes()
-        path.write_bytes(raw+b"changed")
-        with self.assertRaises(Invalid):
-            plan.verify(self.environment)
-        path.write_bytes(raw)
-        (self.root/next(iter(self.hashes))).write_text("changed")
-        with self.assertRaises(Invalid):
-            self.plan()
+        for name in (runtime.LIBRARIES[0], TEMPLATE_SOURCE, "etc/os-release"):
+            with self.subTest(name=name):
+                path = self.root/name
+                raw = path.read_bytes()
+                # Still usable (an ELF header stays one), only different from what this plan measured.
+                path.write_bytes(raw+b"\n#changed" if name != "etc/os-release" else b'ID=ubuntu\nVERSION_ID="27.04"\n')
+                with self.assertRaises(Invalid):
+                    plan.verify(self.environment)
+                path.write_bytes(raw)
+                plan.verify(self.environment)
+
+    def test_unchanged_runtime_has_no_differences(self):
+        self.assertEqual(self.plan().drift,())
+
+    def test_a_reference_of_1_0_with_matched_statuses_has_no_differences(self):
+        reference = copy.deepcopy(self.reference)
+        for value in reference["runtime_sources"].values():
+            value["status"] = "matched"
+        self.assertEqual(self.plan(reference=reference).drift,())
+
+    def test_each_difference_is_reported_and_does_not_stop(self):
+        def script(name):
+            return lambda: (self.root/name).write_bytes(b"#!/bin/sh\n# updated\n")
+
+        def library(index):
+            path = self.root/runtime.LIBRARIES[index]
+            return lambda: path.write_bytes(path.read_bytes()+b"updated")
+        cases = [(("script", name), script(name)) for name in runtime.SOURCES]
+        cases += [(("library", name), library(index)) for index, name in enumerate(runtime.LIBRARIES)]
+        cases += [
+            (("script", TEMPLATE_SOURCE), lambda: (self.root/TEMPLATE_SOURCE).chmod(0o644)),
+            (("script", "usr/local/bin/droiddeck-game-env"), lambda: (self.root/"usr/local/bin/droiddeck-game-env").unlink()),
+            (("script", "usr/local/bin/droiddeck-proton-run"),
+             lambda: ((self.root/"usr/local/bin/droiddeck-proton-run").unlink(),
+                      (self.root/"usr/local/bin/droiddeck-proton-run").symlink_to(self.root/TEMPLATE_SOURCE))),
+            (("os", "os_release"), lambda: (self.root/"etc/os-release").write_text('ID=ubuntu\nVERSION_ID="27.04"\n')),
+            (("label", "etc/steam-compatibility-label"),
+             lambda: (self.root/"etc/steam-compatibility-label").write_bytes(b"updated")),
+        ]
+        originals = {path: (path.read_bytes(), path.stat().st_mode) for path in self.root.rglob("*") if path.is_file()}
+        for expected, change in cases:
+            with self.subTest(expected=expected):
+                change()
+                found = self.plan()
+                self.assertEqual([(item["item"], item["name"]) for item in found.drift], [expected])
+                self.assertEqual(found.summary()["runtime_drift"], list(found.drift))
+                found.verify(self.environment)
+                for path in list(self.root.rglob("*")):
+                    if path.is_symlink() or path.is_file() and path not in originals:
+                        path.unlink()
+                for path, (raw, mode) in originals.items():
+                    if path.exists():
+                        path.unlink()
+                    path.write_bytes(raw)
+                    path.chmod(mode)
+
+    def test_environment_presence_differences_are_reported(self):
+        for name in ("DISPLAY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR","PULSE_SERVER","PROOT_FP_KEY"):
+            with self.subTest(name=name):
+                plan = self.plan({key:value for key,value in self.environment.items() if key!=name})
+                self.assertEqual([(item["item"],item["name"],item["measured"]) for item in plan.drift],
+                                 [("environment",name,False)])
+
+    def test_required_items_stop(self):
+        for name, content in ((TEMPLATE_SOURCE, None), (runtime.LIBRARIES[0], None), (runtime.LIBRARIES[1], b"not-ELF"),
+                              (runtime.LIBRARIES[2], None)):
+            with self.subTest(name=name):
+                path = self.root/name
+                raw = path.read_bytes()
+                path.unlink() if content is None else path.write_bytes(content)
+                with self.assertRaises(Invalid):
+                    self.plan()
+                path.write_bytes(raw)
 
     def test_unknown_inherited_loader_values_are_refused(self):
         for values in ({"LD_PRELOAD":"/unknown/private.so"},{"LD_AUDIT":"/unknown/private.so"}):
@@ -65,8 +126,6 @@ class RuntimeContextTests(unittest.TestCase):
         reference = copy.deepcopy(self.reference)
         reference["environment_presence"]["PROOT_FP_KEY"] = False
         self.assertNotIn("LD_AUDIT",self.plan(environment,reference).environment)
-        with self.assertRaises(Invalid):
-            self.plan(environment)
 
     def test_label_is_private_and_checked_live(self):
         path = self.root/"etc/steam-compatibility-label"

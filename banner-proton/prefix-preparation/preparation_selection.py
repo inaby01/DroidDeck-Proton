@@ -18,6 +18,7 @@ from pathlib import Path
 
 from preparation_common import (
     MAX_REPORT,
+    VERSION,
     fields,
     load_json,
     read_bytes,
@@ -25,7 +26,48 @@ from preparation_common import (
     safe_path,
     string,
 )
+from preparation_store import marked
 from preparation_target import registrations
+
+UPGRADE_NOTE = "このあと1.0の版は使えなくなります。"
+DRIFT_NOTE = "このツールを作ったときとDroidDeckの中の環境が違います。確認していない状態で書き込みます。"
+_IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4.3), added to each result.
+
+
+def print_upgrade_note(management, output):
+    """Before a confirmation that may be the first write of 1.1.0 or later (design: lifecycle 9)."""
+    if not marked(management):
+        print(UPGRADE_NOTE, file=output)
+
+
+def print_drift(drift, output):
+    """Before a confirmation that writes: what differs from the bundle's reference (design: lifecycle 3.4)."""
+    if drift:
+        print(DRIFT_NOTE, file=output)
+        for item in drift:
+            print("  違い: " + _text(item["item"] + ": " + item["name"]), file=output)
+
+
+def bundle_identity(config):
+    """The tool version and the payload that identifies the bundle (design: lifecycle 4.1, 4.3)."""
+    payload = config["payload"]
+    return {"tool_version": VERSION, "archive": payload["archive"], "sha512_prefix": payload["sha512"][:12]}
+
+
+def identity_line(config):
+    found = bundle_identity(config)
+    return ("ツール " + found["tool_version"] + " / 束: " + _text(found["archive"]) +
+            "（SHA-512 " + _text(found["sha512_prefix"]) + "…）")
+
+
+@contextlib.contextmanager
+def identified(config):
+    """While a script runs, every result it saves names its bundle."""
+    _IDENTITY.append(bundle_identity(config))
+    try:
+        yield
+    finally:
+        _IDENTITY.pop()
 
 
 def operational_layout(config):
@@ -139,6 +181,8 @@ def save_selection_report(directory, report, protected_roots=()):
         for _ in range(8):
             name = "plan-" + secrets.token_hex(4) + ".json"
             saved = copy.deepcopy(report)
+            if _IDENTITY:
+                saved.setdefault("bundle_identity", dict(_IDENTITY[-1]))
             saved["writes"] = list(saved.get("writes", [])) + [{"scope": "report-only", "filename": name}]
             raw = (json.dumps(saved, ensure_ascii=True, indent=2) + "\n").encode()
             require(len(raw) <= MAX_REPORT, "report too large")
@@ -270,7 +314,7 @@ def selection_script(config, entry="prepare"):
              "preparation_installation", "preparation_processes", "preparation_publication", "preparation_execution",
              "preparation_tool_writer", "preparation_store", "preparation_slot_manifest", "preparation_static_placement", "preparation_trial", "preparation_recheck", "preparation_softdenchi_recipe",
              "preparation_dependency_state", "preparation_vc_record", "preparation_installer_log", "preparation_dependency_install", "preparation_prefix_dll", "preparation_game_prefix",
-             "preparation_one_pass", "preparation_proton_update", "preparation_status", "preparation_batch",
+             "preparation_one_pass", "preparation_proton_update", "preparation_slots", "preparation_status", "preparation_batch",
              "preparation_diagnose", "preparation_redo", "preparation_selection")
     sources = {name: read_bytes(parent / (name + ".py")).decode("utf-8") for name in names}
     installer = parent.parent / "install-softdenchi.py"

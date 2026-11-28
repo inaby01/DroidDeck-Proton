@@ -2,6 +2,7 @@
 """The 0.31.0 first screen: the list of what this bundle would do, run after one confirmation."""
 
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -804,6 +805,168 @@ class TextTests(unittest.TestCase):
                        'binding-running-record', 'binding-failed-after-writing', 'no-verified-binding',
                        'not-assigned-to-a-placed-slot'):
             self.assertIn(reason, batch.SKIP_TEXT)
+
+
+def own_tests_only(cls):
+    """The fixture classes' own tests already run above."""
+    for base in cls.__mro__[1:]:
+        for name in vars(base):
+            if name.startswith('test') and name not in vars(cls):
+                setattr(cls, name, None)
+    return cls
+
+
+class MutatingStream(io.StringIO):
+    """Answers like the operator and changes something right before the numbered answer is read."""
+
+    def __init__(self, text, at, change):
+        super().__init__(text)
+        self.at, self.change, self.count = at, change, 0
+
+    def readline(self, *args):
+        self.count += 1
+        if self.count == self.at:
+            self.change()
+        return super().readline(*args)
+
+
+@own_tests_only
+@unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
+class RuntimePinTests(NewGameBatchTests):
+    """Every writing step of a run holds DroidDeck's runtime to the confirmed screen (design: lifecycle 3.4)."""
+
+    def update_droiddeck(self):
+        path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
+        path.write_bytes(path.read_bytes() + b'\n# updated while the screen was open\n')
+
+    def answer(self, text, at, change=None):
+        output = io.StringIO()
+        change = self.update_droiddeck if change is None else change
+
+        def menu(_):
+            stream = MutatingStream(text, at, change)
+            status, name = batch.interactive_workflow(
+                self.f.fixture.source.root, self.f.fixture.options['renderer'], self.config, input_stream=stream,
+                output_stream=output, environment=self.environment, steam=self.f.steam, settings=self.f.settings,
+                home=self.home, runtime_root=self.f.root)
+            report = json.loads((self.f.fixture.source.root / name).read_bytes()) if name else None
+            return status, report, output.getvalue()
+        status, report, shown, _ = self.run_menu(text, menu)
+        return status, report, shown
+
+    def records(self, directory):
+        path = self.f.store_root / directory
+        return sorted(item.name for item in path.iterdir()) if path.is_dir() else []
+
+    def test_a_difference_is_shown_confirmed_and_recorded(self):
+        self.update_droiddeck()
+        _, report, output = self.answer('y\n', 0)
+        self.assertIn('このツールを作ったときとDroidDeckの中の環境が違います。確認していない状態で書き込みます。', output)
+        self.assertLess(output.index('違い: script: usr/local/bin/droiddeck-proton-run'),
+                        output.index('この内容で実行しますか'))
+        self.assertEqual({item['outcome'] for item in report['items']}, {'done'}, output)
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])
+
+    def test_no_difference_adds_nothing_to_the_screen(self):
+        _, report, output = self.answer('y\n', 0)
+        self.assertNotIn('環境が違います', output)
+        self.assertNotIn('runtime_drift', report)
+
+    def test_a_change_after_the_screen_writes_nothing_of_any_item(self):
+        self.forget_manifest()
+        _, report, output = self.answer('y\n', 1)
+        first, *rest = report['items']
+        self.assertEqual((first['kind'], first['outcome'], first['reason']),
+                         ('save-manifest', 'skipped', batch.RUNTIME_CHANGED), output)
+        self.assertEqual({item['outcome'] for item in rest}, {'not-started'})
+        self.assertIn('DroidDeckの中の環境が変わりました', output)
+        self.assertEqual(self.manifest_state(), 'missing')
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_change_between_the_item_check_and_the_lock_stops_under_the_lock(self):
+        original = batch._save_manifest_locked
+        self.forget_manifest()
+
+        def changed(ctx, listing):
+            self.update_droiddeck()
+            return original(ctx, listing)
+        with unittest.mock.patch.object(batch, '_save_manifest_locked', side_effect=changed):
+            _, report, output = self.answer('y\n', 0)
+        entry = report['items'][0]
+        self.assertEqual((entry['kind'], entry['state']), ('save-manifest', 'failed'), output)
+        self.assertEqual(self.manifest_state(), 'missing')
+
+    def test_finishing_a_placement_record_is_held_to_the_screen_under_the_lock(self):
+        record = UPDATE['installation_record'](update.bundle_directory(self.config), status='running', published=True,
+                                               phase='published')
+        with PrivateStore(self.f.store_root, create=True) as store, store.locked('e' * 64):
+            store.write_record('installations', record['installation_id'] + '.json', record)
+        original = batch._finish_placement_locked
+
+        def changed(ctx, listing):
+            self.update_droiddeck()
+            return original(ctx, listing)
+        with unittest.mock.patch.object(batch, '_finish_placement_locked', side_effect=changed):
+            _, report, output = self.answer('y\n', 0)
+        self.assertEqual((report['items'][0]['kind'], report['items'][0]['state']), ('finish-placement', 'failed'), output)
+        with PrivateStore(self.f.store_root) as store:
+            self.assertEqual(store.read_record('installations', record['installation_id'] + '.json')[0]['status'], 'running')
+
+    def test_the_notice_of_the_first_1_1_write_is_shown_only_before_it(self):
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+        _, _, output = self.first_screen('q\n')
+        self.assertIn('このあと1.0の版は使えなくなります。', output)
+        self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
+        self.forget_manifest()
+        _, _, output = self.first_screen('1\n')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.1.0')
+        self.forget_manifest()
+        _, _, output = self.first_screen('q\n')
+        self.assertIn('この内容で実行しますか', output)
+        self.assertNotIn('1.0の版は使えなくなります', output)
+
+
+@own_tests_only
+@unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
+class MoveRuntimePinTests(MoveBatchTests):
+    def test_a_move_planned_after_droiddeck_changed_writes_nothing(self):
+        original = batch.plan_move_for
+        calls = []
+
+        def changed(ctx, *args):
+            if calls:  # The list planned it once; now the run plans it, after DroidDeck changed.
+                path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
+                path.write_bytes(path.read_bytes() + b'\n# updated\n')
+            calls.append(1)
+            return original(ctx, *args)
+        before = self.selection()
+        with unittest.mock.patch.object(batch, 'plan_move_for', side_effect=changed):
+            _, report, output = self.first_screen('1\n')
+        entry = next(item for item in report['items'] if item['kind'] == 'move')
+        self.assertEqual(entry['outcome'], 'skipped', output)
+        self.assertEqual(entry['error']['reason'], batch.RUNTIME_CHANGED)
+        self.assertEqual(self.selection(), before)
+
+
+@own_tests_only
+@unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
+class PlacementRuntimePinTests(PlacementBatchTests):
+    def test_a_placement_after_droiddeck_changed_places_nothing(self):
+        tools = self.f.steam / 'compatibilitytools.d'
+        shutil.rmtree(tools / update.bundle_directory(self.config))
+        original = batch.confirm
+
+        def changed(stream, output, question):
+            answer = original(stream, output, question)
+            path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
+            path.write_bytes(path.read_bytes() + b'\n# updated\n')
+            return answer
+        before = sorted(path.name for path in tools.iterdir()) if tools.is_dir() else []
+        with unittest.mock.patch.object(batch, 'confirm', side_effect=changed):
+            _, report, output = self.first_screen('1\n')
+        self.assertEqual((report['status'], report['reason']), ('stopped', batch.RUNTIME_CHANGED), output)
+        self.assertEqual(before, sorted(path.name for path in tools.iterdir()) if tools.is_dir() else [])
 
 
 class LogCopyTests(unittest.TestCase):

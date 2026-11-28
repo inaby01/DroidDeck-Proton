@@ -237,6 +237,42 @@ class OnePassTests(GAME['GamePrefixTests']):
         self.assertIn('DroidDeckからこのゲームを起動', output)
         self.assertFalse(report['preparation_complete'])
 
+    def update_droiddeck(self):
+        path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
+        path.write_bytes(path.read_bytes() + b'\n# updated\n')
+
+    def marker_of_1_0(self):
+        (self.f.store_root / 'store.json').write_text(
+            json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+
+    def test_the_confirmation_shows_differences_and_the_upgrade_notice(self):
+        self.update_droiddeck()
+        self.marker_of_1_0()
+        for answer in ('12\n1\n1\nq\n', '10\n1\n1\nq\n'):
+            with self.subTest(menu=answer[:2]):
+                _, report, output, commands = self.run_detail(answer)
+                self.assertEqual((report, commands), (None, []))
+                self.assertIn('違い: script: usr/local/bin/droiddeck-proton-run', output)
+                self.assertIn('このあと1.0の版は使えなくなります。', output)
+        _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', output)
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])
+        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.1.0')
+
+    def test_a_change_of_the_runtime_after_the_confirmation_writes_nothing(self):
+        real = one_pass.ProcessStopCheck
+
+        def changed(compatdata):
+            self.update_droiddeck()  # Right after the confirmation was read, before any step plans again.
+            return real(compatdata)
+        self.config['game_preparation']['profiles'][0]['dependencies'] = []
+        with patch.object(one_pass, 'ProcessStopCheck', side_effect=changed):
+            _, report, output, commands = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual((report['status'], report['stage']), ('stopped', 'initialize'), output)
+        self.assertEqual(report['reason'], 'fixed-values-changed:proton')
+        self.assertEqual(commands, [])
+        self.assertFalse(self.game_compat.exists())
+
     def test_profile_without_dependencies_is_initialized_and_bound(self):
         self.config['game_preparation']['profiles'][0]['dependencies'] = []
         status, report, output, commands = self.run_detail('12\n1\n1\n1\n')

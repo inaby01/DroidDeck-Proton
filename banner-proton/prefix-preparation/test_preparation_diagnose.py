@@ -11,16 +11,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test_preparation_runtime.py")))
+CUSTOM = runpy.run_path(str(Path(__file__).with_name("test_preparation_customization.py")))
 import preparation_runtime as runtime
 from preparation_diagnose import compare, interactive_diagnose
+from preparation_runtime_context import TEMPLATE_SOURCE
 
 
 class DiagnoseTests(unittest.TestCase):
     def setUp(self):
         FIXTURES["RuntimeTests"].setUp(self)
-        source_patch = patch.dict(runtime.SOURCES, self.hashes, clear=True)
-        source_patch.start()
-        self.addCleanup(source_patch.stop)
+        (self.root / TEMPLATE_SOURCE).write_text(CUSTOM["helper_source"]())
         self.environment = {"DISPLAY": ":7", "WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": str(self.root / "private-run"),
                             "PULSE_SERVER": "unix:" + str(self.root / "private-pulse"), "PROOT_FP_KEY": "DUMMY_PROTOCOL_SECRET"}
         self.reference = runtime.inspect_runtime(self.root, self.environment)
@@ -50,23 +50,37 @@ class DiagnoseTests(unittest.TestCase):
         self.assertNotIn("DUMMY_PROTOCOL_SECRET", json.dumps(report))
         self.assertNotIn(str(self.root), json.dumps(report))
 
-    def test_changed_script_is_named_and_the_tool_check_stops(self):
-        name = next(iter(runtime.SOURCES))
+    def test_a_changed_script_is_named_as_a_difference_and_the_tool_check_passes(self):
+        name = "usr/local/bin/droiddeck-proton-run"
         (self.root / name).write_bytes(b"#!/bin/sh\n# updated by DroidDeck\n")
         status, text, report = self.run_diagnose()
         self.assertEqual(status, 2)
-        self.assertIn("script: " + name, text)
-        self.assertIn("止まります", text)
+        self.assertIn("[違い] script: " + name, text)
+        self.assertIn("ツールの確認: 通過", text)
         different = [item for item in report["items"] if not item["same"]]
-        self.assertEqual([(item["group"], item["name"]) for item in different], [("script", name)])
+        self.assertEqual([(item["group"], item["name"], item["category"]) for item in different],
+                         [("script", name, "difference")])
+        self.assertEqual(report["tool_check"]["result"], "passed")
+
+    def test_a_missing_hook_library_or_template_is_required(self):
+        (self.root / runtime.LIBRARIES[0]).unlink()
+        _, text, report = self.run_diagnose()
+        self.assertIn("[必須] library: " + runtime.LIBRARIES[0], text)
         self.assertEqual(report["tool_check"]["result"], "stopped")
+
+    def test_an_unusable_template_stops_the_tool_check(self):
+        (self.root / TEMPLATE_SOURCE).write_bytes(b"#!/usr/bin/python3\n# no templates any more\n")
+        _, text, report = self.run_diagnose()
+        self.assertEqual(report["tool_check"], {"result": "stopped", "error_class": "Invalid",
+                                                "reason": "runtime templates missing"})
+        self.assertIn("[違い] script: " + TEMPLATE_SOURCE, text)
 
     def test_environment_presence_difference(self):
         environment = dict(self.environment)
         del environment["PULSE_SERVER"]
         _, text, report = self.run_diagnose(environment)
-        self.assertIn("environment: PULSE_SERVER", text)
-        self.assertEqual(report["tool_check"]["result"], "stopped")
+        self.assertIn("[違い] environment: PULSE_SERVER", text)
+        self.assertEqual(report["tool_check"]["result"], "passed")
 
     def test_measurement_failure_is_saved(self):
         with patch.object(runtime, "inspect_runtime", side_effect=OSError("gone")):

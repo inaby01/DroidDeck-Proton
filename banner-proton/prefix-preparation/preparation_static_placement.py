@@ -21,7 +21,7 @@ from preparation_common import (
     safe_path,
 )
 from preparation_installation import InstallationPlan
-from preparation_payload import verify_tree
+from preparation_payload import verify_published_tree
 from preparation_slot_manifest import save_after_verification
 from preparation_tool_writer import _PrivateXaliaModes, _write_installation_tree
 
@@ -218,7 +218,7 @@ def apply_static_placement(plan, refresh, store, confirmed_digest):
         installation.runtime.verify()
         destination = safe_path(installation.summary()["destination"])
         if published:
-            verify_tree(destination, installation.inventory, installation.customization.overlays)
+            verify_published_tree(destination, installation.inventory, installation.customization.overlays)
         else:
             require(not os.path.lexists(destination), "static placement destination appeared")
 

@@ -206,7 +206,9 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertIn('別のProton（Other-Proton-Tool）', output)
         self.assertIn('このバンドルの対象外', output)
         self.assertNotIn('割り当て直し', output)
-        self.assertNotIn('依存:', output)
+        # The dependencies are judged with the verified bundle Proton; nothing is offered (design: lifecycle 4.1).
+        self.assertEqual(entry['dependencies_basis'], 'bundle')
+        self.assertIn('依存: ', output)
         _, _, menu_output, _ = self.run_menu('1\nq\n')
         self.assertIn('今の割り当て: Other-Proton-Tool', menu_output)
 
@@ -336,7 +338,9 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
             listed_code, _, listed = self.script('prepare', 'y\n')
         self.assertEqual((report['global']['payload'], report['global']['slot']), ('verified', 'unverified'))
         self.assertNotIn('runtime', report['global'])
-        self.assertIn('DroidDeckの中の環境が、このツールの前提と違います（runtime source/library/label changed since audit）', output)
+        self.assertIn('DroidDeckの中の環境が、このツールの書き込みに必要な状態ではありません'
+                      '（runtime source/library/label changed since audit）', output)
+        self.assertIn('書き込む操作に必須の項目が満たされていません', output)
         self.assertIn('diagnose.sh', output)
         self.assertNotIn('このバンドルの準備用Protonを照合できません', output)
         self.assertIn('diagnose.sh を実行して、その結果を置いてください', listed)
@@ -666,6 +670,187 @@ class DllStatusTests(StatusMixin, ONE['PrefixDllOnePassTests']):
         _, menu, _, _ = self.run_menu('1\n1\n1\n')
         self.agrees(entry, menu)
         self.assertEqual(self.dll_records(), [])
+
+
+@own_tests_only
+class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
+    """status.sh without depending on the bundle Proton (design: lifecycle 4.1), and what 1.1.0 reads."""
+
+    def prepare(self):
+        _, report, output, _ = self.run_menu('1\n1\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', output)
+        self.bundle = next(path.name for path in (self.f.steam / 'compatibilitytools.d').iterdir()
+                           if path.name.startswith('SoftDenchi-Prep-Proton '))
+
+    def slot(self, report, name=None):
+        (found,) = [item for item in report['slots'] if item['directory'] == (name or self.bundle)]
+        return found
+
+    def as_written_by_1_0_0(self):
+        """The records, marker and bundle reference in the form 1.0.0 writes."""
+        for path in self.f.store_root.rglob('*.json'):
+            value = json.loads(path.read_bytes())
+            if type(value) is dict and 'tool_version' in value:
+                value['tool_version'] = '1.0.0'
+                path.write_text(json.dumps(value, sort_keys=True, ensure_ascii=True, indent=2) + '\n')
+        (self.f.store_root / 'store.json').write_text(
+            json.dumps(store_module.MARKER, sort_keys=True, ensure_ascii=True, indent=2) + '\n')
+        for source in self.config['runtime_reference']['runtime_sources'].values():
+            source['status'] = 'matched'
+
+    def test_records_of_1_0_0_are_ready_and_nothing_is_written(self):
+        self.prepare()
+        self.as_written_by_1_0_0()
+        before = self.state()
+        _, report, output = self.status()
+        self.assertEqual(before, self.state())  # store.json included.
+        entry = self.entry(report)
+        self.assertEqual(entry['next'], {'next': 'ready', 'actions': []}, output)
+        self.assertEqual(entry['binding_records'], {'verified': 1, 'running': 0, 'failed_after_writing': 0})
+        self.assertEqual(entry['identity'], {'result': 'same', 'changed': []})
+        self.assertEqual(report['records'], {'unreadable': [], 'incomplete_assets': [], 'hidden_folders': [],
+                                             'old_records': 0})
+        self.assertEqual(report['runtime'], {'drift': [], 'unmet': None})
+        view = self.slot(report)
+        self.assertEqual((view['installation'], view['manifest'], view['contents']), ('recorded', 'usable', 'match'))
+        self.assertIn('割り当ての記録: 完了 1件', output)
+        self.assertIn('起動できます', output)
+        self.assertIn('DroidDeckの中の環境は、このツールを作ったときと同じです。', output)
+        self.assertIn('読めない記録、書きかけの資材、残っている隠しフォルダーはありません。', output)
+
+    def test_the_script_names_its_bundle_on_the_first_screen_and_in_the_result(self):
+        _, report, output = self.script('status', '')
+        digest = self.config['payload']['sha512'][:12]
+        first = output.split('\n', 1)[0]
+        self.assertIn('ツール 1.1.0 / 束: ' + self.config['payload']['archive'], first)
+        self.assertIn(digest, first)
+        self.assertEqual(report['bundle_identity'], {'tool_version': '1.1.0', 'archive': self.config['payload']['archive'],
+                                                     'sha512_prefix': digest})
+
+    def test_a_droiddeck_update_is_shown_and_a_prepared_game_stays_ready(self):
+        self.prepare()
+        (self.f.root / 'usr/local/bin/droiddeck-proton-run').write_bytes(b'#!/bin/sh\n# updated\n')
+        helper = self.f.root / 'usr/local/bin/steam-compatibility'
+        helper.write_text(helper.read_text().replace(repr('\nBL_STORE_SETUP\n'), repr('\nBL_STORE_SETUP updated\n')))
+        tool = self.f.steam / 'compatibilitytools.d' / self.bundle
+        wrapper = tool / 'droiddeck-proton-wrap'
+        wrapper.write_bytes(wrapper.read_bytes() + b'\n# rewritten by DroidDeck\n')
+        _, report, output = self.status()
+        self.assertEqual([item['name'] for item in report['runtime']['drift']],
+                         ['usr/local/bin/steam-compatibility', 'usr/local/bin/droiddeck-proton-run'])
+        self.assertIn('違い: script: usr/local/bin/droiddeck-proton-run', output)
+        self.assertEqual(self.entry(report)['next'], {'next': 'ready', 'actions': []}, output)
+        self.assertEqual((self.slot(report)['manifest'], self.slot(report)['contents']), ('usable', 'match'))
+
+    def test_every_slot_is_listed_with_its_records_contents_and_references(self):
+        self.prepare()
+        tools = self.f.steam / 'compatibilitytools.d'
+        loose = 'SoftDenchi-Prep-Proton loose'
+        (tools / loose).mkdir()
+        (self.f.settings / 'request.json').write_text(json.dumps({'dir': loose}))
+        state_path = self.f.settings / 'state.json'
+        state = json.loads(state_path.read_text())
+        state['default'] = {'valve': False, 'dir': loose}
+        state['pending'] = {'77': {'valve': False, 'dir': loose}}
+        state['tools'] = [self.bundle, loose]  # DroidDeck's own list of tools is not a reference.
+        state_path.write_text(json.dumps(state))
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '88', loose.replace(' ', '-', 1)))
+        before = self.state()
+        _, report, output = self.status()
+        self.assertEqual(before, self.state())
+        view = self.slot(report)
+        self.assertEqual(view['references'], [{'file': name, 'app_id': '42'} for name in
+                                              ('config.vdf', 'games.json', 'state.json')])
+        other = self.slot(report, loose)
+        self.assertEqual((other['installation'], other['manifest'], other['contents']), ('none', 'missing', 'unknown'))
+        self.assertEqual(sorted((item['file'], item['app_id'] or '') for item in other['references']),
+                         [('config.vdf', '88'), ('request.json', ''), ('state.json', ''), ('state.json', '77')])
+        self.assertIn('参照: ID 42（config.vdf、games.json、state.json）', output)
+        self.assertIn('置いた記録: なし / 照合データ: なし / 中身: 確かめられない', output)
+        self.assertEqual(report['unreadable_settings'], [])
+        (self.f.settings / 'request.json').write_text('{broken')
+        _, report, output = self.status()
+        self.assertEqual(report['unreadable_settings'], ['request.json'])
+        self.assertIn('読めない設定ファイル: request.json', output)
+
+    def test_a_slot_that_no_longer_matches_its_saved_data_says_why(self):
+        self.prepare()
+        tool = self.f.steam / 'compatibilitytools.d' / self.bundle
+        archive = next(self.f.fixture.source.root.glob('DroidDeck-Proton-*.tar.gz'))
+        archive.rename(archive.with_suffix('.moved'))  # Judged from the saved data alone.
+        _, report, output = self.status()
+        self.assertEqual(self.slot(report)['contents'], 'match', output)
+        entry = self.entry(report)
+        self.assertEqual(entry['dependencies_basis'], 'assigned-slot', output)
+        self.assertEqual([item['state'] for item in entry['dependencies']], ['present-verified'])
+        self.assertEqual(entry['next']['next'], 'undetermined')
+        self.assertEqual(entry['assignment_names']['games.json'], self.bundle)
+        self.assertIn('次にすること: 判定できません', output)
+        (tool / 'proton').write_bytes(b'#!/bin/sh\nexit 1\n')
+        _, report, output = self.status()
+        self.assertEqual(self.slot(report)['contents'], 'differs')
+        self.assertIn('中身: 違う（entry-differs proton）', output)
+
+    def test_unreadable_records_assets_hidden_folders_and_old_records_are_named(self):
+        self.prepare()
+        (self.f.store_root / 'bindings' / ('binding-' + 'f' * 32 + '.json')).write_text('{broken')
+        (self.f.store_root / 'bindings' / ('binding-' + 'f' * 32 + '.json')).chmod(0o600)
+        redos = self.f.store_root / 'redos'
+        redos.mkdir(mode=0o700, exist_ok=True)
+        (redos / 'redo-x.json').write_text('{}')
+        (redos / 'redo-x.json').chmod(0o600)
+        (self.f.store_root / 'assets/half-r1').mkdir(mode=0o700, parents=True)
+        runs = self.f.store_root / 'runs'
+        runs.mkdir(mode=0o700, exist_ok=True)
+        (runs / 'old.json').write_text('not read')
+        probe = self.f.store_root.parent / 'probe-store'
+        probe.mkdir(mode=0o700)
+        (probe / 'store.json').write_text('{}')
+        broken_manifest = self.f.store_root / 'slot-manifests' / ('m' + '0' * 64 + '.json')
+        broken_manifest.write_text('{broken')
+        broken_manifest.chmod(0o600)
+        hidden = self.f.steam / 'steamapps/compatdata/.prefix-preparation-removing-' / 'x'
+        hidden.mkdir(parents=True)
+        staging = self.f.steam / 'compatibilitytools.d/.prefix-preparation-staging-x'
+        staging.mkdir()
+        _, report, output = self.status()
+        records = report['records']
+        self.assertEqual(sorted(records['unreadable']), ['bindings/binding-' + 'f' * 32 + '.json', 'redos/redo-x.json',
+                                                        'slot-manifests/m' + '0' * 64 + '.json'])
+        self.assertEqual(records['incomplete_assets'], ['half-r1'])
+        self.assertEqual(records['hidden_folders'], [str(hidden.parent), str(staging)])
+        self.assertEqual(records['old_records'], 2)
+        self.assertIn('古い版の記録: 2件', output)
+        self.assertIn('書きかけの資材（1件）', output)
+        # The unreadable binding record stops only what needs the history; the rest is still shown.
+        self.assertEqual(self.entry(report)['binding_records'], 'unreadable')
+        self.assertEqual(self.slot(report)['installation'], 'recorded')
+
+    def test_a_changed_game_is_named(self):
+        self.prepare()
+        added = json.loads(self.added_games().read_text())
+        for game in added:
+            game['name'] = 'Renamed'
+        self.added_games().write_text(json.dumps(added))
+        _, report, output = self.status()
+        self.assertEqual(self.entry(report)['identity'], {'result': 'changed', 'changed': ['title']})
+        self.assertIn('ゲームの照合: 初期化したときと違います（登録の名前）。', output)
+        entry = self.entry(report)
+        self.assertEqual(entry['error']['check'], 'recheck-game-registration')
+        self.assertEqual((entry['dependencies_basis'], [item['state'] for item in entry['dependencies']]),
+                         ('bundle', ['present-verified']))
+
+    def added_games(self):
+        return Path(self.environment['BL_ADDED_GAMES'])
+
+    def test_unreadable_registrations_still_show_the_slots_and_recorded_ids(self):
+        self.prepare()
+        self.added_games().write_text('{broken')
+        code, report, output = self.status()
+        self.assertEqual((code, report['status'], report['games'], report['recorded_app_ids']), (2, 'reported', [], ['42']))
+        self.assertEqual(self.slot(report)['contents'], 'match')
+        self.assertIn('初期化の記録があるID: 42', output)
 
 
 if __name__ == '__main__':

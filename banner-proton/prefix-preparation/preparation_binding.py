@@ -86,6 +86,12 @@ def registered_tool(steam, directory):
     require("/" not in name and name not in (".", ".."), "invalid tool directory")
     root = safe_path(steam / "compatibilitytools.d" / name, steam)
     require(root.is_dir(), "tool directory absent")
+    return inspect_registration(root)
+
+
+def inspect_registration(root):
+    """The tool ID a tool folder registers, and its launcher hashes; raises when it is not a usable
+    DroidDeck custom tool (one tool, its own folder, the wrapper command, executable launchers)."""
     paths = {key: safe_path(root / filename, root) for key, filename in (
         ("catalog", "compatibilitytool.vdf"), ("manifest", "toolmanifest.vdf"),
         ("wrapper", "droiddeck-proton-wrap"), ("proton", "proton"))}

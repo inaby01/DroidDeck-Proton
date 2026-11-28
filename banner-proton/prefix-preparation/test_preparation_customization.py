@@ -25,6 +25,17 @@ ARCHIVE_NAME = "DroidDeck-Proton-"+VERSION+"-aarch64.tar.gz"
 ROOT = "DroidDeck-Proton "+VERSION
 
 
+def helper_source():
+    """A synthetic DroidDeck helper with the template shape the tool takes; running it raises."""
+    values = {name:"\n"+name+"\n" for name in customization.SETUPS}
+    values.update(EXTRA_WRAPPER="droiddeck-proton-wrap",
+                  EXTRA_WRAPPER_SH='#!/bin/bash\nhere=$(dirname "$0")\nentry=%s\n',
+                  EXTRA_COMPAT_TOOL_VDF='"compatibilitytools" {"compat_tools" {"%s" {"install_path" "." "display_name" "%s" "from_oslist" "windows" "to_oslist" "linux"}}}')
+    source = "\n".join(name+" = "+repr(value) for name,value in values.items())
+    source += '\nEXTRA_MANIFEST_VDF = '+repr('"manifest" {"commandline" "/%s %%verb%%"}')+' % EXTRA_WRAPPER\n'
+    return source + 'raise RuntimeError("source must never execute")\n'
+
+
 class CustomizationTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir="/private/tmp" if Path("/private/tmp").exists() else "/tmp")
@@ -32,15 +43,7 @@ class CustomizationTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.archive = self.root / ARCHIVE_NAME
         self.helper = self.root / "runtime-helper.py"
-        values = {name:"\\n"+name+"\\n" for name in customization.SETUPS}
-        values.update(EXTRA_WRAPPER="droiddeck-proton-wrap",
-                      EXTRA_WRAPPER_SH='#!/bin/bash\nhere=$(dirname "$0")\nentry=%s\n',
-                      EXTRA_COMPAT_TOOL_VDF='"compatibilitytools" {"compat_tools" {"%s" {"install_path" "." "display_name" "%s" "from_oslist" "windows" "to_oslist" "linux"}}}')
-        source = "\n".join(name+" = "+repr(value) for name,value in values.items())
-        source += '\nEXTRA_MANIFEST_VDF = '+repr('"manifest" {"commandline" "/%s %%verb%%"}')+' % EXTRA_WRAPPER\n'
-        source += 'raise RuntimeError("source must never execute")\n'
-        self.helper.write_text(source)
-        self.helper_hash = hashlib.sha256(self.helper.read_bytes()).hexdigest()
+        self.helper.write_text(helper_source())
         self.make_archive()
 
     def make_archive(self, settings=b'user_settings={"PROTON_LOG":"1"}\n', command="/proton %verb%"):
@@ -62,9 +65,8 @@ class CustomizationTests(unittest.TestCase):
         self.inventory = inspect_archive(self.archive,self.sha,ROOT,capture=("version","toolmanifest.vdf","user_settings.py"))
 
     def plan(self, **options):
-        with patch.object(customization,"HELPER_SHA256",self.helper_hash):
-            return customization.plan_customizations(self.inventory,self.archive.name,"cleanup",self.helper,
-                                                     INSTALLER["render_installation"],**options)
+        return customization.plan_customizations(self.inventory,self.archive.name,"cleanup",self.helper,
+                                                 INSTALLER["render_installation"],**options)
 
     def test_render_is_read_only_and_never_executes_helper_or_process(self):
         before = {p.name:p.read_bytes() for p in self.root.iterdir()}
@@ -121,10 +123,48 @@ class CustomizationTests(unittest.TestCase):
             with self.subTest(label_length=len(label)), self.assertRaises(Invalid):
                 self.plan(label=label)
 
-    def test_unknown_or_changed_runtime_source_is_refused(self):
+    def test_a_changed_runtime_source_of_the_same_shape_is_measured_into_the_digest(self):
+        before = self.plan()
         self.helper.write_text(self.helper.read_text()+"# changed\n")
-        with self.assertRaises(Invalid):
-            self.plan()
+        after = self.plan()
+        self.assertEqual(after.helper_sha256, hashlib.sha256(self.helper.read_bytes()).hexdigest())
+        self.assertNotEqual(before.digest, after.digest)
+        self.assertEqual(before.files, after.files)
+
+    def test_unusable_runtime_source_shapes_are_refused(self):
+        source = self.helper.read_text()
+        slot = 'here=$(dirname "$0")'
+        def replaced(name, value):
+            return "\n".join(name+" = "+repr(value) if line.startswith(name+" = ") else line for line in source.split("\n"))
+        wrapper = '#!/bin/bash\n' + slot + '\nentry=%s\n'
+        cases = {
+            "missing template": "\n".join(line for line in source.split("\n") if not line.startswith("EXTRA_WRAPPER_SH =")),
+            "missing required constant": "\n".join(line for line in source.split("\n")
+                                                  if not line.startswith("BL_DRIVER_QUERY_SKIP =")),
+            "duplicate": source + "\nBL_STORE_SETUP = 'again'\n",
+            "not a string": replaced("BL_STORE_SETUP", 7),
+            "not literal": source.replace("EXTRA_WRAPPER = 'droiddeck-proton-wrap'",
+                                          "EXTRA_WRAPPER = str('droiddeck-proton-wrap')"),
+            "other wrapper": replaced("EXTRA_WRAPPER", "other-wrap"),
+            "no insertion point": replaced("EXTRA_WRAPPER_SH", '#!/bin/bash\nentry=%s\n'),
+            "two insertion points": replaced("EXTRA_WRAPPER_SH", wrapper + slot + "\n"),
+            "wrapper placeholders": replaced("EXTRA_WRAPPER_SH", wrapper + "%s\n"),
+            "catalog placeholders": replaced("EXTRA_COMPAT_TOOL_VDF", '"%s"'),
+            "manifest placeholders": source.replace(" % EXTRA_WRAPPER", " % OTHER"),
+            "unknown setup part": source + "\nBL_NEW_THING_SETUP = 'x'\n",
+            "unknown setup part by annotation": source + "\nBL_NEW_THING_SETUP: str = 'x'\n",
+            "unknown setup part in a tuple": source + "\nBL_NEW_THING_SETUP, other = ('x', 'y')\n",
+            "syntax": source + "\nthis is not python (\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(text, source)
+                self.helper.write_text(text)
+                with self.assertRaises(Invalid):
+                    self.plan()
+        # A new part that is not a setup part is not noticed (accepted weakening, design: lifecycle 3.2).
+        self.helper.write_text(source + "\nBL_NEW_SKIP = 'x'\n")
+        self.plan()
 
     def test_missing_capture_cannot_be_replaced_with_installed_file(self):
         self.inventory.captured.pop("version")

@@ -2,6 +2,7 @@
 """Composed plans using generated archives/runtime/registrations, without Wine."""
 
 import copy
+import hashlib
 import json
 import os
 import runpy
@@ -48,12 +49,6 @@ class InstallationTests(unittest.TestCase):
         helper_name = "usr/local/bin/steam-compatibility"
         helper = self.context.root / helper_name
         helper.write_bytes(self.source.helper.read_bytes())
-        source_patch = patch.dict(runtime.SOURCES, {helper_name: self.source.helper_hash})
-        source_patch.start()
-        self.addCleanup(source_patch.stop)
-        helper_patch = patch.object(customization, "HELPER_SHA256", self.source.helper_hash)
-        helper_patch.start()
-        self.addCleanup(helper_patch.stop)
         self.game = GAME["SettingsFixture"]()
         self.addCleanup(self.game.doCleanups)
         self.game.setUp()
@@ -149,9 +144,66 @@ class InstallationTests(unittest.TestCase):
                 self.assertEqual(report["capacity"]["estimated_additional_bytes"], 0)
                 self.assertEqual(before, self.snapshot())
         # A mixed creation policy must not be silently approved.
-        (directory / "toolmanifest.vdf").chmod(0o644)
+        (directory / "softdenchi-install.json").chmod(0o666)
         with self.assertRaises(Invalid):
             self.plan()
+
+    def test_files_droiddeck_rewrote_are_accepted_by_shape_and_recorded(self):
+        directory = self.install_fixture()
+        before = self.plan()
+        self.assertEqual(sorted(before.summary()["tool_runtime_writes"]["rewritten"]),
+                         ["compatibilitytool.vdf", "droiddeck-proton-wrap", "toolmanifest.vdf"])
+        for name in ("droiddeck-proton-wrap", "toolmanifest.vdf", "compatibilitytool.vdf"):
+            path = directory / name
+            path.write_bytes(path.read_bytes() + b"\n// rewritten\n" if name != "droiddeck-proton-wrap" else
+                             path.read_bytes() + b"\n# rewritten\n")
+        after = self.plan()
+        self.assertEqual(after.summary()["action"], "reuse-verified-tree")
+        written = after.summary()["tool_runtime_writes"]["rewritten"]
+        for name, found in written.items():
+            self.assertEqual(found["sha256"], hashlib.sha256((directory / name).read_bytes()).hexdigest())
+        # A change between a confirmation and its write is part of the plan identity.
+        self.assertNotEqual(before.digest, after.digest)
+
+    def test_rewritten_files_of_a_wrong_shape_are_refused(self):
+        directory = self.install_fixture()
+        wrapper = directory / "droiddeck-proton-wrap"
+        manifest = directory / "toolmanifest.vdf"
+        catalog = directory / "compatibilitytool.vdf"
+        originals = {path: (path.read_bytes(), path.stat().st_mode & 0o777) for path in (wrapper, manifest, catalog)}
+        name = "SoftDenchi-Proton-" + CUSTOM["VERSION"]
+
+        def link(path):
+            raw = path.read_bytes()
+            path.unlink()
+            target = self.source.root / "elsewhere"
+            target.write_bytes(raw)
+            path.symlink_to(target)
+
+        cases = {
+            "writable by others": lambda: manifest.chmod(0o666),
+            "writable by the group": lambda: catalog.chmod(0o664),
+            "not executable": lambda: wrapper.chmod(0o644),
+            "symbolic link": lambda: link(manifest),
+            "hard link": lambda: os.link(manifest, self.source.root / "second-link"),
+            "too large": lambda: catalog.write_bytes(originals[catalog][0] + b" " * (1024 * 1024)),
+            "missing": manifest.unlink,
+            "another tool name": lambda: catalog.write_bytes(originals[catalog][0].replace(name.encode(), b"Other-Tool")),
+            "another command": lambda: manifest.write_bytes(b'"manifest" {"commandline" "/proton %verb%"}'),
+            "two tools": lambda: catalog.write_bytes(b'"compatibilitytools" {"compat_tools" {"a" {} "b" {}}}'),
+        }
+        for label, change in cases.items():
+            with self.subTest(label=label):
+                change()
+                with self.assertRaises(Invalid):
+                    self.plan()
+                for path, (raw, mode) in originals.items():
+                    if os.path.lexists(path):
+                        path.unlink()
+                    path.write_bytes(raw)
+                    path.chmod(mode)
+                (self.source.root / "second-link").unlink(missing_ok=True)
+                self.plan()
 
     def test_legacy_private_mask_directory_modes_are_not_silently_accepted(self):
         plan = self.plan()
@@ -225,7 +277,7 @@ class InstallationTests(unittest.TestCase):
 
     def test_changed_checksum_runtime_or_unknown_mode_is_rejected(self):
         for changes in ({"sha512": "0" * 128}, {"mode": "unknown"},
-                        {"runtime_audit": {**self.reference, "os_release": {}}}):
+                        {"runtime_audit": {**self.reference, "view": "root-snapshot"}}):
             with self.subTest(changes=list(changes)), self.assertRaises(Invalid):
                 self.plan(**changes)
 

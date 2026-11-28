@@ -404,6 +404,9 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
         print("実行: 準備用Proton run cmd.exe /d /c exit 0（ゲーム・installerは起動しません。依存導入・割り当ても行いません）", file=output)
         print("新規prefix、専用work/HOME、私有記録/lock、設定の協調lock、結果JSONを書きます。既存prefix・ゲームフォルダーは変更しません。", file=output)
         print("すべてのゲーム・Wineを終了してから続行してください。他namespaceの停止は保証できません。", file=output)
+        drift = plan.trial.placement.installation.runtime.drift
+        selection.print_drift(drift, output)
+        selection.print_upgrade_note(plan.trial.placement.store_root, output)
         print("この新規prefixを初期化する場合は1、取消はq: ", end="", file=output, flush=True)
         if stream.readline(32).strip() != "1":
             return 0, None
@@ -423,6 +426,7 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
                 if stream.readline(32).strip() != "1":
                     break
         report = {"mode": "game-prefix-initialization-result", "scope": SCOPE, "tool_version": VERSION, "initialization": outcome,
+                  "runtime_drift": list(drift),
                   "planned_scope": preview, "prefix_created": plan.compatdata.exists(), "wine_launch_attempted": True,
                   "binding_written": False, "dependencies_installed": False, "preparation_complete": False,
                   "writes": [{"scope": "new-game-prefix", "path": str(plan.compatdata)},

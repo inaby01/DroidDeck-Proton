@@ -326,6 +326,31 @@ def remove_leftovers(ctx):
     return removed, remaining
 
 
+def pending_leftovers(ctx):
+    """Whether ``remove_leftovers`` has a hidden folder to remove (read-only)."""
+    from preparation_store import PrivateStore
+    parent = safe_path(ctx.steam / "steamapps/compatdata", ctx.steam)
+    if not os.path.lexists(ctx.management):
+        return False
+    with PrivateStore(ctx.management) as store:
+        try:
+            with store.directory((REDOS,)) as fd:
+                names = sorted(store._names(fd))
+        except FileNotFoundError:
+            return False
+        for name in names:
+            if name.startswith("tmp-") or not name.endswith(".json"):
+                continue
+            try:
+                record = store.read_record(REDOS, name)[0]
+                if record.get("status") != "stopped" and record.get("prefix") not in ("removed", "absent") and \
+                        os.path.lexists(parent / _moving_name(record["redo_id"])):
+                    return True
+            except FAILURES:
+                continue
+    return False
+
+
 def redo(ctx, key, confirmed_prefix):
     """Under the game's lock: check again, move the prefix out of view, retire the records and the work
     folder, then remove the prefix. ``confirmed_prefix`` is the prefix name the user confirmed (None for
@@ -420,6 +445,7 @@ def interactive_redo(directory, renderer, config, *, input_stream=None, output_s
 
     import preparation_selection as selection
     from preparation_batch import Context, confirm
+    from preparation_store import marked
     stream = sys.stdin if input_stream is None else input_stream
     output = sys.stdout if output_stream is None else output_stream
     home = safe_path(home if home is not None else Path.home())
@@ -431,7 +457,14 @@ def interactive_redo(directory, renderer, config, *, input_stream=None, output_s
     text = selection._text
     print("準備をやり直すゲームを選びます。同じ登録のまま、今のprefixを消して、新しく準備し直せるようにします。", file=output)
     try:
-        removed, remaining = remove_leftovers(ctx)
+        removed, remaining = [], []
+        proceed = True
+        if pending_leftovers(ctx) and not marked(ctx.management):
+            # The one write of this screen that no confirmation precedes (design: lifecycle 9).
+            selection.print_upgrade_note(ctx.management, output)
+            proceed = confirm(stream, output, "前回消しきれなかったprefixを消しますか？")
+        if proceed:
+            removed, remaining = remove_leftovers(ctx)
         if removed:
             print(f"前回消しきれなかったprefixを消しました（{len(removed)}件）。", file=output)
         if remaining:
@@ -466,6 +499,7 @@ def interactive_redo(directory, renderer, config, *, input_stream=None, output_s
               file=output)
     print("  このゲームのツールの記録は私有の場所の retired に移し、作業用のフォルダーも名前を変えて残します（消しません）。",
           file=output)
+    selection.print_upgrade_note(ctx.management, output)
     if not confirm(stream, output, "消して、準備をやり直せるようにしますか？"):
         print("取り消しました。", file=output)
         return 0, None

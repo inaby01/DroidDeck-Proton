@@ -17,6 +17,7 @@ from preparation_payload import (
     FEX_RUNTIME_CONTRACT,
     OVERLAY_NAMES,
     PYTHON_CACHE_CONTRACT,
+    REWRITTEN,
     PayloadInventory,
 )
 
@@ -61,8 +62,11 @@ def _identity(record):
     Not the times, the writer or the verification rule versions: the same contents saved
     under other rules are "rules-differ", not a different slot.
     """
-    return {key: record[key] for key in ("schema_version", "kind", "directory", "tool_id", "version_value",
-                                         "inventory", "overlays")}
+    found = {key: record[key] for key in ("schema_version", "kind", "directory", "tool_id", "version_value",
+                                          "inventory")}
+    # DroidDeck's rewritable files are not part of what identifies a slot (design: lifecycle 3.3).
+    found["overlays"] = {name: entry for name, entry in record["overlays"].items() if name not in REWRITTEN}
+    return found
 
 
 def validate(record, directory):

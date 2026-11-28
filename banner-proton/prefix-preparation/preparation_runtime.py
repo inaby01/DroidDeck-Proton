@@ -16,11 +16,13 @@ from preparation_common import (
     unchanged,
 )
 
-SOURCES = {
-    "usr/local/bin/steam-compatibility": "9728f4c8c6646335e3f28297e3cae0ea4f8c44c7da83c02a0c2cd46b682bf61e",
-    "usr/local/bin/droiddeck-proton-run": "c0582db64d71eb7257e7940b36ccbda76c5279bc1fa414b0c15f6f2a9919bff7",
-    "usr/local/bin/droiddeck-game-env": "e6b6dc3fdacc07cfdc65b3b7d041365e5a71ec14eaf7f7c6b84fee717801c044",
-}
+# DroidDeck's scripts the report measures. Their hashes are compared with the bundle's reference
+# (a difference is shown and confirmed, design: lifecycle 3.1), not pinned in the code.
+SOURCES = (
+    "usr/local/bin/steam-compatibility",
+    "usr/local/bin/droiddeck-proton-run",
+    "usr/local/bin/droiddeck-game-env",
+)
 LIBRARIES = ("usr/local/lib/libfakeinput.so", "usr/local/lib/libblsession.so", "usr/local/lib/libblaudit.so")
 ENV_NAMES = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "PROOT_FP_KEY", "LD_PRELOAD", "LD_AUDIT")
 
@@ -40,11 +42,10 @@ def inspect_runtime(root, environment=None):
     require(root.is_dir(), "runtime root absent")
     env = os.environ if environment is None else environment
     source_results = {}
-    for name, expected in SOURCES.items():
+    for name in SOURCES:
         try:
             raw = read_bytes(root / name)
-            measured = hashlib.sha256(raw).hexdigest()
-            source_results[name] = {"status": "matched" if measured == expected else "different", "sha256": measured,
+            source_results[name] = {"status": "measured", "sha256": hashlib.sha256(raw).hexdigest(),
                                     "executable": os.access(root / name, os.X_OK)}
         except FileNotFoundError:
             source_results[name] = {"status": "missing"}
@@ -97,15 +98,12 @@ def inspect_runtime(root, environment=None):
     display = env.get("DISPLAY","")
     match = re.fullmatch(r":([0-9]{1,5})(?:\.[0-9]{1,3})?",display)
     display_socket = _socket(root,"tmp/.X11-unix/X"+match[1]) if match else "unset-or-unsupported-format"
-    sources_match = all(result["status"] == "matched" and result["executable"] for result in source_results.values())
     blockers = ["runtime-execution-unverified", "android-proot-process-scope-unverified", "gui-and-audio-connections-unverified"]
-    if not sources_match:
-        blockers.append("runtime-source-missing-or-different")
     if release != {"ID":"ubuntu","VERSION_ID":"26.04"}:
         blockers.append("runtime-os-unconfirmed")
     return {"mode":"inspect-runtime", "view":"current-root" if root == Path("/") else "root-snapshot",
             "auditor_python":platform.python_version(), "auditor_architecture":platform.machine(), "os_release":release,
-            "runtime_sources":source_results,"sources_match_pinned_version":sources_match,"libraries":libraries,
+            "runtime_sources":source_results,"libraries":libraries,
             "label":label,"process_observation_basis":process_basis,"environment_presence":{name:bool(env.get(name)) for name in ENV_NAMES},
             "display_socket":display_socket,"connections_attempted":False,"helpers_executed":False,
             "blockers":blockers,"preparation_complete":False,"writes":[]}

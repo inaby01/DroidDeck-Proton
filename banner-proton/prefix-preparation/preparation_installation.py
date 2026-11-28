@@ -19,7 +19,7 @@ from preparation_payload import (
     inspect_archive_from_folder,
     runtime_writes,
     verify_fex_runtime_tree,
-    verify_tree,
+    verify_published_tree,
 )
 from preparation_runtime_context import plan_runtime_environment
 from preparation_target import pin_registration
@@ -75,10 +75,10 @@ def _tree_variants(directory, inventory, archive_name, mode, helper, renderer, l
     source-reviewed FEX runtime contract (one owned, empty, 0700 AppConfig directory)."""
     matches, observations = [], []
     def verifier(root, tree, overlays):
-        # Without the FEX directory the ordinary strict check applies unchanged.
+        # Without the FEX directory the ordinary check of a published tool applies unchanged.
         if tool_slot == "preparation" and os.path.lexists(root / FEX_RUNTIME_DIRECTORY):
             return verify_fex_runtime_tree(root, tree, overlays)
-        return verify_tree(root, tree, overlays)
+        return verify_published_tree(root, tree, overlays)
     for mask in (0o022, 0o077):
         candidate = plan_customizations(inventory, archive_name, mode, helper, renderer, label=label, umask=mask, tool_slot=tool_slot)
         try:

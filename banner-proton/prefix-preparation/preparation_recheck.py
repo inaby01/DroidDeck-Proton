@@ -180,6 +180,21 @@ def _game_record(record, games):
     return record["app_id"]
 
 
+def identity_changes(record, game):
+    """Which of the registration's path, title and executable differ from what the record measured
+    (read-only, for the status check)."""
+    from preparation_assets import exe_identity
+    from preparation_game_prefix import registration_identity
+    exe = safe_path(game["exe"])
+    now, recorded = registration_identity(exe, game["title"]), record["profile"]
+    changed = [label for name, label in (("exe_path_sha256", "path"), ("title_sha256", "title"))
+               if now[name] != recorded[name]]
+    measured = exe_identity(exe)
+    if (measured["sha256"], measured["size"]) != (recorded["exe_sha256"], recorded["exe_size"]):
+        changed.append("executable")
+    return changed
+
+
 def _game_registration(progress, record, source, games, steam):
     """Registration pin, and the registration and game EXE measured at initialization (game prefixes)."""
     from preparation_assets import exe_identity

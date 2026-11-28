@@ -32,6 +32,7 @@ from preparation_payload import (
     _Reader,
     _relative,
     _TarInfo,
+    verify_published_tree,
     verify_tree,
 )
 from preparation_publication import _publish, _rename_function
@@ -332,7 +333,8 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
                 save()
                 anchor()
                 check_ready(published=True)
-                verify_tree(tools / current.customization.directory, current.inventory, current.customization.overlays)
+                verify_published_tree(tools / current.customization.directory, current.inventory,
+                                      current.customization.overlays)
                 info = os.stat(record["staging_name"], dir_fd=tools_fd, follow_symlinks=False)
                 require((info.st_dev, info.st_ino) == stage_identity, "staging directory replaced after publication")
                 os.rmdir(record["staging_name"], dir_fd=tools_fd)  # Only our own empty wrapper; no recursive deletion.

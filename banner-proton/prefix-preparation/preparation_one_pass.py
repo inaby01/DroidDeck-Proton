@@ -664,6 +664,7 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         if plan.blockers:
             raise Stopped(stage, "dependency-plan-blocked:" + ",".join(plan.blockers))
         print("画面なしの導入のあと、ソフト電池の検査対象は入っていませんでした。", file=output)
+        selection.print_drift(plan.recheck.runtime.drift, output)
         from preparation_vc_record import RELEASE_TEXT
         print(RELEASE_TEXT, file=output)
         print("画面ありで導入する場合は1、やめる場合はq（画面が出るかをwinverで確かめてから、インストーラーを起動します）: ",
@@ -900,6 +901,11 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
               "このゲームの設定項目・私有記録/lock・結果JSON。"
               "既存の他prefix・ゲームフォルダー・認証・セーブは変更しません。", file=output)
         print("すべてのゲーム・Wineを終了してから続行してください。", file=output)
+        runtime = init_plan.trial.placement.installation.runtime if label == "新規" else base.runtime
+        if runtime.drift:
+            report["runtime_drift"] = list(runtime.drift)
+        selection.print_drift(runtime.drift, output)
+        selection.print_upgrade_note(management, output)
         print("この内容で準備する場合は1、取消はq: ", end="", file=output, flush=True)
         if mode == "interactive" and stream.readline(32).strip() != "1":
             return 0, None

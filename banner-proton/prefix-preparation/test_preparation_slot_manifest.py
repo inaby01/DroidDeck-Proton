@@ -30,9 +30,10 @@ def inventory(content=b"x", count=1):
                             len(content) * count, 0)
 
 
-def overlays(text=b"wrapper"):
-    return {"droiddeck-proton-wrap": {"kind": "file", "mode": 0o755, "size": len(text),
-                                      "sha256": hashlib.sha256(text).hexdigest()}}
+def overlays(text=b"wrapper", settings=b"settings"):
+    return {name: {"kind": "file", "mode": mode, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+            for name, mode, raw in (("droiddeck-proton-wrap", 0o755, text), ("compatibilitytool.vdf", 0o644, text),
+                                    ("toolmanifest.vdf", 0o644, text), ("user_settings.py", 0o644, settings))}
 
 
 def installation_record(directory=SLOT, status="installed-tree-verified", published=True, phase="post-verified",
@@ -79,8 +80,16 @@ class SlotManifestTests(unittest.TestCase):
         path = self.root / manifest.DIRECTORY / manifest.record_name(SLOT)
         before = path.read_bytes()
         self.assertEqual(self.save(manifest.build(SLOT, "t", inventory(b"y"), overlays(), "v")), "mismatch")
-        self.assertEqual(self.save(manifest.build(SLOT, "t", inventory(), overlays(b"other"), "v")), "mismatch")
+        self.assertEqual(self.save(manifest.build(SLOT, "t", inventory(), overlays(settings=b"other"), "v")), "mismatch")
         self.assertEqual(path.read_bytes(), before)
+
+    def test_files_droiddeck_rewrites_are_not_part_of_the_identity(self):
+        self.assertEqual(self.save(manifest.build(SLOT, "t", inventory(), overlays(), "v")), "created")
+        path = self.root / manifest.DIRECTORY / manifest.record_name(SLOT)
+        before = path.read_bytes()
+        updated = manifest.build(SLOT, "t", inventory(), overlays(b"updated by DroidDeck"), "v")
+        self.assertEqual(self.save(updated), "same")
+        self.assertEqual(path.read_bytes(), before)  # Written once, never replaced.
 
     def test_broken_record_is_not_rewritten(self):
         self.assertEqual(self.save(manifest.build(SLOT, "t", inventory(), overlays(), "v")), "created")

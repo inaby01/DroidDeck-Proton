@@ -42,8 +42,7 @@ class RuntimeTests(unittest.TestCase):
             path.write_bytes(header)
 
     def inspect(self, env=None):
-        with patch.dict(runtime.SOURCES,self.hashes,clear=True):
-            return runtime.inspect_runtime(self.root,{} if env is None else env)
+        return runtime.inspect_runtime(self.root,{} if env is None else env)
 
     def snapshot(self):
         return {str(p.relative_to(self.root)):p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
@@ -53,7 +52,8 @@ class RuntimeTests(unittest.TestCase):
         with patch("subprocess.Popen",side_effect=AssertionError("no launch")),patch("runpy.run_path",side_effect=AssertionError("no import")):
             result = self.inspect()
         self.assertEqual(before,self.snapshot())
-        self.assertTrue(result["sources_match_pinned_version"])
+        self.assertEqual({name: value["sha256"] for name, value in result["runtime_sources"].items()}, self.hashes)
+        self.assertEqual({value["status"] for value in result["runtime_sources"].values()}, {"measured"})
         self.assertEqual(result["view"],"root-snapshot")
         self.assertEqual(result["writes"],[])
         self.assertFalse(result["preparation_complete"])
@@ -64,13 +64,16 @@ class RuntimeTests(unittest.TestCase):
         name = next(iter(self.hashes))
         path = self.root / name
         path.write_text("changed")
-        self.assertEqual(self.inspect()["runtime_sources"][name]["status"],"different")
+        found = self.inspect()["runtime_sources"][name]
+        self.assertEqual(found["status"],"measured")
+        self.assertNotEqual(found["sha256"],self.hashes[name])
         path.unlink()
         self.assertEqual(self.inspect()["runtime_sources"][name]["status"],"missing")
 
     def test_same_bytes_without_execute_permission_are_not_sufficient(self):
         (self.root / next(iter(self.hashes))).chmod(0o644)
-        self.assertFalse(self.inspect()["sources_match_pinned_version"])
+        found = next(iter(self.inspect()["runtime_sources"].values()))
+        self.assertEqual((found["status"],found["executable"]),("measured",False))
 
     def test_linked_source_is_not_followed(self):
         path = self.root / next(iter(self.hashes))

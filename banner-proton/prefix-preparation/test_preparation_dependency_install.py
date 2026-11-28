@@ -1414,6 +1414,84 @@ class InstallTests(TRIAL['TrialTests']):
             self.assertIn('SIGKILL', output.getvalue())
             self.assertEqual(dep.inspect_managed_dependency(plan, store, stop, self.recipe)['state'], 'absent')
 
+    def installed(self):
+        with patch.object(dep, 'softdenchi_recipe', return_value=self.recipe), \
+                patch.object(dep, 'plan_launch', side_effect=self.launch_fixture):
+            _, report, output = self.menu('8\n1\n1\n1\n1\n')
+        self.assertEqual(report['installation']['status'], 'present-verified', output)
+
+    def reinspect(self, text='9\n1\n', clear=True):
+        patches = [patch.object(dep, 'softdenchi_recipe', return_value=self.recipe),
+                   patch('subprocess.Popen', side_effect=AssertionError('reinspection never starts Wine'))]
+        if not clear:
+            patches.append(patch.object(dep, 'ProcessStopCheck', lambda compatdata: ProcessStopCheck(compatdata, self.f.proc)))
+        for item in patches:
+            item.start()
+        try:
+            return self.menu(text)
+        finally:
+            for item in reversed(patches):
+                item.stop()
+
+    def test_reinspection_reads_the_state_when_the_proton_check_fails_and_offers_no_stop(self):
+        self.installed()
+        (self.f.root / 'usr/local/lib/libfakeinput.so').unlink()
+        self.lingering_tree()
+        from preparation_store import PrivateStore
+        with patch.object(PrivateStore, 'locked', side_effect=AssertionError('read only')), \
+                patch.object(dep, 'offer_reinspection_proxy_stop', side_effect=AssertionError('no offer')):
+            status, report, output = self.reinspect(clear=False)
+        self.assertEqual(status, 2, output)
+        self.assertEqual(report['recheck_error']['reason'], 'runtime hook library unavailable')
+        self.assertEqual((report['inspection']['state'], report['inspection']['reason']),
+                         ('uninspected', 'target-process-view-not-clear'))
+        self.assertIsNone(report['lingering'])
+        self.assertEqual([item['scope'] for item in report['writes']], ['result-json', 'report-only'])
+        self.assertIn('終了の合図は出さず、状態だけを読みます（runtime hook library unavailable）', output)
+        self.clear_fake()
+        _, report, _ = self.reinspect()
+        self.assertEqual(report['inspection']['state'], 'present-verified')
+
+    def test_reinspection_of_a_store_a_newer_tool_wrote_only_reads(self):
+        self.installed()
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation',
+                                      'writer': '99.0.0'}))
+        before = marker.read_bytes()
+        with patch.object(dep, 'offer_reinspection_proxy_stop', side_effect=AssertionError('no offer')):
+            _, report, output = self.reinspect()
+        self.assertEqual(report['inspection']['state'], 'present-verified', output)
+        self.assertEqual(report['recheck_error']['reason'], 'store written by a newer tool version')
+        self.assertEqual(marker.read_bytes(), before)
+
+    def test_reinspection_shows_the_differences_before_the_stop_offer_only(self):
+        self.installed()
+        path = self.f.root / 'usr/local/bin/droiddeck-game-env'
+        path.write_bytes(path.read_bytes() + b'\n# updated\n')
+        _, report, output = self.reinspect()
+        self.assertNotIn('確認していない状態で書き込みます', output)  # Nothing is offered when nothing lingers.
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-game-env'])
+        self.lingering_tree()
+        _, report, output = self.reinspect('9\n1\nq\n', clear=False)
+        self.assertEqual(report['lingering']['stop'], {'result': 'declined'}, output)
+        self.assertLess(output.index('確認していない状態で書き込みます'), output.index('SIGKILL'))
+        self.clear_fake()
+
+    def test_a_change_of_the_runtime_after_the_confirmation_stops_the_installation(self):
+        path = self.f.root / 'usr/local/bin/droiddeck-game-env'
+        real = dep.DependencyInstallSession.__init__
+
+        def changed(session, *args, **kwargs):
+            path.write_bytes(path.read_bytes() + b'\n# updated\n')
+            real(session, *args, **kwargs)
+        with patch.object(dep, 'softdenchi_recipe', return_value=self.recipe), \
+                patch.object(dep.DependencyInstallSession, '__init__', changed), \
+                patch('subprocess.Popen', side_effect=AssertionError('nothing starts')):
+            _, report, output = self.menu('8\n1\n1\n')
+        self.assertEqual(report['stage'], 'dependency-gui-check', output)
+        self.assertIn('changed', report['reason'])
+        self.assertEqual(list((self.f.store_root / dep.RECORDS).glob('*.json')), [])
+
     def test_mfc_and_unknown_handlers_are_rejected(self):
         self.config['dependency_installation']['handler'] = 'mfc-local'
         with self.assertRaises(Invalid):
@@ -1521,6 +1599,16 @@ class InstallTests(TRIAL['TrialTests']):
         if name is None:
             self.skipTest('fixture reference has no present display/runtime variable')
         value = self.environment.pop(name)
+        # Presence alone is a difference the confirmation shows (design: lifecycle 3.4): nothing is stopped.
+        with patch.object(dep, 'softdenchi_recipe', return_value=self.recipe), \
+                patch('subprocess.Popen', side_effect=AssertionError('cancel never executes')):
+            status, report, output = self.menu('8\n1\nq\n')
+        self.assertEqual((status, report), (0, None))
+        self.assertIn('確認していない状態で書き込みます。', output)
+        self.assertIn('違い: environment: ' + name, output)
+        self.assertNotIn(value, output)
+        # A required item still stops, and the diagnostics name the presence change without its value.
+        (self.f.root / 'usr/local/lib/libfakeinput.so').unlink()
         with patch.object(dep, 'softdenchi_recipe', return_value=self.recipe):
             _, report, _ = self.menu('8\n1\n')
         self.assertEqual(report['check'], 'recheck-runtime-environment')

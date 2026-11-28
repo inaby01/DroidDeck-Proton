@@ -10,11 +10,15 @@ folder a previously confirmed redo left behind, when no game or Wine of it runs.
 entries in DroidDeck's three settings files (with backups), and, for `recovery.sh` 7 only, the
 removal of that game's prefix; existing prefixes are never adopted.
 
-Current version: 1.0.1 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese.
+Current version: 1.1.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+script shows the version and the bundle (payload archive name and the first 12 digits of its
+SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
 ## Contents
 
 - [The four scripts](#the-four-scripts)
+- [DroidDeck differences](#droiddeck-differences)
+- [Replacing an earlier tool version](#replacing-an-earlier-tool-version)
 - [What a preparation does](#what-a-preparation-does)
 - [Moving games to a new Proton and reverting](#moving-games-to-a-new-proton-and-reverting)
 - [Preparing a game again (recovery.sh 7)](#preparing-a-game-again-recoverysh-7)
@@ -36,8 +40,8 @@ prefix DLLs) are read from the folder the script is in.
 | Script | Use | Writes |
 | --- | --- | --- |
 | `prepare.sh` | Lists everything this bundle would do (placement, moves, new and resumed preparations), then one yes/no confirmation runs all of it. | yes |
-| `status.sh` | The state of each game this tool initialized. | result JSON only |
-| `diagnose.sh` | Measures DroidDeck's runtime (OS, the pinned scripts, hook libraries, label, umask, environment presence) and lists each item next to the bundle's `runtime_reference`, with the runtime check's own verdict. For finding what a DroidDeck update changed. | result JSON only |
+| `status.sh` | DroidDeck differences, the placed preparation slots, unreadable records and the state of each game this tool initialized. | result JSON only |
+| `diagnose.sh` | Measures DroidDeck's runtime (OS, DroidDeck's scripts, hook libraries, label, umask, environment presence) and lists each item next to the bundle's `runtime_reference`, marked as required (a write stops) or difference (confirmed, then written), with the verdict of the write check. | result JSON only |
 | `recovery.sh` | Rare operations, see below. | per operation |
 
 `recovery.sh` offers:
@@ -109,14 +113,70 @@ Operational notes:
 
 ### status.sh
 
-No locks, no store creation, no Wine and no SdProxy stop. The payload is read once; a missing
-payload or an unplaced slot is reported once and leaves dependencies undetermined. Per game it
-shows the initialization record, the profile, the assignment from `games.json`, `config.vdf`
-and `state.json` (this bundle's slot, another Proton, none, or partial with the differing
-files), the dependency states and the next step. The next step comes from the same read-only
-evaluation the one-pass run uses before its confirmation (`evaluate_resume`). "Ready" means
-every dependency is verified and the game is bound. A running game, or a read that changed
-underneath, is shown as not checkable. One game's problems do not stop the others.
+No locks, no store creation, no Wine and no SdProxy stop. In this order it shows, and keeps in
+the result; a failure of one part does not stop the others:
+
+1. The tool version and bundle.
+2. What differs from the bundle's `runtime_reference`, and a required item that is not met
+   (see [DroidDeck differences](#droiddeck-differences)).
+3. The bundle slot (payload verified once; unplaced or not matching).
+4. Every `SoftDenchi-Prep-Proton ` folder in `compatibilitytools.d`: its placement record
+   (recorded, unfinished, none), its saved verification data (usable, different, unreadable,
+   other rules, none), whether its contents match that data, and what names it: every
+   `CompatToolMapping` entry of `config.vdf` (the default included), every game in
+   `games.json`, `games_applied`, `default`, `pending` and `auto` of `state.json` (not `tools`),
+   and `dir` in `request.json`.
+5. Names of unreadable records, unfinished asset copies and leftover hidden folders, and the
+   number of records only 1.0.0 and earlier wrote (they are not read).
+6. Per game: the initialization record, the profile, the names the three settings files hold,
+   whether the registration and EXE are those measured at initialization, the state of the
+   binding records, the dependency states and the next step.
+
+Dependency states are judged with the bundle slot when it verifies, else with the saved data of
+the preparation slot the game is assigned to (no payload or runtime check needed). The next step
+needs the required items and a verified bundle slot; it comes from the same read-only evaluation
+the one-pass run uses before its confirmation (`evaluate_resume`). "Ready" means every
+dependency is verified and the game is bound. A running game, or a read that changed underneath,
+is shown as not checkable. When the registration list cannot be read, parts 1-5 and the IDs that
+have records are still shown.
+
+## DroidDeck differences
+
+The runtime check separates what the tool uses from what it only compares
+(`preparation_runtime_context.py`, `preparation_customization.py`).
+
+| Item | Treatment |
+| --- | --- |
+| aarch64 CPU; umask 0022 or 0077 equal to the reference | required |
+| The three hook libraries readable and arm64 | required |
+| `steam-compatibility` readable, with wrapper templates that can be taken from it | required |
+| Inherited `LD_PRELOAD` / `LD_AUDIT` known, `PROTON_USE_PIPEWIRE` and passed values well formed | required |
+| Hashes and execute bit of `steam-compatibility`, `droiddeck-proton-run`, `droiddeck-game-env` (the last two may be missing), library hashes | difference |
+| OS version, label, presence of the five environment variables | difference |
+
+- The templates are judged by shape: every expected string constant once, the expected wrapper
+  name, fillable placeholders, exactly one insertion point, and the same set of module-level
+  `BL_*_SETUP` names. A new part that does not end in `_SETUP` is not noticed.
+- Without a required item, writes stop. Differences are listed in the confirmation of a write
+  with the statement that the state has not been checked; no extra question is asked. The
+  measured identity and differences of that screen are held through every writing step of the
+  run; a change stops before writing. Results record them as `runtime_drift`.
+- `recovery.sh` 3 and 7 do not use the runtime check.
+- `recovery.sh` 6 reads the SoftDenchi state with only the initialization record, the game
+  identity and the prefix; it offers the SdProxy stop only when the full recheck passes.
+- What this gives up: a change in DroidDeck's scripts, libraries or label can be written over
+  after one confirmation, and a change to the launch assumptions the tool copies by hand is not
+  noticed when the shapes are unchanged.
+
+## Replacing an earlier tool version
+
+- Put the new folder next to the old one, with the same payload archive and assets (without them
+  dependencies cannot be judged). Run the old `status.sh`, then the new one, and compare the
+  initialization records, assignments, dependencies and next steps. `status.sh` writes nothing,
+  so the old version still works until the new one writes.
+- Before its first write 1.1.0 adds `"writer"` to `store.json`. 1.0.x requires the old marker
+  exactly, so from then on it can neither write nor show the state. A confirmation that would be
+  that first write says so. A tool older than the writer in the marker only reads.
 
 ## What a preparation does
 
@@ -165,7 +225,8 @@ DLLs, release the inherited VC++ record, install SoftDenchi, stop a lingering Sd
 - Slot verification data (`slot-manifests/`, written once per slot name, never replaced): the
   payload inventory, the expected generated files and the rule versions. A different or
   unreadable record makes that slot unusable as a revert target; the same contents under other
-  rule versions are reported as `rules-differ`.
+  rule versions are reported as `rules-differ`. The three files DroidDeck rewrites are not
+  compared.
 
 ### 2. Initializing a new prefix
 
@@ -332,7 +393,8 @@ bytes; JSON files keep unrelated values (formatting can change). Unknown formats
 - Tool launches set `PYTHONDONTWRITEBYTECODE=1` and an absent `PYTHONPYCACHEPREFIX`, so they
   never run the slot's bytecode caches.
 - Records of newer versions carry fields that earlier tools refuse: do not run an earlier
-  `prepare.sh` after a newer one.
+  `prepare.sh` after a newer one. From 1.1.0 the store marker enforces this (see
+  [Replacing an earlier tool version](#replacing-an-earlier-tool-version)).
 
 ## Moving games to a new Proton and reverting
 
@@ -366,15 +428,22 @@ bytes; JSON files keep unrelated values (formatting can change). Unknown formats
   of that ID to `retired/<redo id>/` in the private store (never deleted), renames the work folder
   to `retired-<id>`, and removes the prefix without following links.
 - A hidden folder left by a `redos` record is removed the next time 7 is opened, when no game or
-  Wine of that prefix runs. An interruption before the records moved leaves them alone; 7 offers
+  Wine of that prefix runs (asked first when this would be the first write of 1.1.0). An interruption before the records moved leaves them alone; 7 offers
   the game again.
 - The next `prepare.sh` lists the game as new. Saves in the game folder are not touched; the
   SoftDenchi authentication inside the prefix is gone.
 
 ## What the slot check accepts
 
-The runtime-contract verifier (`verify_fex_runtime_tree`) requires the slot to match the archive
-plus the generated files, with three bounded exceptions:
+A published slot is verified (`verify_published_tree`, `verify_fex_runtime_tree`) against the
+archive plus the generated files; only a staged tree before publication must match every byte.
+
+DroidDeck rewrites `compatibilitytool.vdf`, `toolmanifest.vdf` and `droiddeck-proton-wrap`, so
+their contents are not compared. Each must be our own single-link regular file of at most 1 MiB
+that others cannot write, and the folder must register exactly its own tool name with the wrapper
+command and executable launchers. Their measured hashes are part of `tool_runtime_writes`.
+
+The runtime-contract verifier has three further bounded exceptions:
 
 - FEX's one empty, owned, 0700 `files/share/fex-emu/AppConfig` directory.
 - DroidDeck's appended tail of `files/share/default_pfx_arm64/system.reg` (the original bytes
@@ -466,7 +535,8 @@ because the layout check still requires them.
   optional `alternate_relative_path` (a relative path ending in the archive name) and `tool_slot`
   (must be `preparation` when `placement_review` is present).
 - `runtime_reference`: the JSON of a live runtime audit (`--emit-runtime-audit`). The runtime
-  check and `diagnose.sh` compare against it.
+  check and `diagnose.sh` compare against it; its umask is required, its hashes, OS fields and
+  presence flags are reported as differences. A reference measured by 1.0.x can be used as is.
 - `placement_review`: `schema_version` 1, `basis: "github-artifact-zip-and-inner-sha512"`,
   `archive_sha512` (must equal `payload.sha512`), `source_commit`, `run_id`, `artifact_id`,
   `artifact_zip_sha256`, `build_info_sha256`, optional `private_xalia_files`.

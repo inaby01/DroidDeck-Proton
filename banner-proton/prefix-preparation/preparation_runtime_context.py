@@ -1,7 +1,10 @@
-"""Pinned minimum preparation environment; never loads hooks or starts programs.
+"""Minimum preparation environment; never loads hooks or starts programs.
 
-Identity is distinct from runtime compatibility and Android process visibility.
-Environment values and label bytes stay private in memory, not public summaries.
+What the tool really uses is required; what only differs from the bundle's reference is
+reported as ``drift`` for the confirmation of a write (design: lifecycle 3.1, 3.4). The
+identity is measured here, so a change during one run still stops it. Identity is distinct
+from runtime compatibility and Android process visibility. Environment values and label
+bytes stay private in memory, not public summaries.
 """
 
 import copy
@@ -31,17 +34,79 @@ def _mask(report):
     return next(iter(masks))
 
 
-def _identity(report):
-    require(report["os_release"] == {"ID":"ubuntu","VERSION_ID":"26.04"}, "unsupported runtime OS")
-    sources = report["runtime_sources"]
-    require(sources.keys() == SOURCES.keys() and all(sources[name]["status"] == "matched" and
-            sources[name]["executable"] is True and sources[name]["sha256"] == digest
-            for name,digest in SOURCES.items()), "runtime source identity mismatch")
+TEMPLATE_SOURCE = "usr/local/bin/steam-compatibility"  # The wrapper templates are read from it.
+PRESENCE_NAMES = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "PROOT_FP_KEY")
+
+
+def _entry(report, group, name):
+    value = report.get(group)
+    value = value.get(name) if type(value) is dict else None
+    return value if type(value) is dict else {}
+
+
+def _compared(report):
+    """The compared values of an audit, as {(item, name): public value}; hashes, OS fields and flags."""
+    release = report.get("os_release") if type(report.get("os_release")) is dict else {}
+    found = {("os", "os_release"): {key: release.get(key) for key in ("ID", "VERSION_ID")}}
+    for name in SOURCES:
+        source = _entry(report, "runtime_sources", name)
+        digest = source.get("sha256")
+        found["script", name] = {"sha256": digest, "executable": source.get("executable") if digest else None}
+    for name in LIBRARIES:
+        found["library", name] = {"sha256": _entry(report, "libraries", name).get("sha256")}
+    label = report.get("label") if type(report.get("label")) is dict else {}
+    # An unreadable label counts as none (design: lifecycle 3.1).
+    found["label", "etc/steam-compatibility-label"] = {"sha256": label.get("sha256")}
+    presence = report.get("environment_presence") if type(report.get("environment_presence")) is dict else {}
+    for name in PRESENCE_NAMES:
+        found["environment", name] = bool(presence.get(name))
+    return found
+
+
+def differences(reference, fresh):
+    """What differs from the bundle's reference: [{"item", "name", "reference", "measured"}]."""
+    expected, measured = _compared(reference), _compared(fresh)
+    return tuple({"item": item, "name": name, "reference": expected[item, name], "measured": value}
+                 for (item, name), value in measured.items() if expected[item, name] != value)
+
+
+def category(report, item, name):
+    """"required" when this measured item stops every write (or any change of it does), else "difference"."""
+    if item in ("architecture", "umask"):
+        return "required"
+    if item == "library":
+        found = _entry(report, "libraries", name)
+        return "required" if found.get("status") != "measured" or found.get("elf_arm64") is not True else "difference"
+    if item == "script" and name == TEMPLATE_SOURCE:
+        return "required" if _entry(report, "runtime_sources", name).get("status") != "measured" else "difference"
+    return "difference"
+
+
+def write_check(root, reference, parent_environment=None):
+    """(plan, None) when every required item of a write holds, else (None, the reason). Read-only.
+    Includes taking the wrapper templates from DroidDeck's helper (design: lifecycle 3.1)."""
+    from preparation_customization import render_templates
+    try:
+        plan = plan_runtime_environment(root, reference, parent_environment)
+        render_templates(read_bytes(plan.root / TEMPLATE_SOURCE), "tool", "tool")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        return None, error
+    return plan, None
+
+
+def require_usable(report):
+    """What a write really needs from the measured runtime, whatever the reference says."""
+    require(_entry(report, "runtime_sources", TEMPLATE_SOURCE).get("status") == "measured",
+            "runtime helper source unavailable")
     libraries = report["libraries"]
     require(libraries.keys() == set(LIBRARIES) and all(libraries[name]["status"] == "measured" and
             libraries[name]["elf_arm64"] is True for name in LIBRARIES), "runtime hook library unavailable")
-    return {"os_release":report["os_release"],"sources":{name:sources[name]["sha256"] for name in SOURCES},
-            "libraries":{name:libraries[name]["sha256"] for name in LIBRARIES},"label":report["label"]}
+
+
+def _identity(report):
+    return {"os_release": report["os_release"], "sources": {name: report["runtime_sources"][name] for name in SOURCES},
+            "libraries": {name: report["libraries"][name]["sha256"] for name in LIBRARIES}, "label": report["label"],
+            "presence": {name: bool(report["environment_presence"].get(name)) for name in PRESENCE_NAMES}}
 
 
 @dataclass(frozen=True)
@@ -54,9 +119,11 @@ class RuntimeEnvironmentPlan:
     label: object = field(repr=False)
     reference: dict = field(repr=False)
     private_environment_pairs: tuple = field(repr=False)
+    drift: tuple = field(default=(), repr=False)
 
     def summary(self):
         return {"runtime_identity_digest":self.identity_digest,"view":self.view,"umask":self.umask,
+                "runtime_drift":copy.deepcopy(list(self.drift)),
                 "environment_names":sorted(self.environment),"environment_values":"private",
                 "runtime_execution_verified":False,"device_namespace_verified":False,
                 "preparation_complete":False,"writes":[]}
@@ -72,14 +139,13 @@ def plan_runtime_environment(root, audited_report, parent_environment=None):
     root = safe_path(root)
     reference = copy.deepcopy(audited_report)
     require(reference["view"] == "current-root" and reference["auditor_architecture"] == "aarch64", "live arm64 audit reference required")
-    expected, mask = _identity(reference), _mask(reference)
+    mask = _mask(reference)
     parent = os.environ if parent_environment is None else parent_environment
     fresh = inspect_runtime(root,parent)
-    require(_identity(fresh) == expected, "runtime source/library/label changed since audit")
+    require_usable(fresh)
     if root == Path("/"):
         require(fresh["auditor_architecture"] == "aarch64" and _mask(fresh) == mask, "live runtime architecture or umask changed")
-    for name in ("DISPLAY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR","PULSE_SERVER","PROOT_FP_KEY"):
-        require(bool(parent.get(name)) == reference["environment_presence"][name], "runtime environment presence changed")
+    measured = _identity(fresh)
     selected = {key:parent[key] for key in PARENT_KEYS if parent.get(key)}
     require(all(type(value) is str and len(value.encode()) <= 4096 and not any(c in value for c in "\0\r\n")
                 for value in selected.values()), "invalid selected runtime value")
@@ -99,10 +165,9 @@ def plan_runtime_environment(root, audited_report, parent_environment=None):
     require(pipewire in ("0","1"), "unsupported PipeWire selection")
     selected["PROTON_USE_PIPEWIRE"] = pipewire
     label = None
-    if expected["label"]["status"] == "measured":
+    if measured["label"]["status"] == "measured":
         label = read_bytes(root / "etc/steam-compatibility-label",4096)
-        require(hashlib.sha256(label).hexdigest() == expected["label"]["sha256"], "runtime label changed")
-    else:
-        require(expected["label"]["status"] == "missing", "runtime label unreadable")
-    signature = {"root":str(root),"identity":expected,"umask":mask,"hook_paths":[session_library,input_library,audit_library]}
-    return RuntimeEnvironmentPlan(digest_json(signature),mask,fresh["view"],root,selected,label,reference,tuple(sorted(selected.items())))
+        require(hashlib.sha256(label).hexdigest() == measured["label"]["sha256"], "runtime label changed")
+    signature = {"root":str(root),"identity":measured,"umask":mask,"hook_paths":[session_library,input_library,audit_library]}
+    return RuntimeEnvironmentPlan(digest_json(signature),mask,fresh["view"],root,selected,label,reference,tuple(sorted(selected.items())),
+                                  differences(reference,fresh))

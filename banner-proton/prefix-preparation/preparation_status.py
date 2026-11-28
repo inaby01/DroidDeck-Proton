@@ -20,12 +20,19 @@ from preparation_binding import (
     plan_binding,
     registered_tool,
 )
-from preparation_common import MAX_JSON, VERSION, input_change, require, safe_path
+from preparation_common import (
+    MAX_JSON,
+    VERSION,
+    Invalid,
+    input_change,
+    require,
+    safe_path,
+)
 from preparation_dependency_install import describe_error
 from preparation_game_prefix import RECORDS, validate_game_config
 from preparation_one_pass import UNCLEAR, _game_records, action_text, evaluate_resume
 from preparation_processes import ProcessStopCheck
-from preparation_store import PrivateStore
+from preparation_store import PrivateStore, decode
 from preparation_vdf import Document
 
 MODE = "game-status-result"
@@ -120,6 +127,8 @@ def _slot(result, config, directory, renderer, steam, environment, runtime_root)
     runtime = plan_runtime_environment(runtime_root, config["runtime_reference"], environment)
     _require_live(runtime)
     result["runtime"] = "verified"  # A later failure is the placed slot, not DroidDeck's runtime (1.0.0).
+    result["runtime_plan"] = runtime  # Popped by callers: the batch confirmation pins it (design: lifecycle 3.4).
+    result["runtime_drift"] = list(runtime.drift)
     payload = config["payload"]
     custom = plan_customizations(inventory, payload["archive"], payload["mode"], runtime_root / "usr/local/bin/steam-compatibility",
                                  renderer, label=runtime.label, umask=int(runtime.umask, 8), tool_slot="preparation")
@@ -229,6 +238,247 @@ def _describe_steps(steps):
     return None
 
 
+def _dependency_line(output, text, dependencies):
+    print("  依存: " + ("、".join(text(item["dependency_id"] + " / " + item["state"]) for item in dependencies)
+                       or "なし"), file=output)
+
+
+# ---- the parts that do not depend on the bundle Proton (design: lifecycle 4.1) -------------
+
+# Every directory of the private store this version reads, with how one record of it is read.
+def _record_readers():
+    from preparation_binding import validate_binding_record
+    from preparation_dependency_install import validate_install_record
+    from preparation_game_prefix import ID_PREFIX
+    from preparation_game_prefix import SCOPE as GAME_SCOPE
+    from preparation_installer_log import validate_record as validate_log_record
+    from preparation_prefix_dll import validate_prefix_dll_record
+    from preparation_proton_update import validate_note
+    from preparation_tool_writer import validate_installation_record
+    from preparation_trial import validate_trial_record
+
+    def keyed(*names):
+        def check(record):
+            require(type(record) is dict and all(type(record.get(name)) is str for name in names), "invalid record")
+        return check
+    return {"game-prefixes": lambda record: validate_trial_record(record, GAME_SCOPE, ID_PREFIX),
+            "bindings": lambda record: validate_binding_record(record, any_version=True),
+            "binding-notes": validate_note,
+            "installations": lambda record: validate_installation_record(record, any_version=True),
+            "dependency-installs": validate_install_record,
+            "prefix-dlls": validate_prefix_dll_record,
+            "installer-logs": validate_log_record,
+            "batch-runs": keyed("run_id", "status"),
+            "redos": keyed("redo_id", "app_id")}
+
+
+# Written only by 1.0.0 and earlier; this version counts them and does not read them.
+OLD_DIRECTORIES = ("runs", "launches", "trials", "rechecks")
+HIDDEN = ".prefix-preparation-"
+RECORD_FAILURES = (OSError, ValueError, TypeError, KeyError, UnicodeError, AttributeError)
+
+
+def _count(path):
+    try:
+        with os.scandir(path) as entries:
+            return sum(1 for _ in entries)
+    except FileNotFoundError:
+        return 0
+
+
+def store_findings(management, steam):
+    """Unreadable records, unfinished assets, leftover hidden folders and records of old versions
+    (read-only; one failure never stops the others)."""
+    from preparation_slot_manifest import DIRECTORY as MANIFESTS
+    from preparation_slot_manifest import LIMIT, record_name, validate
+    found = {"unreadable": [], "incomplete_assets": [], "hidden_folders": [], "old_records": 0}
+    for base in (steam / "steamapps/compatdata", steam / "compatibilitytools.d"):
+        try:
+            with os.scandir(safe_path(base, steam)) as entries:
+                found["hidden_folders"].extend(sorted(str(base / entry.name) for entry in entries
+                                                      if entry.name.startswith(HIDDEN)))
+        except FileNotFoundError:
+            pass
+        except RECORD_FAILURES:
+            found["unreadable"].append(str(base))
+    for old in (*(management / name for name in OLD_DIRECTORIES), management.parent / "probe-store"):
+        try:
+            found["old_records"] += _count(old)
+        except OSError:
+            found["unreadable"].append(old.name)
+    if not os.path.lexists(management):
+        return found
+    try:
+        store = PrivateStore(management)
+    except RECORD_FAILURES:
+        found["unreadable"].append("store.json")
+        return found
+    with store:
+        def names_of(parts):
+            try:
+                with store.directory(parts) as fd:
+                    return sorted(store._names(fd))
+            except FileNotFoundError:
+                return []
+            except RECORD_FAILURES:
+                found["unreadable"].append("/".join(parts))
+                return []
+        for directory, check in _record_readers().items():
+            for name in names_of((directory,)):
+                if name.startswith("tmp-"):
+                    continue
+                try:
+                    check(store.read_record(directory, name)[0])
+                except RECORD_FAILURES:
+                    found["unreadable"].append(directory + "/" + name)
+        for name in names_of((MANIFESTS,)):
+            if name.startswith("tmp-"):
+                continue
+            try:
+                record = store.read_large(MANIFESTS, name, LIMIT)[0]
+                require(name == record_name(validate(record, record.get("directory"))["directory"]), "other name")
+            except RECORD_FAILURES:
+                found["unreadable"].append(MANIFESTS + "/" + name)
+        for name in names_of(("assets",)):
+            try:
+                with store.directory(("assets", name)) as fd:
+                    receipt = store._read(fd, "receipt.json", missing=True)
+                if receipt is None:
+                    found["incomplete_assets"].append(name)
+                else:
+                    require(type(decode(receipt)) is dict, "invalid receipt")
+            except RECORD_FAILURES:
+                found["unreadable"].append("assets/" + name)
+    return found
+
+
+INSTALL_TEXT = {"recorded": "あり", "unfinished": "途中", "none": "なし", "unreadable": "確かめられない"}
+MANIFEST_STATE_TEXT = {"usable": "使える", "mismatch": "違う", "broken": "読めない", "rules-differ": "決まりが違う",
+                       "missing": "なし", "unreadable": "確かめられない"}
+
+
+def slot_views(management, steam, settings, bundle, bundle_verified, expected):
+    """Every preparation slot folder: its records, whether its contents still match them, and what
+    refers to it. ``expected`` is the bundle slot's verification data when the payload was read."""
+    from preparation_payload import verify_fex_runtime_tree
+    from preparation_slot_manifest import inventory_of, usable
+    from preparation_slot_manifest import state as manifest_state
+    from preparation_slots import installation_states, listed_folders, references
+    directories = listed_folders(steam)
+    found, unreadable = references(steam, settings, directories)
+    views = []
+    for directory in directories:
+        view = {"directory": directory, "bundle": directory == bundle, "installation": "none",
+                "manifest": "missing", "contents": "unknown", "references": found[directory]}
+        record = None
+        if os.path.lexists(management):
+            try:
+                with PrivateStore(management) as store:
+                    states, broken = installation_states(store)
+                    view["installation"] = states.get(directory, "unreadable" if broken else "none")
+                    state, record = manifest_state(store, directory, expected if view["bundle"] else None)
+                view["manifest"] = state if state != "same" else "usable" if usable(record) else "rules-differ"
+            except RECORD_FAILURES:
+                view.update(installation="unreadable", manifest="unreadable")
+        if view["bundle"] and bundle_verified and view["manifest"] == "usable":
+            view["contents"] = "match"  # Verified against this bundle's payload, which the data describes.
+        elif view["manifest"] == "usable":
+            stage = "status-slot-contents"
+            try:
+                root = safe_path(steam / "compatibilitytools.d" / directory, steam)
+                verify_fex_runtime_tree(root, inventory_of(record), record["overlays"])
+                registered_tool(steam, directory)
+                view["contents"] = "match"
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                view["contents"] = "unknown" if isinstance(error, OSError) else "differs"
+                view["contents_error"] = describe_error(error, stage)
+        views.append(view)
+    return views, unreadable
+
+
+def _reference_text(view, unreadable, text):
+    if not view["references"]:
+        return "読めないファイルがあり、調べきれません" if unreadable else "なし"
+    by_app = {}
+    for item in view["references"]:
+        by_app.setdefault(item["app_id"], []).append(item["file"])
+    parts = [("ゲーム以外の設定" if app is None else "ID " + text(app)) + "（" + "、".join(files) + "）"
+             for app, files in sorted(by_app.items(), key=lambda pair: (pair[0] is None, str(pair[0])))]
+    return "、".join(parts) + ("（読めないファイルがあります）" if unreadable else "")
+
+
+def _print_runtime(report, config, runtime_root, environment, output, text):
+    """Differences from the bundle's reference and an unmet required item (design: lifecycle 4.1)."""
+    from preparation_runtime import inspect_runtime
+    from preparation_runtime_context import differences, write_check
+    entry = report["runtime"] = {"drift": None, "unmet": None}
+    try:
+        reference = config["runtime_reference"]
+        entry["drift"] = list(differences(reference, inspect_runtime(runtime_root, environment)))
+        _, error = write_check(runtime_root, reference, environment)
+    except RECORD_FAILURES as failure:
+        error = failure
+    if error is not None:
+        entry["unmet"] = describe_error(error, "status-runtime")
+    if entry["drift"]:
+        print("DroidDeckの中の環境で、このツールを作ったときと違うもの（書き込む操作では確認します）:", file=output)
+        for item in entry["drift"]:
+            print("  違い: " + text(item["item"] + ": " + item["name"]), file=output)
+    elif entry["drift"] is not None and error is None:
+        print("DroidDeckの中の環境は、このツールを作ったときと同じです。", file=output)
+    if error is not None:
+        print("書き込む操作に必須の項目が満たされていません（" +
+              text(str(entry["unmet"]["reason"] or entry["unmet"]["error_class"])) +
+              "）。diagnose.sh を実行して、その結果を置いてください。", file=output)
+
+
+def _print_slots(report, management, steam, settings, bundle, bundle_verified, expected, output, text):
+    try:
+        views, unreadable = slot_views(management, steam, settings, bundle, bundle_verified, expected)
+    except RECORD_FAILURES as error:
+        report["slots_error"] = describe_error(error, "status-slots")
+        print("置いてある準備用Protonの一覧を作れません（" + text(type(error).__name__) + "）。", file=output)
+        return
+    report.update(slots=views, unreadable_settings=unreadable)
+    print(file=output)
+    print("置いてある準備用Proton" + ("" if views else ": なし"), file=output)
+    for view in views:
+        print("- " + text(view["directory"]) + ("（このバンドル）" if view["bundle"] else ""), file=output)
+        contents = {"match": "照合データと一致", "unknown": "確かめられない"}.get(view["contents"])
+        if view["contents"] == "differs":
+            error = view["contents_error"]
+            detail = error.get("tree_diagnostic") or {}
+            why = " ".join(str(item) for item in (detail.get("check"), detail.get("relative_path")) if item) or \
+                str(error.get("reason") or error.get("error_class"))
+            contents = "違う（" + text(why) + "）"
+        print("  置いた記録: " + INSTALL_TEXT[view["installation"]] + " / 照合データ: " +
+              MANIFEST_STATE_TEXT[view["manifest"]] + " / 中身: " + contents, file=output)
+        print("  参照: " + _reference_text(view, unreadable, text), file=output)
+    if unreadable:
+        print("読めない設定ファイル: " + text("、".join(unreadable)), file=output)
+
+
+def _print_findings(report, management, steam, output, text):
+    try:
+        found = store_findings(management, steam)
+    except RECORD_FAILURES as error:
+        report["records_error"] = describe_error(error, "status-records")
+        print("記録を調べられません（" + text(type(error).__name__) + "）。", file=output)
+        return
+    report["records"] = found
+    print(file=output)
+    if not any(found.values()):
+        print("読めない記録、書きかけの資材、残っている隠しフォルダーはありません。", file=output)
+    for key, label in (("unreadable", "読めない記録"), ("incomplete_assets", "書きかけの資材"),
+                       ("hidden_folders", "残っている隠しフォルダー")):
+        if found[key]:
+            print(label + f"（{len(found[key])}件）:", file=output)
+            for name in found[key]:
+                print("  " + text(name), file=output)
+    if found["old_records"]:
+        print(f"古い版の記録: {found['old_records']}件（このツールは読みません）", file=output)
+
+
 def interactive_status(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
                        steam=None, settings=None, home=None, runtime_root=Path("/"), recipe=None, silent_launch=None):
     import sys
@@ -257,24 +507,10 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
         require(config.get("initialization_trial") is True and "placement_review" in config and
                 "game_preparation" in config and "dependency_installation" in config, "one-pass preparation not enabled")
         profiles, recipes = validate_game_config(config.get("game_preparation"))
-        stage = "status-registrations"
-        source, _, games = selection.registration_catalog(environment)
-        protected.extend(Path(game["exe"]).parent for game in games.values())
-        stage = "status-records"
-        if not os.path.lexists(management):
-            report["status"] = "no-prepared-games"
-            print("準備したゲームはありません。", file=output)
-            records, unreadable = [], 0
-        else:
-            records, unreadable = _game_records(management)
-            if not records:
-                report["status"] = "no-prepared-games"
-                print("準備したゲームはありません（初期化の記録がありません）。", file=output)
-        report["unreadable_game_prefix_records"] = unreadable
-        if unreadable:
-            print(f"読めない初期化記録が{unreadable}件あります（どの登録のものか分からないため、表示に使いません）。", file=output)
-        inventory, slot = None, {"payload": "unverified", "slot": "unverified", "directory": None}
-        # Also without prepared games (1.0.0): prepare.sh points here for the slot and runtime state.
+        stage = "status-runtime"
+        _print_runtime(report, config, runtime_root, environment, output, text)
+        inventory, custom = None, None
+        slot = {"payload": "unverified", "slot": "unverified", "directory": None}
         stage = "status-payload-and-slot"
         print("配布物・runtime・準備用Protonを照合しています。", file=output, flush=True)
         try:
@@ -282,25 +518,46 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
         except (OSError, ValueError, TypeError, KeyError) as error:
             slot["error"] = describe_error(error, stage)
         inventory = slot.pop("inventory", None)
-        slot.pop("customization", None)
+        custom = slot.pop("customization", None)
+        slot.pop("runtime_plan", None)
         report["global"] = slot
-        if slot["payload"] != "verified":
-            print("このバンドルのProtonの配布物を照合できません（" + text(str(slot["error"]["reason"] or slot["error"]["error_class"])) +
-                  "）。依存は判定できません。", file=output)
-        elif slot["slot"] == "absent":
-            print("このバンドルの準備用Protonはまだ置かれていません（先に prepare.sh で置いてください）。依存は判定できません。", file=output)
-        elif slot["slot"] != "verified" and slot.get("runtime") != "verified":
-            print("DroidDeckの中の環境が、このツールの前提と違います（" +
-                  text(str(slot["error"]["reason"] or slot["error"]["error_class"])) + "）。依存は判定できません。"
-                  "DroidDeckを更新したあとなら、diagnose.sh を実行して、その結果を置いてください。", file=output)
-        elif slot["slot"] != "verified":
-            print("このバンドルの準備用Protonを照合できません（" + text(str(slot["error"]["reason"] or slot["error"]["error_class"])) +
-                  "）。依存は判定できません。", file=output)
-        else:
-            print("準備用Proton: " + text(slot["directory"]) + "（配布物と一致）", file=output)
+        _print_bundle_slot(slot, output, text)
+        from preparation_proton_update import bundle_directory
+        stage = "status-slots"
+        _print_slots(report, management, steam, settings, slot["directory"] or bundle_directory(config),
+                     slot["slot"] == "verified", _expected_manifest(inventory, custom), output, text)
+        _print_findings(report, management, steam, output, text)
+        # An unreadable registration list stops neither the lists above nor the recorded IDs below.
+        stage = "status-registrations"
+        try:
+            source, _, games = selection.registration_catalog(environment)
+            protected.extend(Path(game["exe"]).parent for game in games.values())
+        except RECORD_FAILURES as error:
+            source, games = None, None
+            report["registrations_error"] = describe_error(error, stage)
+        stage = "status-records"
+        records, unreadable = _game_records(management) if os.path.lexists(management) else ([], 0)
+        report["unreadable_game_prefix_records"] = unreadable
+        if unreadable:
+            print(f"読めない初期化記録が{unreadable}件あります（どの登録のものか分からないため、ゲームの表示に使いません）。",
+                  file=output)
+        if not records:
+            report["status"] = "no-prepared-games"
+            print(file=output)
+            print("準備したゲームはありません" + ("。" if not os.path.lexists(management) else "（初期化の記録がありません）。"),
+                  file=output)
         by_key = {}
         for item in records:
             by_key.setdefault(item["app_id"], []).append(item)
+        if games is None:
+            print(file=output)
+            print("DroidDeckの登録の一覧を読めないため、ゲームごとの判定はしません（" +
+                  text(str(report["registrations_error"]["reason"] or report["registrations_error"]["error_class"])) + "）。",
+                  file=output)
+            if by_key:
+                print("初期化の記録があるID: " + text("、".join(sorted(by_key, key=int))), file=output)
+            report.update(status="reported", recorded_app_ids=sorted(by_key, key=int))
+            by_key = {}
         common = {"config": config, "directory": directory, "renderer": renderer, "steam": steam, "settings": settings,
                   "home": home, "environment": environment, "runtime_root": runtime_root}
         for key in sorted(by_key, key=int):
@@ -312,7 +569,7 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
             context = {"games": games, "profiles": profiles, "recipes": recipes, "softdenchi": softdenchi, "source": source,
                        "common": common, "slot": slot, "inventory": inventory, "management": management,
                        "silent_launch": silent_launch, "output": output, "text": text, "steam": steam,
-                       "settings": settings, "config": config}
+                       "settings": settings, "config": config, "runtime": report["runtime"]}
             entry.update(_game(key, by_key[key], title, context))
         report.setdefault("status", "reported")
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -329,12 +586,150 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
     return 2, str(saved)
 
 
+def _expected_manifest(inventory, custom):
+    """The bundle slot's verification data as it would be saved, or None when it cannot be built."""
+    from preparation_slot_manifest import build
+    if inventory is None or custom is None:
+        return None
+    try:
+        return build(custom.directory, custom.directory.replace(" ", "-", 1), inventory, custom.overlays,
+                     inventory.captured["version"].decode("utf-8").strip())
+    except RECORD_FAILURES:
+        return None
+
+
+def _print_bundle_slot(slot, output, text):
+    if slot["payload"] != "verified":
+        print("このバンドルのProtonの配布物を照合できません（" + text(str(slot["error"]["reason"] or slot["error"]["error_class"])) +
+              "）。", file=output)
+    elif slot["slot"] == "absent":
+        print("このバンドルの準備用Protonはまだ置かれていません（先に prepare.sh で置いてください）。", file=output)
+    elif slot["slot"] != "verified" and slot.get("runtime") != "verified":
+        print("DroidDeckの中の環境が、このツールの書き込みに必要な状態ではありません（" +
+              text(str(slot["error"]["reason"] or slot["error"]["error_class"])) + "）。"
+              "DroidDeckを更新したあとなら、diagnose.sh を実行して、その結果を置いてください。", file=output)
+    elif slot["slot"] != "verified":
+        print("このバンドルの準備用Protonを照合できません（" + text(str(slot["error"]["reason"] or slot["error"]["error_class"])) +
+              "）。", file=output)
+    else:
+        print("準備用Proton: " + text(slot["directory"]) + "（配布物と一致）", file=output)
+
+
+def _assigned_slot(management, steam, current):
+    """The placed preparation slot a game is assigned to and its usable saved data, or a reason."""
+    from preparation_proton_update import placed_roots, tool_id_of
+    from preparation_slot_manifest import state as manifest_state
+    from preparation_slot_manifest import usable
+    from preparation_slots import listed_folders
+    names = {tool_id_of(directory): directory for directory in listed_folders(steam)}
+    directory = names.get(current["current_tool"])
+    if directory is None:
+        return None, "準備用Protonに割り当てられていません"
+    with PrivateStore(management) as store:
+        state, record = manifest_state(store, directory)
+        if state != "same" or not usable(record):
+            return None, "割り当て先の照合データを使えません"
+        roots, placed = placed_roots(store, steam, directory)
+    if directory not in placed:
+        return None, "割り当て先を置いた記録がありません"
+    return (directory, record, roots), None
+
+
+def _fallback_dependencies(key, record, context):
+    """Dependency states without a next step (design: lifecycle 4.1): with the bundle Proton when it
+    is verified, else with the saved data of the preparation slot the game is assigned to."""
+    from preparation_game_prefix import _dependency_states
+    output, text, slot, steam = context["output"], context["text"], context["slot"], context["steam"]
+    try:
+        profile = context["profiles"][record["profile"]["profile_id"]]
+        compatdata = safe_path(steam / "steamapps/compatdata" / key, steam)
+        require(compatdata.is_dir(), "prefix missing")
+        exe = safe_path(context["games"][key]["exe"])
+        if slot["slot"] == "verified":
+            from preparation_one_pass import previous_roots
+            payload = (context["inventory"], safe_path(steam / "compatibilitytools.d" / slot["directory"], steam))
+            roots, basis = previous_roots(context["common"]), "bundle"
+        else:
+            from preparation_slot_manifest import inventory_of
+            current = _current(steam, context["settings"], key)
+            found, reason = _assigned_slot(context["management"], steam, {"current_tool": current["config"]})
+            if found is None:
+                print("  依存: 判定できません（このバンドルのProtonを照合できず、" + reason + "）。", file=output)
+                return {"dependencies_unavailable": reason}
+            directory, saved, roots = found
+            payload = (inventory_of(saved), safe_path(steam / "compatibilitytools.d" / directory, steam))
+            basis = "assigned-slot"
+        states = _dependency_states(profile, context["recipes"], compatdata, context["softdenchi"],
+                                    ProcessStopCheck(compatdata), exe, payload, roots)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print("  依存: 判定できません（" + text(str(error) if isinstance(error, Invalid) else type(error).__name__) + "）。",
+              file=output)
+        return {"dependencies_unavailable": describe_error(error, "status-dependencies")}
+    dependencies = [{"dependency_id": item["dependency_id"], "state": item["state"]} for item in states]
+    _dependency_line(output, text, dependencies)
+    return {"dependencies": dependencies, "dependencies_basis": basis}
+
+
+def _binding_records(context, key):
+    """The state of the game's binding records (shown whatever the Proton check says)."""
+    from preparation_proton_update import history
+    output, text = context["output"], context["text"]
+    if not os.path.lexists(context["management"]):
+        return None
+    try:
+        with PrivateStore(context["management"]) as store:
+            items, _ = history(store, key)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print("  割り当ての記録: 読めません（" + text(type(error).__name__) + "）。", file=output)
+        return "unreadable"
+    verified = sum(item["status"] == "binding-verified" for item in items)
+    # Running, or failed after writing: a binding that stopped part way (one that wrote nothing is not counted).
+    running = sum(item["status"] == "binding-running" for item in items)
+    failed = sum(item["status"] == "binding-failed" and bool(item["completed_files"]) for item in items)
+    parts = (["完了 " + str(verified) + "件"] if verified else []) + \
+        (["途中で止まった記録 " + str(running + failed) + "件"] if running + failed else [])
+    print("  割り当ての記録: " + ("、".join(parts) or "なし"), file=output)
+    return {"verified": verified, "running": running, "failed_after_writing": failed}
+
+
+def _identity_check(context, key, record):
+    from preparation_recheck import identity_changes
+    output, text = context["output"], context["text"]
+    labels = {"path": "実行ファイルのパス", "title": "登録の名前", "executable": "実行ファイルの中身"}
+    try:
+        changed = identity_changes(record, context["games"][key])
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print("  ゲームの照合: 確かめられません（" + text(type(error).__name__) + "）。", file=output)
+        return {"result": "unreadable"}
+    if changed:
+        print("  ゲームの照合: 初期化したときと違います（" + "、".join(labels[name] for name in changed) + "）。", file=output)
+    else:
+        print("  ゲームの照合: 一致（パス・名前・実行ファイル）", file=output)
+    return {"result": "changed" if changed else "same", "changed": changed}
+
+
+def _current_names(context, key):
+    """The names the three files hold for the game now, whatever any Proton check says."""
+    output, text = context["output"], context["text"]
+    try:
+        current = _current(context["steam"], context["settings"], key)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print("  今の設定: 読めません（" + text(type(error).__name__) + "）。", file=output)
+        return None
+    names = {"config.vdf": current["config"], "games.json": (current["games"] or {}).get("dir"),
+             "state.json": (current["state"] or {}).get("dir")}
+    print("  今の設定: " + " / ".join(label + " " + text(str(name or "なし")) for label, name in names.items()),
+          file=output)
+    return names
+
+
 def _game(key, listed, title, context):
     """One game's lines and result entry; every failure is shown and the next game follows."""
     output, text, slot, recipes = context["output"], context["text"], context["slot"], context["recipes"]
     steam, settings = context["common"]["steam"], context["common"]["settings"]
     entry = {}
     stage = "status-record"
+    record = None
     interrupted = _interrupted_revert(context, key)
     if interrupted is not None:
         entry["interrupted_revert"] = interrupted
@@ -357,6 +752,8 @@ def _game(key, listed, title, context):
         if title is None:
             entry.update(record="several" if len(listed) != 1 else listed[0]["status"],
                          next={"next": "not-listed", "reason": "registration-missing"})
+            entry["assignment_names"] = _current_names(context, key)
+            entry["binding_records"] = _binding_records(context, key)
             print("  DroidDeckの登録が見つからないため、recovery.sh の1（1本だけ準備する）の一覧に出ません。", file=output)
             return entry
         # The same checks and stage names as menu 1 when the game is selected (profile-selection).
@@ -379,23 +776,38 @@ def _game(key, listed, title, context):
         if profile is None:
             entry["next"] = {"next": "stop", "stage": "profile-selection", "reason": "game profile changed since initialization"}
             print("  作品プロファイル: このバンドルにありません。recovery.sh の1（1本だけ準備する）はこのゲームで止まります。", file=output)
+            entry["assignment_names"] = _current_names(context, key)
+            entry["identity"] = _identity_check(context, key, record)
+            entry["binding_records"] = _binding_records(context, key)
             return entry
         entry["profile_id"] = profile["profile_id"]
         print("  作品プロファイル: " + text(profile["title"]) + f"（改訂{profile['revision']}）", file=output)
         stage = "status-assignment"
-        if slot["slot"] != "verified":
-            # Without a verified slot the comparison with it cannot be made: only the current names are shown.
+        entry["assignment_names"] = _current_names(context, key)
+        entry["identity"] = _identity_check(context, key, record)
+        entry["binding_records"] = _binding_records(context, key)
+        unmet = context["runtime"]["unmet"]
+        if slot["slot"] != "verified" or unmet is not None:
+            # Without the required items and a verified bundle Proton there is no next step (design: lifecycle 4.1).
             files = assignment(steam, settings, key, None)
-            found = {**files, "kind": "undetermined", "files_kind": files["kind"]}
-            entry["assignment"] = found
-            entry["next"] = {"next": "undetermined", "reason": "slot-" + slot["slot"]}
-            if files["kind"] == "other-disagreeing":
-                # The three files disagree among themselves whatever the slot is.
-                print("  割り当て: " + _assignment_text(files, text) + "。このバンドルの準備用Protonかどうかは判定できません", file=output)
+            entry["assignment"] = {**files, "kind": "undetermined", "files_kind": files["kind"]}
+            if slot["slot"] == "verified":
+                found = assignment(steam, settings, key, slot["directory"])
+                entry["assignment"] = found
+                print("  割り当て: " + _assignment_text(found, text), file=output)
+                reason, why = "runtime-required", "書き込みに必須の項目が満たされていない"
             else:
-                print("  割り当て: 今の名前 " + text(str(found["current_tool"] or "なし")) +
-                      "（このバンドルの準備用Protonかどうかは判定できません）", file=output)
-            print("  依存・次にすること: 判定できません（このバンドルの準備用Protonを照合できないため）。", file=output)
+                if files["kind"] == "other-disagreeing":
+                    # The three files disagree among themselves whatever the slot is.
+                    print("  割り当て: " + _assignment_text(files, text) + "。このバンドルの準備用Protonかどうかは判定できません",
+                          file=output)
+                else:
+                    print("  割り当て: 今の名前 " + text(str(files["current_tool"] or "なし")) +
+                          "（このバンドルの準備用Protonかどうかは判定できません）", file=output)
+                reason, why = "slot-" + slot["slot"], "このバンドルの準備用Protonを照合できない"
+            entry["next"] = {"next": "undetermined", "reason": reason}
+            entry.update(_fallback_dependencies(key, record, context))
+            print("  次にすること: 判定できません（" + why + "ため）。", file=output)
             return entry
         found = assignment(steam, settings, key, slot["directory"])
         entry["assignment"] = found
@@ -417,8 +829,7 @@ def _game(key, listed, title, context):
                         dependencies = [{"dependency_id": value["dependency_id"], "state": value["state"]}
                                         for value in plan.dependencies]
                         entry["dependencies"] = dependencies
-                        print("  依存: " + ("、".join(text(value["dependency_id"] + " / " + value["state"])
-                                                     for value in dependencies) or "なし"), file=output)
+                        _dependency_line(output, text, dependencies)
                     except (OSError, ValueError, TypeError, KeyError) as error:
                         blockers = ["unreadable:" + type(error).__name__]
                     if blockers:
@@ -428,6 +839,8 @@ def _game(key, listed, title, context):
                               "表示された理由を解消してから、prepare.sh を使ってください。", file=output)
                         return entry
                 if text_ is not None:
+                    if "dependencies" not in entry:
+                        entry.update(_fallback_dependencies(key, record, context))
                     entry["next"] = {"next": "move" if move["batch"] else "move-individually", "decision": move}
                     print("  次にすること: " + text_.format(source=text(str(move["source"]))), file=output)
                     return entry
@@ -435,8 +848,9 @@ def _game(key, listed, title, context):
             entry["next"] = {"next": "out-of-scope"}
             from preparation_batch import SKIP_TEXT
             why = SKIP_TEXT.get((entry.get("move") or {}).get("reason"))
+            entry.update(_fallback_dependencies(key, record, context))
             print("  このバンドルの対象外です（別のProtonに割り当て済み" + ("。" + why if why else "") + "）。"
-                  "依存と次にすることは表示しません。", file=output)
+                  "次にすることは表示しません。", file=output)
             return entry
         stage = "status-evaluation"
         compatdata = safe_path(steam / "steamapps/compatdata" / key, steam)
@@ -454,8 +868,10 @@ def _game(key, listed, title, context):
         dependencies = _describe_steps(evaluation["steps"])
         if dependencies is not None:
             entry["dependencies"] = dependencies
-            print("  依存: " + ("、".join(text(item["dependency_id"] + " / " + item["state"]) for item in dependencies)
-                               or "なし"), file=output)
+            _dependency_line(output, text, dependencies)
+        else:
+            # An earlier check of menu 1 stopped: the dependencies are still judged (design: lifecycle 4.1).
+            entry.update(_fallback_dependencies(key, record, context))
         released = next((step["latest"] for step in evaluation["steps"] if step["step"] == "inherited-vc-record"), None)
         if released is not None:
             # The newest evaluated release of this initialization (design: inherited VC record 6, Codex L1).
@@ -488,4 +904,6 @@ def _game(key, listed, title, context):
         else:
             print("  照合できません: " + text(entry["error"]["check"]) + " / " +
                   text(str(entry["error"]["reason"] or entry["error"]["error_class"])), file=output)
+        if record is not None and "dependencies" not in entry and "dependencies_unavailable" not in entry:
+            entry.update(_fallback_dependencies(key, record, context))
     return entry

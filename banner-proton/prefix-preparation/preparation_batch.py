@@ -62,6 +62,7 @@ MANIFEST_SKIP_TEXT = {
     "unknown": "保存済みの照合情報と比べられません",
 }
 OUTCOME_TEXT = {
+    "runtime-changed-since-confirmation": "確認したときから、DroidDeckの中の環境が変わりました。もう一度 prepare.sh を実行してください",
     "confirmed-target-items-changed": "確認したときから、このゲームの割り当ての設定が変わりました",
     "manifest-save-failed": "照合情報を保存できませんでした。このProtonは置けていますが、戻す先には使えません",
     "placement-record-not-finished": "置く途中で止まった記録を仕上げられませんでした。status.sh で確かめてください",
@@ -136,6 +137,7 @@ def build(ctx):
         slot["error"] = describe_error(error, "batch-payload-and-slot")
     result["inventory"] = slot.pop("inventory", None)
     result["customization"] = slot.pop("customization", None)
+    result["runtime"] = slot.pop("runtime_plan", None)
     if slot["payload"] != "verified":
         return result
     if slot["slot"] == "absent":
@@ -314,8 +316,8 @@ def show(ctx, listing):
         return False
     if slot["slot"] not in ("verified", "absent") and slot.get("runtime") != "verified":
         error = slot.get("error") or {}
-        print("DroidDeckの中の環境が、このツールの前提と違います（" + _text(str(error.get("reason") or error.get("error_class"))) +
-              "）。", file=output)
+        print("DroidDeckの中の環境が、このツールの書き込みに必要な状態ではありません（" +
+              _text(str(error.get("reason") or error.get("error_class"))) + "）。", file=output)
         print("DroidDeckを更新したあとなら、diagnose.sh を実行して、その結果を置いてください（何が変わったかを調べます）。",
               file=output)
         return False
@@ -617,6 +619,20 @@ def unfinished_placements(store, directory):
     return found
 
 
+RUNTIME_CHANGED = "runtime-changed-since-confirmation"
+
+
+def require_pinned_runtime(ctx, pinned, current=None):
+    """Every writing step of a run: DroidDeck's runtime is still the one the confirmed screen measured,
+    with the same differences (design: lifecycle 3.4). ``current`` is a runtime plan a step just made;
+    without it the runtime is measured now."""
+    from preparation_runtime_context import plan_runtime_environment
+    if current is None:
+        current = plan_runtime_environment(ctx.runtime_root, ctx.config["runtime_reference"], ctx.environment)
+    require(pinned is not None and current.identity_digest == pinned.identity_digest and current.drift == pinned.drift,
+            RUNTIME_CHANGED)
+
+
 def _finish_placement(ctx, listing):
     """Finish the records of an interrupted placement of the bundle slot (1.0.0, 7.1); failures are reported."""
     try:
@@ -639,6 +655,7 @@ def _finish_placement_locked(ctx, listing):
     tool = safe_path(tools / bundle, ctx.steam)
     with PrivateStore(ctx.management, create=True) as store, \
             store.locked(hashlib.sha256(str(tool).encode()).hexdigest()):
+        require_pinned_runtime(ctx, listing["runtime"])
         verify_fex_runtime_tree(tool, listing["inventory"], listing["customization"].overlays)
         left = changed = 0
         for name, record, digest in unfinished_placements(store, bundle):
@@ -692,6 +709,7 @@ def _save_manifest_locked(ctx, listing):
     inventory, custom = listing["inventory"], listing["customization"]
     with PrivateStore(ctx.management, create=True) as store, \
             store.locked(hashlib.sha256(str(tool).encode()).hexdigest()):
+        require_pinned_runtime(ctx, listing["runtime"])
         verify_fex_runtime_tree(tool, inventory, custom.overlays)
         version = inventory.captured["version"].decode("utf-8").strip()
         return save(store, bundle, build_manifest(bundle, bundle.replace(" ", "-", 1), inventory, custom.overlays, version))
@@ -725,6 +743,8 @@ def _run_move(ctx, item, listing, journal):
         plan, refresh, blockers, stop = plan_move_for(ctx, key, item["trial_id"], decision, item["roots"])
         if blockers:
             return "skipped", {"blockers": blockers}
+        # apply_move compares its own plan again under the lock, so the pin holds up to the write.
+        require_pinned_runtime(ctx, listing["runtime"], plan.base.runtime)
         lock = hashlib.sha256(str(plan.base.compatdata).encode()).hexdigest()
         with _NotAboutGame(lambda: PrivateStore(ctx.management)) as store, _NotAboutGame(lambda: store.locked(lock)):
             def before(run_id):
@@ -830,7 +850,15 @@ def run(ctx, listing, protected, report=None):
             break
         app = item.get("app_id") or "-"
         journal.step(app, item["kind"], "running")
-        if item["kind"] == "finish-placement":
+        try:
+            require_pinned_runtime(ctx, listing["runtime"])
+            changed_runtime = None
+        except (OSError, Invalid, TypeError, KeyError, ValueError) as error:
+            changed_runtime = str(error) if isinstance(error, Invalid) else type(error).__name__
+        if changed_runtime is not None:
+            # Not about this game: nothing of it is written and the run ends (design: lifecycle 3.4).
+            entry.update(outcome="skipped", reason=changed_runtime, run_stop=True)
+        elif item["kind"] == "finish-placement":
             finished, error = _finish_placement(ctx, listing)
             entry.update(outcome="done" if finished == "finished" else "skipped", state=finished)
             if finished != "finished":
@@ -963,7 +991,7 @@ def _partial_lines(ctx, item, entry):
     return lines
 
 
-def place_automatically(ctx, preferred=()):
+def place_automatically(ctx, preferred=(), pinned=None):
     """Place the bundle slot with an automatically chosen confirmation registration (design 3.6)."""
     import preparation_selection as selection
     from preparation_installation import plan_installation
@@ -996,6 +1024,8 @@ def place_automatically(ctx, preferred=()):
                 mode=payload["mode"], runtime_root=ctx.runtime_root, runtime_audit=config["runtime_reference"],
                 registrations=source, registration_id=key, exe_root=exe.parent, steam=ctx.steam, renderer=ctx.renderer,
                 parent_environment=ctx.environment, tool_slot="preparation", archive_from_folder=True)
+            if pinned is not None:  # Also the plan made again under the lock, and the writer's refreshes.
+                require_pinned_runtime(ctx, pinned, installation.runtime)
             return plan_confirmed_placement(installation, config["placement_review"], ctx.management, ctx.settings)
         try:
             plan = refresh()
@@ -1038,6 +1068,7 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
     output = sys.stdout if output_stream is None else output_stream
     environment = os.environ if environment is None else environment
     home = safe_path(home if home is not None else Path.home())
+    import preparation_selection as selection
     ctx = Context(directory, renderer, config, input_stream=stream, output_stream=output, environment=environment,
                   steam=steam if steam is not None else home / ".local/share/Steam",
                   settings=settings if settings is not None else home / ".local/share/droiddeck-compat", home=home,
@@ -1081,15 +1112,19 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         return 1, None
     if not offered:
         return 0, None  # The list already said there is nothing to do.
+    _print_notes(ctx, listing)
     if not confirm(stream, output, "この内容で実行しますか？"):
         print("取り消しました。", file=output)
         return 0, None
-    report = {"mode": MODE, "tool_version": VERSION, "preparation_complete": False}
+    report = {"mode": MODE, "tool_version": VERSION, "preparation_complete": False,
+              # The shared result is rewritten from this report, so it carries the identity itself.
+              "bundle_identity": selection.bundle_identity(config)}
+    _record_drift(report, listing)
     try:
         close_runs(ctx, earlier)
         if listing["items"] and listing["items"][0]["kind"] == "place":
             print("新しいProtonを置いています。", file=output, flush=True)
-            report["placement"] = place_automatically(ctx, _assigned_to_slots(ctx))
+            report["placement"] = place_automatically(ctx, _assigned_to_slots(ctx), listing["runtime"])
             _show_placement(ctx, report["placement"])
             print("新しいProtonを置きました。移すゲーム・新しく準備するゲームを確かめています。", file=output, flush=True)
             listing = build(ctx)
@@ -1101,6 +1136,8 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
                                   reason=error.get("reason") or error.get("error_class"))
                     print("新しいProtonは置きました。そのあとの照合で止まったため、ゲームの準備・移動はしていません。", file=output)
                 return _finish(ctx, protected, report)
+            _record_drift(report, listing)
+            _print_notes(ctx, listing)  # This screen's values are the ones the run is held to.
             if not confirm(stream, output, "この内容で実行しますか？"):
                 print("取り消しました（新しいProtonは置いたままです）。", file=output)
                 return _finish(ctx, protected, report)
@@ -1118,6 +1155,19 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
                 print("  使えなかった登録: ID " + _text(item["app_id"]) + "（" + _text(item["reason"]) + "）", file=output)
             print("DroidDeckにゲームを1本登録し（起動はしません）、もう一度 prepare.sh を実行してください。", file=output)
     return _finish(ctx, protected, report)
+
+
+def _print_notes(ctx, listing):
+    """What every confirmation of the batch screen adds: runtime differences and the upgrade notice."""
+    import preparation_selection as selection
+    selection.print_drift(listing["runtime"].drift, ctx.output)
+    selection.print_upgrade_note(ctx.management, ctx.output)
+
+
+def _record_drift(report, listing):
+    runtime = listing.get("runtime")
+    if runtime is not None and runtime.drift:
+        report["runtime_drift"] = list(runtime.drift)
 
 
 def _show_placement(ctx, placement):
@@ -1253,7 +1303,9 @@ def interactive_workflow(directory, renderer, config=None, *, input_stream=None,
                "steam": steam, "settings": settings, "home": home, "runtime_root": runtime_root}
     require(selection.operational_layout(config), "operational bundle required")
     selection.validate_selection_config(config)
-    return interactive_entry(entry, directory, renderer, config, **options)
+    print(selection.identity_line(config), file=output, flush=True)  # The first screen of every script.
+    with selection.identified(config):
+        return interactive_entry(entry, directory, renderer, config, **options)
 
 
 def interactive_entry(entry, directory, renderer, config, **options):

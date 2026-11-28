@@ -53,7 +53,7 @@ from preparation_processes import (
     process_start_time,
     xalia_images,
 )
-from preparation_recheck import RecheckSession, plan_recheck
+from preparation_recheck import RecheckSession, check_game_identity, plan_recheck
 from preparation_softdenchi_recipe import (
     HANDLER,
     bind_asset,
@@ -1312,13 +1312,18 @@ class DependencyInstallSession:
 
 def inspect_managed_dependency(plan_base, store, stop_check, recipe=None):
     """Read-only reinspection under the managed locks; never starts Wine or installs."""
-    recipe = softdenchi_recipe() if recipe is None else validate_recipe(recipe)
     guard = RecheckSession(plan_base, store, stop_check)
     guard._guard()
+    return read_dependency_state(plan_base.compatdata, stop_check, recipe)
+
+
+def read_dependency_state(compatdata, stop_check, recipe=None):
+    """The SoftDenchi state of a prefix between two process observations (read-only, no Proton check)."""
+    recipe = softdenchi_recipe() if recipe is None else validate_recipe(recipe)
     before = stop_check.check()
     if not before["clear_in_view"]:
         return {"state": "uninspected", "reason": "target-process-view-not-clear", "stop_observation": before}
-    result = inspect_dependency_state(plan_base.compatdata, recipe)
+    result = inspect_dependency_state(compatdata, recipe)
     after = stop_check.check()
     if not after["clear_in_view"]:
         result = {**result, "state": "uninspected", "concurrent_process_observed": True}
@@ -1502,6 +1507,7 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
         plan = refresh()
         _print_plan(plan, output, selection._text)
         report = {"mode": "managed-dependency-installation-result", "scope": SCOPE, "plan": plan.summary(),
+                  "runtime_drift": list(plan.recheck.runtime.drift),
                   "preparation_complete": False, "binding_written": False}
         if plan.blockers:
             for blocker in plan.blockers:
@@ -1509,6 +1515,8 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
             print("変更せずに結果を保存します。", file=output)
             report["writes"] = []
         else:
+            selection.print_drift(plan.recheck.runtime.drift, output)
+            selection.print_upgrade_note(management, output)
             print("1) 画面確認（winver）を開始する場合は1、取消はq: ", end="", file=output, flush=True)
             if stream.readline(32).strip() != "1":
                 return 0, None
@@ -1747,15 +1755,34 @@ def interactive_dependency_reinspect(directory, renderer, config, *, input_strea
         source, _, games = selection.registration_catalog(environment)
         protected.extend(Path(game["exe"]).parent for game in games.values())
         print("Wineを起動せず、決まった登録キーとファイルだけを読み取ります。", file=output, flush=True)
-        base = plan_recheck(record=record, record_sha256=digest, config=config, directory=directory, renderer=renderer,
-                            source=source, games=games, steam=steam, settings=settings, home=home, environment=environment,
-                            runtime_root=runtime_root)
-        selection._private_report_directory(home, protected)
-        lock = hashlib.sha256(str(base.compatdata).encode()).hexdigest()
-        with PrivateStore(management) as store, store.locked(lock):
-            stop = ProcessStopCheck(base.compatdata)
-            lingering = offer_reinspection_proxy_stop(base, store, stop, stream, output, selection._text)
-            inspection = inspect_managed_dependency(base, store, stop, recipe)
+        # The state needs only the record, the game identity and the prefix (design: lifecycle 4.2).
+        identity = check_game_identity(record=record, record_sha256=digest, source=source, games=games, steam=steam,
+                                       home=home)
+        compatdata = identity["compatdata"]
+        stop = ProcessStopCheck(compatdata)
+        base, recheck_error = None, None
+        try:
+            base = plan_recheck(record=record, record_sha256=digest, config=config, directory=directory, renderer=renderer,
+                                source=source, games=games, steam=steam, settings=settings, home=home,
+                                environment=environment, runtime_root=runtime_root)
+            with PrivateStore(management) as store:
+                store.require_writable()  # A store a newer tool wrote is only read (design: lifecycle 9).
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            base, recheck_error = None, describe_error(error, "dependency-reinspection-recheck")
+        if base is not None:
+            selection._private_report_directory(home, protected)
+            lock = hashlib.sha256(str(base.compatdata).encode()).hexdigest()
+            with PrivateStore(management) as store, store.locked(lock):
+                stop = ProcessStopCheck(base.compatdata)
+                if not stop.check()["clear_in_view"]:
+                    selection.print_drift(base.runtime.drift, output)
+                lingering = offer_reinspection_proxy_stop(base, store, stop, stream, output, selection._text)
+                inspection = inspect_managed_dependency(base, store, stop, recipe)
+        else:
+            print("今の環境・Protonの照合が通らないため、終了の合図は出さず、状態だけを読みます（" +
+                  selection._text(str(recheck_error["reason"] or recheck_error["error_class"])) + "）。", file=output)
+            inspection = read_dependency_state(compatdata, stop, recipe)
+        with PrivateStore(management) as store:
             history = [item for item in store.inventory()["dependency_installs"] if item.get("app_id") == record["app_id"]]
         if inspection.get("state") == "uninspected":
             print(restart_then_menu9(config), file=output)
@@ -1768,8 +1795,9 @@ def interactive_dependency_reinspect(directory, renderer, config, *, input_strea
         report = {"mode": "managed-dependency-reinspection-result", "scope": SCOPE, "tool_version": VERSION,
                   "app_id": record["app_id"], "lingering": lingering, "installer_logs_open": unfinished_logs,
                   "inspection": inspection, "installation_history": history, "wine_started": False,
+                  "recheck_error": recheck_error, "runtime_drift": [] if base is None else list(base.runtime.drift),
                   "installation_records_updated": False, "preparation_complete": False,
-                  "writes": [{"scope": "private-locks-and-result-json"}] +
+                  "writes": [{"scope": "private-locks-and-result-json" if base is not None else "result-json"}] +
                             ([{"scope": "sigterm-to-confirmed-sdproxy", "count": signals_sent(lingering)}]
                              if signals_sent(lingering) else [])}
     except (OSError, ValueError, TypeError, KeyError) as error:

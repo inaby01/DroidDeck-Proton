@@ -202,6 +202,25 @@ class GamePrefixTests(DEP['InstallTests']):
             self.game_plan()
         self.game_compat.rmdir()
 
+    def test_the_slot_check_accepts_rewritten_files_only_of_the_right_shape(self):
+        # The runtime-contract check of a placed preparation slot (design: lifecycle 3.3).
+        tool = next((self.f.steam / 'compatibilitytools.d').glob('SoftDenchi-Prep-Proton *'))
+        wrapper, catalog = tool / 'droiddeck-proton-wrap', tool / 'compatibilitytool.vdf'
+        wrapper.write_bytes(wrapper.read_bytes() + b'\n# rewritten by DroidDeck\n')
+        writes = self.game_plan().summary()['tool_runtime_writes']['rewritten']
+        self.assertEqual(writes['droiddeck-proton-wrap']['sha256'],
+                         __import__('hashlib').sha256(wrapper.read_bytes()).hexdigest())
+        original = catalog.read_bytes()
+        catalog.write_bytes(original.replace(tool.name.replace(' ', '-', 1).encode(), b'Other-Tool'))
+        with self.assertRaises(Invalid) as refused:
+            self.game_plan()
+        self.assertIn('tree-validation-rejected',  # The umask variant whose bytes match stops at the registration.
+                      {item['check'] for item in refused.exception.installed_tree_diagnostic['variants']})
+        catalog.write_bytes(original)
+        wrapper.chmod(0o644)
+        with self.assertRaises(Invalid):
+            self.game_plan()
+
     def test_profile_hash_must_match_when_declared(self):
         self.config['game_preparation']['profiles'][0]['exe_sha256'] = '0' * 64
         with self.assertRaisesRegex(Invalid, 'game executable differs'):
@@ -320,7 +339,7 @@ class GamePrefixTests(DEP['InstallTests']):
         plan = self.binding_plan(record, digest)
         self.assertEqual(plan.blockers, ())
         self.assertIsNone(plan.summary()['profile_revision_change'])
-        self.assertIsNone(plan.summary()['tool_runtime_writes'])
+        self.assertEqual(list(plan.summary()['tool_runtime_writes']), ['rewritten'])
         before = self.protected()
         lock = __import__('hashlib').sha256(str(self.game_compat).encode()).hexdigest()
         # Changed after planning: the plan digest no longer matches, nothing is written.
