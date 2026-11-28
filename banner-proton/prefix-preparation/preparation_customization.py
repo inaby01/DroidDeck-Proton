@@ -26,6 +26,14 @@ def render_templates(raw, tool_id, display):
             "compatibilitytool.vdf": _filled(templates["EXTRA_COMPAT_TOOL_VDF"], (tool_id, display)).encode("utf-8")}
 
 
+def label_text(label):
+    """The runtime label as DroidDeck puts it into a tool's display name; raises when it cannot be."""
+    require(type(label) in (bytes, type(None)) and (label is None or len(label) <= 4096), "invalid runtime label")
+    text = "" if label is None else label.decode("utf-8").strip().replace('"', "'").replace("\\", "")
+    require(not any(ord(c) < 32 for c in text), "unsupported runtime label control character")
+    return text
+
+
 def _captured(inventory, name, optional=False):
     entry = inventory.entries.get(name)
     if entry is None and optional:
@@ -132,9 +140,7 @@ def plan_customizations(inventory, archive_name, mode, helper_path, renderer, *,
         directory, tool_id = "SoftDenchi-Prep-Proton " + version, "SoftDenchi-Prep-Proton-" + version
         receipt.update(installed_dir=directory, tool_slot="preparation")
         files["softdenchi-install.json"] = (json.dumps(receipt, indent=2) + "\n").encode()
-    require(type(label) in (bytes, type(None)) and (label is None or len(label) <= 4096), "invalid runtime label")
-    text = "" if label is None else label.decode("utf-8").strip().replace('"', "'").replace("\\", "")
-    require(not any(ord(c) < 32 for c in text), "unsupported runtime label control character")
+    text = label_text(label)
     display = directory + " (" + text + ")" if text else directory
     helper = read_bytes(helper_path)
     helper_sha256 = hashlib.sha256(helper).hexdigest()

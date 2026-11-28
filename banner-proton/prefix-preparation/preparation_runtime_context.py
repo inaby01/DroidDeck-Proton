@@ -82,13 +82,19 @@ def category(report, item, name):
     return "difference"
 
 
+def require_templates(plan):
+    """The rest of what a write needs from DroidDeck: the wrapper templates can be taken from its helper
+    and its label can name a tool (design: lifecycle 3.1, 3.2)."""
+    from preparation_customization import label_text, render_templates
+    label_text(plan.label)
+    render_templates(read_bytes(plan.root / TEMPLATE_SOURCE), "tool", "tool")
+
+
 def write_check(root, reference, parent_environment=None):
-    """(plan, None) when every required item of a write holds, else (None, the reason). Read-only.
-    Includes taking the wrapper templates from DroidDeck's helper (design: lifecycle 3.1)."""
-    from preparation_customization import render_templates
+    """(plan, None) when every required item of a write holds, else (None, the reason). Read-only."""
     try:
         plan = plan_runtime_environment(root, reference, parent_environment)
-        render_templates(read_bytes(plan.root / TEMPLATE_SOURCE), "tool", "tool")
+        require_templates(plan)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         return None, error
     return plan, None

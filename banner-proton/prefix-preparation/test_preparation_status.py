@@ -742,6 +742,31 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertEqual(self.entry(report)['next'], {'next': 'ready', 'actions': []}, output)
         self.assertEqual((self.slot(report)['manifest'], self.slot(report)['contents']), ('usable', 'match'))
 
+    def test_an_unusable_droiddeck_helper_or_label_is_reported_as_the_runtime_not_the_proton(self):
+        self.prepare()
+        helper = self.f.root / 'usr/local/bin/steam-compatibility'
+        label = self.f.root / 'etc/steam-compatibility-label'
+        original = helper.read_bytes()
+        cases = (('runtime setup parts differ', lambda: helper.write_bytes(original + b"\nBL_NEW_SETUP = 'x'\n")),
+                 ('unsupported runtime label control character', lambda: label.write_bytes(b'a\x01b')))
+        for reason, change in cases:
+            with self.subTest(reason=reason):
+                helper.write_bytes(original)
+                change()
+                before = self.state()
+                _, report, output = self.status()
+                _, _, listed = self.script('prepare', 'y\n')
+                self.assertNotIn('runtime', report['global'])
+                self.assertEqual(report['runtime']['unmet']['reason'], reason)
+                for text in (output, listed):
+                    self.assertIn('DroidDeckの中の環境が、このツールの書き込みに必要な状態ではありません（' + reason, text)
+                    self.assertIn('diagnose.sh', text)
+                    self.assertNotIn('準備用Protonを照合できません', text)
+                    self.assertNotIn('準備用Protonが配布物と一致しません', text)
+                self.assertNotIn('この内容で実行しますか', listed)
+                self.assertEqual({name: value for name, value in before.items()},
+                                 {name: value for name, value in self.state().items()})
+
     def test_every_slot_is_listed_with_its_records_contents_and_references(self):
         self.prepare()
         tools = self.f.steam / 'compatibilitytools.d'

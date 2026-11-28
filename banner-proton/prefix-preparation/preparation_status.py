@@ -121,11 +121,12 @@ def _slot(result, config, directory, renderer, steam, environment, runtime_root)
     from preparation_customization import plan_customizations
     from preparation_payload import verify_fex_runtime_tree
     from preparation_recheck import _require_live, read_payload_inventory
-    from preparation_runtime_context import plan_runtime_environment
+    from preparation_runtime_context import plan_runtime_environment, require_templates
     inventory = read_payload_inventory(config, directory)
     result.update(payload="verified", inventory=inventory)
     runtime = plan_runtime_environment(runtime_root, config["runtime_reference"], environment)
     _require_live(runtime)
+    require_templates(runtime)  # DroidDeck's helper too: its failure is not the placed slot's.
     result["runtime"] = "verified"  # A later failure is the placed slot, not DroidDeck's runtime (1.0.0).
     result["runtime_plan"] = runtime  # Popped by callers: the batch confirmation pins it (design: lifecycle 3.4).
     result["runtime_drift"] = list(runtime.drift)
