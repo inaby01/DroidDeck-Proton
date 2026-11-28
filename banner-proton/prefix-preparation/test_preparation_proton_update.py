@@ -246,6 +246,7 @@ class MoveTests(MoveFixture, ONE['OnePassTests']):
         with unittest.mock.patch.object(update, 'apply_move', side_effect=changed):
             _, report, output = self.move_menu('1\n1\n')
         self.assertEqual(report['stage'], 'move-apply', output)
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])
         self.assertEqual(self.selection(), before)
         _, report, output = self.move_menu('1\n1\n')
         self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'], output)

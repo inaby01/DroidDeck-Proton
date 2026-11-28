@@ -73,7 +73,19 @@ class DiagnoseTests(unittest.TestCase):
         _, text, report = self.run_diagnose()
         self.assertEqual(report["tool_check"], {"result": "stopped", "error_class": "Invalid",
                                                 "reason": "runtime templates missing"})
-        self.assertIn("[違い] script: " + TEMPLATE_SOURCE, text)
+        self.assertIn("[必須] script: " + TEMPLATE_SOURCE, text)
+
+    def test_a_label_that_cannot_name_a_tool_is_required(self):
+        name = "etc/steam-compatibility-label"
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_bytes(b"updated label\n")
+        _, text, report = self.run_diagnose()
+        self.assertIn("[違い] label: " + name, text)
+        self.assertEqual(report["tool_check"]["result"], "passed")
+        (self.root / name).write_bytes(b"a\x01b")
+        _, text, report = self.run_diagnose()
+        self.assertIn("[必須] label: " + name, text)
+        self.assertEqual(report["tool_check"]["reason"], "unsupported runtime label control character")
 
     def test_environment_presence_difference(self):
         environment = dict(self.environment)

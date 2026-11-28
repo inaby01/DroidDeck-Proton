@@ -1,6 +1,7 @@
 """Private, bounded cache and journal primitives. Never writes a game or prefix."""
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import itertools
@@ -159,6 +160,15 @@ class PrivateStore:
             except FileNotFoundError:
                 pass
 
+    def _present(self, parts, name):
+        """Whether ``name`` exists below ``parts`` (read-only; nothing is created)."""
+        try:
+            with self.directory(parts) as fd:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return True
+
     def _anchor(self):
         safe_path(self.root)
         info = self.root.stat()
@@ -255,6 +265,7 @@ class PrivateStore:
     def locked(self, key):
         sha256(key)
         require(self._held_target is None, "nested locking forbidden")
+        self.require_writable()  # Not even the lock files in a store a newer tool wrote.
         handles = []
         self._lock_files = []
         with self.directory(("locks",), create=True) as fd:
@@ -286,6 +297,13 @@ class PrivateStore:
         self._guard()
         require(COMPONENT.fullmatch(name), "invalid record filename")
         raw = encode(value)
+        try:
+            with self.directory((directory,)) as fd:
+                found = self._read(fd, name, missing=True)
+        except FileNotFoundError:
+            found = None
+        # A refused write leaves the marker as it was: the preconditions come before the claim.
+        require((None if found is None else hashlib.sha256(found).hexdigest()) == expected_hash, "record changed since read")
         self._claim()
         with self.directory((directory,), create=True) as fd:
             old = self._read(fd, name, missing=True)
@@ -316,6 +334,9 @@ class PrivateStore:
         readers of ``directory`` no longer see it."""
         self._guard()
         require(COMPONENT.fullmatch(name) and not name.startswith("tmp-"), "invalid record filename")
+        with self.directory((directory,)) as source:
+            self._read(source, name)
+        require(not self._present(("retired", destination, directory), name), "retired record already exists")
         self._claim()
         with self.directory((directory,)) as source, \
                 self.directory(("retired", destination, directory), create=True) as target:
@@ -346,6 +367,8 @@ class PrivateStore:
         raw = (json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
         require(len(raw) <= limit, "record too large")
         rename = _rename_function()
+        if self._present((directory,), name):
+            raise FileExistsError(errno.EEXIST, "record already exists")
         self._claim()
         with self.directory((directory,), create=True) as fd:
             self._capacity(fd)
@@ -415,14 +438,19 @@ class PrivateStore:
         require(not asset_blockers(spec, {"sha256": spec["expected_sha256"], "size": spec["expected_size"],
                                           "pe_machine": spec["pe_machine"]}), "asset evidence incomplete")
         path = source_path(source_root, spec)
-        self._claim()
-        with self.directory(("assets",), create=True) as parent:
-            name = self.cache_name(spec)
-            if name in self._names(parent):
-                # Missing receipt, incompatible metadata or modified bytes fail; never overwrite.
-                return {"action": "reused", "measured": self.verify_asset(spec)}
-            # Open and validate the source before reserving a new incomplete cache slot.
-            with regular_open(path, INPUT_LIMITS[spec["format"]]) as source:
+        name = self.cache_name(spec)
+        try:
+            with self.directory(("assets",)) as parent:
+                cached = name in self._names(parent)
+        except FileNotFoundError:
+            cached = False
+        if cached:
+            # Missing receipt, incompatible metadata or modified bytes fail; never overwrite. Nothing is written.
+            return {"action": "reused", "measured": self.verify_asset(spec)}
+        # Open and validate the source before the first write and a new incomplete cache slot.
+        with regular_open(path, INPUT_LIMITS[spec["format"]]) as source:
+            self._claim()
+            with self.directory(("assets",), create=True) as parent:
                 self._capacity(parent)
                 os.mkdir(name, mode=0o700, dir_fd=parent)
                 os.fsync(parent)

@@ -90,6 +90,26 @@ def require_templates(plan):
     render_templates(read_bytes(plan.root / TEMPLATE_SOURCE), "tool", "tool")
 
 
+def blocking_items(root, report):
+    """[(item, name)] that were measured and still stop a write because of their contents: the helper
+    the wrapper templates come from and the label (design: lifecycle 3.1, 3.2). Read-only."""
+    from preparation_customization import label_text, render_templates
+    label = report.get("label") if type(report.get("label")) is dict else {}
+    checks = (("script", TEMPLATE_SOURCE, _entry(report, "runtime_sources", TEMPLATE_SOURCE), None,
+               lambda raw: render_templates(raw, "tool", "tool")),
+              ("label", "etc/steam-compatibility-label", label, 4096, label_text))
+    found = []
+    for item, name, entry, limit, check in checks:
+        if entry.get("status") != "measured":
+            continue
+        try:
+            path = safe_path(root) / name
+            check(read_bytes(path) if limit is None else read_bytes(path, limit))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            found.append((item, name))
+    return found
+
+
 def write_check(root, reference, parent_environment=None):
     """(plan, None) when every required item of a write holds, else (None, the reason). Read-only."""
     try:

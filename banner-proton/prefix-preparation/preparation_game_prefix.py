@@ -350,6 +350,7 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
     settings = safe_path(settings if settings is not None else home / ".local/share/droiddeck-compat")
     directory = safe_path(directory)
     protected, stage, started, session = [steam, settings], "game-prefix-plan", False, None
+    drift = None
     try:
         selection.validate_selection_config(config)
         profiles, _ = validate_game_config(config.get("game_preparation"))
@@ -438,6 +439,8 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
         report = {"mode": "game-prefix-initialization-result", "scope": SCOPE, "tool_version": VERSION, "stage": stage,
                   **describe_error(error, stage), "preparation_complete": False,
                   "writes": [] if not started else [{"scope": "partial-game-prefix-preserve-and-inspect"}]}
+        if drift is not None:
+            report["runtime_drift"] = list(drift)
         if session is not None:
             report["initialization"] = dict(session.record)
         print("検査停止: " + selection._text(report["check"]) + " / " + selection._text(report["reason"] or report["error_class"]),

@@ -614,8 +614,11 @@ def interactive_move(directory, renderer, config, *, input_stream=None, output_s
                 print("移しました（" + selection._text(result["status"]) + "）。DroidDeckから起動してください。", file=output)
                 print(FIRST_LAUNCH_NOTE, file=output)
     except (OSError, ValueError, TypeError, KeyError) as error:
+        drift = (report or {}).get("runtime_drift")
         report = {"mode": "move-result", "tool_version": VERSION, "stage": stage, **describe_error(error, stage),
                   "preparation_complete": False, "writes": [] if not started else [{"scope": "partial-binding-preserve"}]}
+        if drift:
+            report["runtime_drift"] = drift
         print("検査停止: " + selection._text(report["check"]) + " / " + selection._text(report["reason"] or report["error_class"]),
               file=output)
     try:

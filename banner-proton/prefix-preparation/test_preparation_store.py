@@ -334,6 +334,7 @@ class MarkerTests(unittest.TestCase):
 
     write_json = StorageTests.write_json
     store = StorageTests.store
+    cache = StorageTests.cache
 
     def marker(self):
         return json.loads((self.store_root / "store.json").read_bytes())
@@ -376,6 +377,62 @@ class MarkerTests(unittest.TestCase):
                 with self.store() as store, store.locked(self.key):
                     operation(store)
                 self.assertEqual(self.marker()["writer"], storage.VERSION)
+
+    def test_a_refused_or_reusing_operation_leaves_a_1_0_marker(self):
+        with self.store() as store, store.locked(self.key):
+            store.write_record("runs", "a.json", {"value": 1})
+            store.write_record("runs", "gone.json", {"value": 2})
+            store.retire_record("runs", "gone.json", "redo-1")
+            store.write_record("runs", "gone.json", {"value": 3})
+            self.cache(store)
+        marker = self.store_root / "store.json"
+        marker.write_text(json.dumps(storage.MARKER))
+        before = marker.read_bytes()
+        refused = {
+            "changed record": (Invalid, lambda store: store.write_record("runs", "a.json", {"value": 9}, "0" * 64)),
+            "existing record": (Invalid, lambda store: store.write_record("runs", "a.json", {"value": 9})),
+            "missing record": (Invalid, lambda store: store.write_record("other", "a.json", {"value": 9}, "0" * 64)),
+            "existing large": (FileExistsError, lambda store: store.write_new_large("runs", "a.json", {"value": 9}, 4096)),
+            "retire missing": (Invalid, lambda store: store.retire_record("runs", "none.json", "redo-1")),
+            "retire twice": (Invalid, lambda store: store.retire_record("runs", "gone.json", "redo-1")),
+            "asset without source": (OSError, lambda store: store.cache_asset(
+                {**self.spec, "revision": 2}, self.root / "no-sources")),
+        }
+        for label, (error, operation) in refused.items():
+            with self.subTest(label=label):
+                with self.store() as store, store.locked(self.key), self.assertRaises((error, Invalid, OSError)):
+                    operation(store)
+                self.assertEqual(marker.read_bytes(), before)
+        with self.store() as store, store.locked(self.key):
+            self.assertEqual(self.cache(store)["action"], "reused")
+        self.assertEqual(marker.read_bytes(), before)
+        # The source is opened before the first write.
+        with self.store() as store, store.locked(self.key), \
+                patch.object(storage, "regular_open", side_effect=OSError(5, "unreadable source")), \
+                self.assertRaisesRegex(OSError, "unreadable source"):
+            store.cache_asset({**self.spec, "revision": 3}, self.source_root)
+        self.assertEqual(marker.read_bytes(), before)
+        self.assertFalse((self.store_root / "other").exists())
+
+    def test_a_newer_store_gets_no_lock_files(self):
+        with self.store():
+            pass
+        self.set_writer("99.0.0")
+        with self.store(False) as store, self.assertRaisesRegex(Invalid, "newer tool version"), store.locked(self.key):
+            self.fail("locked a store a newer tool wrote")
+        self.assertFalse((self.store_root / "locks").exists())
+
+    def test_a_writer_that_appears_while_the_lock_is_taken_is_refused(self):
+        with self.store():
+            pass
+        real = storage.fcntl.flock
+
+        def appears(descriptor, operation):
+            self.set_writer("99.0.0")
+            return real(descriptor, operation)
+        with self.store(False) as store, patch.object(storage.fcntl, "flock", side_effect=appears), \
+                self.assertRaisesRegex(Invalid, "newer tool version"), store.locked(self.key):
+            self.fail("locked a store a newer tool wrote")
 
     def test_an_older_writer_is_raised_and_a_newer_one_is_only_read(self):
         self.write()

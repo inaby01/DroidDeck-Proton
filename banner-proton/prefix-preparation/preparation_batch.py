@@ -696,7 +696,8 @@ def _save_manifest(ctx, listing):
     try:
         return _save_manifest_locked(ctx, listing), None
     except (OSError, Invalid, TypeError, KeyError, ValueError, UnicodeError) as error:
-        return "failed", {"error_class": type(error).__name__, "errno": getattr(error, "errno", None)}
+        return "failed", {"error_class": type(error).__name__, "errno": getattr(error, "errno", None),
+                          "reason": str(error) if isinstance(error, Invalid) else None}
 
 
 def _save_manifest_locked(ctx, listing):
@@ -863,12 +864,16 @@ def run(ctx, listing, protected, report=None):
             entry.update(outcome="done" if finished == "finished" else "skipped", state=finished)
             if finished != "finished":
                 entry.update(reason="placement-record-not-finished", **({"error": error} if error else {}))
+            if error and error.get("reason") == RUNTIME_CHANGED:
+                entry.update(reason=RUNTIME_CHANGED, run_stop=True)
         elif item["kind"] == "save-manifest":
             saved, error = _save_manifest(ctx, listing)
             entry.update(outcome="done" if saved in ("created", "same") else "skipped", state=saved)
             if saved not in ("created", "same"):
                 entry.update(reason="manifest-save-failed" if saved == "failed" else "manifest-" + saved,
                              **({"error": error} if error else {}))
+            if error and error.get("reason") == RUNTIME_CHANGED:
+                entry.update(reason=RUNTIME_CHANGED, run_stop=True)  # As before an item: the run ends.
         else:
             try:
                 same = _targets_now(ctx, item["app_id"]) == item["targets"]
@@ -927,6 +932,8 @@ def show_outcomes(ctx, report, listing):
         reason = entry.get("reason") or (entry.get("error") or {}).get("reason") or \
             (entry.get("error") or {}).get("error_class") or ",".join(entry.get("blockers", []))
         reason = OUTCOME_TEXT.get(reason, reason)
+        if entry.get("reason") in ("manifest-save-failed", "placement-record-not-finished") and entry.get("error"):
+            reason += "／理由: " + str(entry["error"].get("reason") or entry["error"].get("error_class"))
         state = OUTCOMES[entry["outcome"]]
         if item["kind"] == "finish-placement" and entry.get("state") == "partial":
             state = "一部だけ仕上げ・要確認"  # Some records were finished; the run goes on (the slot is verified).
@@ -1121,6 +1128,8 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
               "bundle_identity": selection.bundle_identity(config)}
     _record_drift(report, listing)
     try:
+        # Before the first record of this run, the progress records included (design: lifecycle 3.4).
+        require_pinned_runtime(ctx, listing["runtime"])
         close_runs(ctx, earlier)
         if listing["items"] and listing["items"][0]["kind"] == "place":
             print("新しいProtonを置いています。", file=output, flush=True)
@@ -1147,7 +1156,8 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         _offer_log_copies(ctx, protected, report, listing)
     except (OSError, ValueError, TypeError, KeyError) as error:
         report.update(status="stopped", **describe_error(error, "batch-run"))
-        print("停止: " + _text(str(report.get("reason") or report.get("error_class"))), file=output)
+        reason = str(report.get("reason") or report.get("error_class"))
+        print("停止: " + _text(OUTCOME_TEXT.get(reason, reason)), file=output)
         if hasattr(error, "skipped_candidates"):
             report.update(skipped_candidates=error.skipped_candidates, excluded_candidates=error.excluded)
             print("新しいProtonを置く確認に使える登録済みのゲームがありません。何も置いていません。", file=output)

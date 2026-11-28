@@ -816,6 +816,13 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.status()
         self.assertEqual(self.slot(report)['contents'], 'differs')
         self.assertIn('中身: 違う（entry-differs proton）', output)
+        entry = self.entry(report)
+        self.assertNotIn('dependencies', entry, output)
+        self.assertEqual(entry['dependencies_unavailable'], '割り当て先の中身が照合データと一致しません')
+        self.assertIn('依存: 判定できません（このバンドルのProtonを照合できず、割り当て先の中身が照合データと一致しません）', output)
+        with patch('preparation_payload.verify_fex_runtime_tree', side_effect=OSError(5, 'io')):
+            _, report, output = self.status()
+        self.assertEqual(self.entry(report)['dependencies_unavailable'], '割り当て先の中身を確かめられません', output)
 
     def test_unreadable_records_assets_hidden_folders_and_old_records_are_named(self):
         self.prepare()

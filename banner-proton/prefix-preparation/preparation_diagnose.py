@@ -96,7 +96,7 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
 
     import preparation_selection as selection
     from preparation_runtime import inspect_runtime
-    from preparation_runtime_context import write_check
+    from preparation_runtime_context import blocking_items, write_check
     output = sys.stdout if output_stream is None else output_stream
     environment = os.environ if environment is None else environment
     try:
@@ -115,6 +115,10 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
             raise Invalid("runtime reference missing")
         fresh = inspect_runtime(runtime_root, environment)
         items = compare(reference, fresh, live=safe_path(runtime_root) == Path("/"))
+        blocking = blocking_items(runtime_root, fresh)
+        for item in items:
+            if (item["group"], item["name"]) in blocking:
+                item["category"] = "required"
         report["items"] = items
         _, error = write_check(runtime_root, reference, environment)
         if error is None:

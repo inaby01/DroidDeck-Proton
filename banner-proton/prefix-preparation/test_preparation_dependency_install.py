@@ -1464,6 +1464,15 @@ class InstallTests(TRIAL['TrialTests']):
         self.assertEqual(report['recheck_error']['reason'], 'store written by a newer tool version')
         self.assertEqual(marker.read_bytes(), before)
 
+    def test_a_reinspection_that_stops_keeps_the_measured_differences(self):
+        self.installed()
+        path = self.f.root / 'usr/local/bin/droiddeck-game-env'
+        path.write_bytes(path.read_bytes() + b'\n# updated\n')
+        with patch.object(dep, 'inspect_managed_dependency', side_effect=OSError('gone')):
+            _, report, output = self.reinspect()
+        self.assertEqual(report['error_class'], 'OSError', output)
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-game-env'])
+
     def test_reinspection_shows_the_differences_before_the_stop_offer_only(self):
         self.installed()
         path = self.f.root / 'usr/local/bin/droiddeck-game-env'
@@ -1479,6 +1488,7 @@ class InstallTests(TRIAL['TrialTests']):
 
     def test_a_change_of_the_runtime_after_the_confirmation_stops_the_installation(self):
         path = self.f.root / 'usr/local/bin/droiddeck-game-env'
+        path.write_bytes(path.read_bytes() + b'\n# updated before\n')
         real = dep.DependencyInstallSession.__init__
 
         def changed(session, *args, **kwargs):
@@ -1490,6 +1500,7 @@ class InstallTests(TRIAL['TrialTests']):
             _, report, output = self.menu('8\n1\n1\n')
         self.assertEqual(report['stage'], 'dependency-gui-check', output)
         self.assertIn('changed', report['reason'])
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-game-env'])
         self.assertEqual(list((self.f.store_root / dep.RECORDS).glob('*.json')), [])
 
     def test_mfc_and_unknown_handlers_are_rejected(self):

@@ -872,15 +872,32 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertNotIn('環境が違います', output)
         self.assertNotIn('runtime_drift', report)
 
-    def test_a_change_after_the_screen_writes_nothing_of_any_item(self):
+    def test_a_change_after_the_screen_writes_no_record_at_all(self):
         self.forget_manifest()
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+        before = marker.read_bytes()
         _, report, output = self.answer('y\n', 1)
+        self.assertEqual((report['status'], report['reason']), ('stopped', batch.RUNTIME_CHANGED), output)
+        self.assertIn('停止: 確認したときから、DroidDeckの中の環境が変わりました', output)
+        self.assertEqual(marker.read_bytes(), before)
+        self.assertEqual(self.records(batch.RUNS), [])
+        self.assertEqual(self.manifest_state(), 'missing')
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_change_during_the_run_writes_nothing_of_any_item(self):
+        original = batch.close_runs
+
+        def changed(ctx, records):  # After the check before the first record, before the first item's.
+            self.update_droiddeck()
+            return original(ctx, records)
+        with unittest.mock.patch.object(batch, 'close_runs', side_effect=changed):
+            _, report, output = self.answer('y\n', 0)
         first, *rest = report['items']
         self.assertEqual((first['kind'], first['outcome'], first['reason']),
-                         ('save-manifest', 'skipped', batch.RUNTIME_CHANGED), output)
-        self.assertEqual({item['outcome'] for item in rest}, {'not-started'})
+                         ('new', 'skipped', batch.RUNTIME_CHANGED), output)
+        self.assertEqual({item['outcome'] for item in rest} - {'not-started'}, set())
         self.assertIn('DroidDeckの中の環境が変わりました', output)
-        self.assertEqual(self.manifest_state(), 'missing')
         self.assertFalse(self.game_compat.exists())
 
     def test_a_change_between_the_item_check_and_the_lock_stops_under_the_lock(self):
@@ -892,9 +909,20 @@ class RuntimePinTests(NewGameBatchTests):
             return original(ctx, listing)
         with unittest.mock.patch.object(batch, '_save_manifest_locked', side_effect=changed):
             _, report, output = self.answer('y\n', 0)
-        entry = report['items'][0]
+        entry, *rest = report['items']
         self.assertEqual((entry['kind'], entry['state']), ('save-manifest', 'failed'), output)
+        self.assertEqual((entry['reason'], entry['run_stopped']), (batch.RUNTIME_CHANGED, True))
+        self.assertEqual({item['outcome'] for item in rest}, {'not-started'})
+        self.assertIn('DroidDeckの中の環境が変わりました', output)
+        self.assertNotIn('戻す先には使えません', output)
         self.assertEqual(self.manifest_state(), 'missing')
+
+    def test_a_slot_data_save_that_fails_says_why(self):
+        self.forget_manifest()
+        with unittest.mock.patch.object(batch, '_save_manifest_locked', side_effect=batch.Invalid('slot tree differs')):
+            _, report, output = self.answer('y\n', 0)
+        self.assertEqual(report['items'][0]['reason'], 'manifest-save-failed', output)
+        self.assertIn('戻す先には使えません／理由: slot tree differs', output)
 
     def test_finishing_a_placement_record_is_held_to_the_screen_under_the_lock(self):
         record = UPDATE['installation_record'](update.bundle_directory(self.config), status='running', published=True,
@@ -909,6 +937,7 @@ class RuntimePinTests(NewGameBatchTests):
         with unittest.mock.patch.object(batch, '_finish_placement_locked', side_effect=changed):
             _, report, output = self.answer('y\n', 0)
         self.assertEqual((report['items'][0]['kind'], report['items'][0]['state']), ('finish-placement', 'failed'), output)
+        self.assertEqual((report['items'][0]['reason'], report['items'][0]['run_stopped']), (batch.RUNTIME_CHANGED, True))
         with PrivateStore(self.f.store_root) as store:
             self.assertEqual(store.read_record('installations', record['installation_id'] + '.json')[0]['status'], 'running')
 
@@ -955,15 +984,14 @@ class PlacementRuntimePinTests(PlacementBatchTests):
     def test_a_placement_after_droiddeck_changed_places_nothing(self):
         tools = self.f.steam / 'compatibilitytools.d'
         shutil.rmtree(tools / update.bundle_directory(self.config))
-        original = batch.confirm
+        original = batch.close_runs
 
-        def changed(stream, output, question):
-            answer = original(stream, output, question)
+        def changed(ctx, records):  # After the check before the first record, before the placement.
             path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
             path.write_bytes(path.read_bytes() + b'\n# updated\n')
-            return answer
+            return original(ctx, records)
         before = sorted(path.name for path in tools.iterdir()) if tools.is_dir() else []
-        with unittest.mock.patch.object(batch, 'confirm', side_effect=changed):
+        with unittest.mock.patch.object(batch, 'close_runs', side_effect=changed):
             _, report, output = self.first_screen('1\n')
         self.assertEqual((report['status'], report['reason']), ('stopped', batch.RUNTIME_CHANGED), output)
         self.assertEqual(before, sorted(path.name for path in tools.iterdir()) if tools.is_dir() else [])

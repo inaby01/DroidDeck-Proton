@@ -570,7 +570,8 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
             context = {"games": games, "profiles": profiles, "recipes": recipes, "softdenchi": softdenchi, "source": source,
                        "common": common, "slot": slot, "inventory": inventory, "management": management,
                        "silent_launch": silent_launch, "output": output, "text": text, "steam": steam,
-                       "settings": settings, "config": config, "runtime": report["runtime"]}
+                       "settings": settings, "config": config, "runtime": report["runtime"],
+                       "slots": report.get("slots", ())}
             entry.update(_game(key, by_key[key], title, context))
         report.setdefault("status", "reported")
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -658,6 +659,13 @@ def _fallback_dependencies(key, record, context):
                 print("  依存: 判定できません（このバンドルのProtonを照合できず、" + reason + "）。", file=output)
                 return {"dependencies_unavailable": reason}
             directory, saved, roots = found
+            # Compared for the list above; a folder that no longer matches is not judged by its saved data.
+            contents = next((view["contents"] for view in context["slots"] if view["directory"] == directory), "unknown")
+            if contents != "match":
+                reason = "割り当て先の中身が照合データと一致しません" if contents == "differs" else \
+                    "割り当て先の中身を確かめられません"
+                print("  依存: 判定できません（このバンドルのProtonを照合できず、" + reason + "）。", file=output)
+                return {"dependencies_unavailable": reason}
             payload = (inventory_of(saved), safe_path(steam / "compatibilitytools.d" / directory, steam))
             basis = "assigned-slot"
         states = _dependency_states(profile, context["recipes"], compatdata, context["softdenchi"],

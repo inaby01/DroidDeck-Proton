@@ -263,6 +263,15 @@ class GamePrefixTests(DEP['InstallTests']):
         status, report, _ = self.detail_menu('10\n')
         self.assertEqual(report['reason'], 'no registered game without a prefix')
 
+    def test_an_initialization_that_stops_keeps_the_measured_differences(self):
+        path = self.f.root / 'usr/local/bin/droiddeck-game-env'
+        path.write_bytes(path.read_bytes() + b'\n# updated\n')
+        with patch.object(trial, 'plan_launch', side_effect=self.launch_fixture), \
+                patch.object(game.GamePrefixSession, 'start', side_effect=OSError('refused')):
+            _, report, output = self.detail_menu('10\n1\nexample-game\n1\n')
+        self.assertEqual((report['stage'], report['error_class']), ('game-prefix-start', 'OSError'), output)
+        self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-game-env'])
+
     def test_dependency_installation_accepts_the_initialized_game_prefix(self):
         record, digest = self.initialize()
         self.assertEqual(record['status'], 'initialized-unverified')

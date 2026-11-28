@@ -1582,11 +1582,14 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
                 {"scope": "cooperative-settings-lock-only"}])
     except (OSError, ValueError, TypeError, KeyError) as error:
         steps = report.get("steps") if isinstance(report, dict) else None  # The installer log view, if any.
+        drift = report.get("runtime_drift") if isinstance(report, dict) else None
         report = {"mode": "managed-dependency-installation-result", "scope": SCOPE, "tool_version": VERSION, "stage": stage,
                   **describe_error(error, stage), "preparation_complete": False,
                   "writes": [] if not started else [{"scope": "partial-managed-installation-preserve"}]}
         if steps:
             report["steps"] = steps
+        if drift is not None:
+            report["runtime_drift"] = drift
         if session is not None:
             report["installation"] = dict(session.record)
         print("検査停止: " + selection._text(report["check"]) + " / " + selection._text(report["reason"] or report["error_class"]),
@@ -1744,7 +1747,7 @@ def interactive_dependency_reinspect(directory, renderer, config, *, input_strea
     directory, environment, steam, settings, home = _context(directory, os.environ if environment is None else environment,
                                                              steam, settings, home)
     management = home / ".local/state/droiddeck-prefix-preparation/tool-store"
-    protected, lingering = [steam, settings], None
+    protected, lingering, base = [steam, settings], None, None
     try:
         selection.validate_selection_config(config)
         require(config.get("initialization_trial") is True and "dependency_installation" in config, "dependency installation not enabled")
@@ -1760,7 +1763,7 @@ def interactive_dependency_reinspect(directory, renderer, config, *, input_strea
                                        home=home)
         compatdata = identity["compatdata"]
         stop = ProcessStopCheck(compatdata)
-        base, recheck_error = None, None
+        recheck_error = None
         try:
             base = plan_recheck(record=record, record_sha256=digest, config=config, directory=directory, renderer=renderer,
                                 source=source, games=games, steam=steam, settings=settings, home=home,
@@ -1805,6 +1808,8 @@ def interactive_dependency_reinspect(directory, renderer, config, *, input_strea
         report = {"mode": "managed-dependency-reinspection-result", "scope": SCOPE, "tool_version": VERSION,
                   **describe_error(error, "dependency-reinspection"), "lingering": lingering, "preparation_complete": False,
                   "writes": [{"scope": "sigterm-to-confirmed-sdproxy", "count": sent}] if sent else []}
+        if base is not None:
+            report["runtime_drift"] = list(base.runtime.drift)
         print("検査停止: " + selection._text(report["check"]) + " / " + selection._text(report["reason"] or report["error_class"]),
               file=output)
         print(f"読み取り検査は停止しました。SdProxyへのSIGTERMは{sent}件送信済み、それ以外の変更はしていません。" if sent
