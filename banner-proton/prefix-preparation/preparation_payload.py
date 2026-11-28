@@ -313,6 +313,15 @@ class _Bounded:
         return data
 
 
+def check_overlay(entry):
+    """The shape of one generated file's expected entry."""
+    fields(entry, ("kind", "mode", "size", "sha256"))
+    require(entry["kind"] == "file" and type(entry["mode"]) is int and 0 <= entry["mode"] <= 0o777
+            and type(entry["size"]) is int and 0 <= entry["size"] <= CHUNK
+            and type(entry["sha256"]) is str and len(entry["sha256"]) == 64
+            and all(c in "0123456789abcdef" for c in entry["sha256"]), "invalid generated overlay")
+
+
 def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None, rewritten=None):
     """Compare every installed object, including extras and hardlink topology.
 
@@ -328,11 +337,7 @@ def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None
     overlays = {} if overlays is None else overlays
     require(type(overlays) is dict and overlays.keys() <= OVERLAY_NAMES, "unsupported payload overlay")
     for name, entry in overlays.items():
-        fields(entry, ("kind", "mode", "size", "sha256"))
-        require(entry["kind"] == "file" and type(entry["mode"]) is int and 0 <= entry["mode"] <= 0o777
-                and type(entry["size"]) is int and 0 <= entry["size"] <= CHUNK
-                and type(entry["sha256"]) is str and len(entry["sha256"]) == 64
-                and all(c in "0123456789abcdef" for c in entry["sha256"]), "invalid generated overlay")
+        check_overlay(entry)
         expected[name] = dict(entry)
     if runtime_entry is not None:
         expected["files/share/fex-emu/AppConfig"] = runtime_entry

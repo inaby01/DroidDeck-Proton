@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 
 from preparation_assets import digest_json
+from preparation_binding import check_registration_documents
 from preparation_common import Invalid, read_bytes, require
 from preparation_payload import PayloadInventory
 from preparation_vdf import Document
@@ -21,9 +22,13 @@ def render_templates(raw, tool_id, display):
     wrapper = _filled(templates["EXTRA_WRAPPER_SH"], "proton")
     require(wrapper.count(WRAPPER_SLOT) == 1, "wrapper insertion point not found exactly once")
     wrapper = wrapper.replace(WRAPPER_SLOT, WRAPPER_SLOT + "\n" + "".join(templates[name] for name in SETUPS), 1)
-    return {"droiddeck-proton-wrap": wrapper.encode("utf-8"),
-            "toolmanifest.vdf": _filled(templates["EXTRA_MANIFEST_VDF"], templates["EXTRA_WRAPPER"]).encode("utf-8"),
-            "compatibilitytool.vdf": _filled(templates["EXTRA_COMPAT_TOOL_VDF"], (tool_id, display)).encode("utf-8")}
+    files = {"droiddeck-proton-wrap": wrapper.encode("utf-8"),
+             "toolmanifest.vdf": _filled(templates["EXTRA_MANIFEST_VDF"], templates["EXTRA_WRAPPER"]).encode("utf-8"),
+             "compatibilitytool.vdf": _filled(templates["EXTRA_COMPAT_TOOL_VDF"], (tool_id, display)).encode("utf-8")}
+    # What the check after publication will require, before anything is written.
+    require(check_registration_documents(files["compatibilitytool.vdf"], files["toolmanifest.vdf"]) == tool_id,
+            "tool registers another name")
+    return files
 
 
 def label_text(label):

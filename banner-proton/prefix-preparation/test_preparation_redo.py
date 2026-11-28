@@ -361,6 +361,29 @@ class RedoTests(BATCH['NewGameBatchTests']):
         self.assertFalse(os.path.lexists(leftover))
         self.assertEqual(json.loads(marker.read_text())['writer'], '1.1.0')
 
+    def test_the_marker_is_claimed_before_a_leftover_removal_and_never_without_the_answer(self):
+        self.initialize()
+        with unittest.mock.patch.object(redo, '_remove_tree', return_value=False):
+            _, report, _ = self.redo('1\ny\n')
+        leftover = Path(report['leftover'])
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+        before = marker.read_bytes()
+        # Leftovers that appeared after the check before the question: nothing is removed without an answer.
+        with unittest.mock.patch.object(redo, 'pending_leftovers', return_value=False):
+            _, _, output = self.redo('q\n')
+        self.assertIn('残っています', output)
+        self.assertTrue(leftover.is_dir())
+        self.assertEqual(marker.read_bytes(), before)
+        seen = []
+
+        def stops(path):
+            seen.append(json.loads(marker.read_text()).get('writer'))
+            raise OSError('power lost')
+        with unittest.mock.patch.object(redo, '_remove_tree', side_effect=stops):
+            self.redo('y\nq\n')
+        self.assertEqual(seen, ['1.1.0'])
+
     def test_an_incomplete_removal_keeps_the_hidden_leftover_and_the_game_is_new(self):
         self.initialize()
         with unittest.mock.patch.object(redo, '_remove_tree', return_value=False):

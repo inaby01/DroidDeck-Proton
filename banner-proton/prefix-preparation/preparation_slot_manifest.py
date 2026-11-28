@@ -19,6 +19,7 @@ from preparation_payload import (
     PYTHON_CACHE_CONTRACT,
     REWRITTEN,
     PayloadInventory,
+    check_overlay,
 )
 
 DIRECTORY = "slot-manifests"
@@ -87,6 +88,8 @@ def validate(record, directory):
             type(inventory["root_mode"]) is int and type(inventory["expanded_bytes"]) is int and
             type(inventory["external_links"]) is int, "invalid slot manifest inventory")
     require(type(record["overlays"]) is dict and record["overlays"].keys() <= OVERLAY_NAMES, "unsupported payload overlay")
+    for entry in record["overlays"].values():
+        check_overlay(entry)
     return record
 
 

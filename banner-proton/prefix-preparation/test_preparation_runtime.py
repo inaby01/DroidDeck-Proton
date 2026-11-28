@@ -18,6 +18,16 @@ import preparation_runtime as runtime
 from preparation_common import Invalid
 
 
+def elf(kind=3, machine=183, phoff=64, entsize=56, count=1, segment=1, offset=0, filesz=120):
+    """A minimal little-endian 64-bit ELF file: the header and one program header."""
+    raw = bytearray(120)
+    raw[:6] = b"\x7fELF\x02\x01"
+    for start, length, value in ((16, 2, kind), (18, 2, machine), (32, 8, phoff), (54, 2, entsize), (56, 2, count),
+                                 (64, 4, segment), (72, 8, offset), (96, 8, filesz)):
+        raw[start:start + length] = value.to_bytes(length, "little")
+    return bytes(raw)
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir="/private/tmp" if Path("/private/tmp").exists() else "/tmp")
@@ -33,9 +43,7 @@ class RuntimeTests(unittest.TestCase):
             path.write_bytes(raw)
             path.chmod(0o755)
             self.hashes[name] = hashlib.sha256(raw).hexdigest()
-        header = bytearray(20)
-        header[:6] = b"\x7fELF\x02\x01"
-        header[18:20] = (183).to_bytes(2,"little")
+        header = elf()
         for name in runtime.LIBRARIES:
             path = self.root / name
             path.parent.mkdir(parents=True,exist_ok=True)
@@ -43,6 +51,21 @@ class RuntimeTests(unittest.TestCase):
 
     def inspect(self, env=None):
         return runtime.inspect_runtime(self.root,{} if env is None else env)
+
+    def test_only_a_whole_arm64_shared_object_counts_as_a_hook_library(self):
+        path = self.root / runtime.LIBRARIES[0]
+        refused = {"magic only": elf()[:20], "header only": elf()[:64], "cut segment": elf()[:119],
+                   "executable": elf(kind=2), "other machine": elf(machine=62), "table outside": elf(phoff=100),
+                   "table far outside": elf(phoff=2**64 - 8),
+                   "entry size": elf(entsize=32), "no program header": elf(count=0), "no loadable": elf(segment=4),
+                   "segment outside": elf(offset=1)}
+        for label, raw in refused.items():
+            with self.subTest(label=label):
+                path.write_bytes(raw)
+                found = self.inspect()["libraries"][runtime.LIBRARIES[0]]
+                self.assertEqual((found["status"], found["elf_arm64"]), ("measured", False))
+        path.write_bytes(elf() + b"section data")
+        self.assertTrue(self.inspect()["libraries"][runtime.LIBRARIES[0]]["elf_arm64"])
 
     def snapshot(self):
         return {str(p.relative_to(self.root)):p.read_bytes() for p in self.root.rglob("*") if p.is_file()}

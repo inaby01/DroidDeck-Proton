@@ -808,10 +808,25 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertEqual(self.slot(report)['contents'], 'match', output)
         entry = self.entry(report)
         self.assertEqual(entry['dependencies_basis'], 'assigned-slot', output)
+        self.assertEqual(entry['dependencies_slot'], self.bundle)
+        self.assertIn('依存の判定の基準: 割り当て先の ' + self.bundle, output)
         self.assertEqual([item['state'] for item in entry['dependencies']], ['present-verified'])
         self.assertEqual(entry['next']['next'], 'undetermined')
         self.assertEqual(entry['assignment_names']['games.json'], self.bundle)
         self.assertIn('次にすること: 判定できません', output)
+        games_path = self.f.settings / 'games.json'
+        state_path = self.f.settings / 'state.json'
+        for path, field in ((games_path, 'games'), (state_path, 'games_applied')):
+            with self.subTest(field=field):
+                original = path.read_bytes()
+                changed = json.loads(original)
+                changed[field]['42'] = {'valve': False, 'dir': 'Other-Proton'}
+                path.write_text(json.dumps(changed))
+                _, report, output = self.status()
+                path.write_bytes(original)
+                self.assertNotIn('dependencies', self.entry(report), output)
+                self.assertEqual(self.entry(report)['dependencies_unavailable'],
+                                 '3つの設定が同じ準備用Protonを指していません', output)
         (tool / 'proton').write_bytes(b'#!/bin/sh\nexit 1\n')
         _, report, output = self.status()
         self.assertEqual(self.slot(report)['contents'], 'differs')

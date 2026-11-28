@@ -410,8 +410,8 @@ def show(ctx, listing):
 class Journal:
     """Progress of one run in the private store (design 6), written between steps."""
 
-    def __init__(self, ctx):
-        self.ctx = ctx
+    def __init__(self, ctx, pinned=None):
+        self.ctx, self.pinned = ctx, pinned
         self.run_id = "batch-" + secrets.token_hex(16)
         self.record = {"schema_version": 1, "kind": "batch-run", "tool_version": VERSION, "run_id": self.run_id,
                        "created_ns": time.time_ns(), "status": "running", "games": []}
@@ -421,6 +421,8 @@ class Journal:
     def save(self):
         from preparation_store import PrivateStore
         with PrivateStore(self.ctx.management, create=True) as store, store.locked(RUNS_LOCK):
+            if self.hash is None and self.pinned is not None:  # The first record of the run (lifecycle 3.4).
+                require_pinned_runtime(self.ctx, self.pinned)
             self.hash = store.write_record(RUNS, self.run_id + ".json", self.record, self.hash)
 
     def ids(self, store, app_id, step, ids):
@@ -548,11 +550,13 @@ def reconcile(store, record, *, home=None, files=None, details=None):
     return result
 
 
-def close_runs(ctx, records):
-    """Mark interrupted runs as reviewed once a new run starts (the operator has seen them)."""
+def close_runs(ctx, records, pinned):
+    """Mark interrupted runs as reviewed once a new run starts (the operator has seen them). The runtime
+    is held to the confirmed screen (``pinned``) under the same lock (design: lifecycle 3.4)."""
     from preparation_store import PrivateStore
     for record in records:
         with PrivateStore(ctx.management) as store, store.locked(RUNS_LOCK):
+            require_pinned_runtime(ctx, pinned)
             current, digest = store.read_record(RUNS, record["run_id"] + ".json")
             current["status"] = "reviewed"
             store.write_record(RUNS, record["run_id"] + ".json", current, digest)
@@ -820,7 +824,7 @@ def run(ctx, listing, protected, report=None):
     """
     import preparation_selection as selection
     selection._private_report_directory(ctx.home, protected)  # Creates the private folders on a new device.
-    journal = Journal(ctx)
+    journal = Journal(ctx, listing["runtime"] if listing["items"] else None)
     report = {} if report is None else report
     report.update({"mode": MODE, "tool_version": VERSION, "run_id": journal.run_id, "bundle": listing["bundle"],
                    "items": [{"kind": item["kind"], "app_id": item.get("app_id"), "outcome": "not-started"}
@@ -850,12 +854,13 @@ def run(ctx, listing, protected, report=None):
         if stopped:
             break
         app = item.get("app_id") or "-"
-        journal.step(app, item["kind"], "running")
         try:
             require_pinned_runtime(ctx, listing["runtime"])
             changed_runtime = None
         except (OSError, Invalid, TypeError, KeyError, ValueError) as error:
             changed_runtime = str(error) if isinstance(error, Invalid) else type(error).__name__
+        if changed_runtime is None:
+            journal.step(app, item["kind"], "running")  # Never "running" for an item that will not start.
         if changed_runtime is not None:
             # Not about this game: nothing of it is written and the run ends (design: lifecycle 3.4).
             entry.update(outcome="skipped", reason=changed_runtime, run_stop=True)
@@ -1128,9 +1133,7 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
               "bundle_identity": selection.bundle_identity(config)}
     _record_drift(report, listing)
     try:
-        # Before the first record of this run, the progress records included (design: lifecycle 3.4).
-        require_pinned_runtime(ctx, listing["runtime"])
-        close_runs(ctx, earlier)
+        close_runs(ctx, earlier, listing["runtime"])
         if listing["items"] and listing["items"][0]["kind"] == "place":
             print("新しいProtonを置いています。", file=output, flush=True)
             report["placement"] = place_automatically(ctx, _assigned_to_slots(ctx), listing["runtime"])

@@ -96,7 +96,15 @@ def inspect_registration(root):
         ("catalog", "compatibilitytool.vdf"), ("manifest", "toolmanifest.vdf"),
         ("wrapper", "droiddeck-proton-wrap"), ("proton", "proton"))}
     raw = {key: checked("binding-tool-read-" + key, read_bytes, path) for key, path in paths.items()}
-    tools = checked("binding-tool-catalog", lambda: Document(raw["catalog"]).node(("compatibilitytools", "compat_tools")).value)
+    tool_id = check_registration_documents(raw["catalog"], raw["manifest"])
+    require(os.access(paths["wrapper"], os.X_OK) and os.access(paths["proton"], os.X_OK), "tool launchers not executable")
+    return tool_id, {key: hashlib.sha256(data).hexdigest() for key, data in raw.items()}
+
+
+def check_registration_documents(catalog, manifest_raw):
+    """The tool ID the two registration files declare; raises unless DroidDeck can use them as one
+    custom tool in its own folder that starts through the wrapper."""
+    tools = checked("binding-tool-catalog", lambda: Document(catalog).node(("compatibilitytools", "compat_tools")).value)
     require(type(tools) is dict and len(tools) == 1, "tool catalog must identify exactly one tool")
     tool_id = next(iter(tools))
     require(TOOL_ID.fullmatch(tool_id), "invalid registered tool ID")
@@ -105,11 +113,10 @@ def inspect_registration(root):
             "custom tool must use its own directory")
     require(all(key in entry and entry[key].value == value for key, value in
                 (("from_oslist", "windows"), ("to_oslist", "linux"))), "unsupported tool platforms")
-    manifest = checked("binding-tool-manifest", lambda: Document(raw["manifest"]).node(("manifest",)).value)
+    manifest = checked("binding-tool-manifest", lambda: Document(manifest_raw).node(("manifest",)).value)
     require(type(manifest) is dict and "commandline" in manifest and
             manifest["commandline"].value == "/droiddeck-proton-wrap %verb%", "tool wrapper not registered")
-    require(os.access(paths["wrapper"], os.X_OK) and os.access(paths["proton"], os.X_OK), "tool launchers not executable")
-    return tool_id, {key: hashlib.sha256(data).hexdigest() for key, data in raw.items()}
+    return tool_id
 
 
 def _games_document(raw):

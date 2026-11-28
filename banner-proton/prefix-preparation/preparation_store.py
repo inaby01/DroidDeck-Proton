@@ -160,6 +160,12 @@ class PrivateStore:
             except FileNotFoundError:
                 pass
 
+    def claim(self):
+        """Before a change outside the store that an older tool must not follow (removing a folder):
+        put this version into the marker first. Needs the held lock."""
+        self._guard()
+        self._claim()
+
     def _present(self, parts, name):
         """Whether ``name`` exists below ``parts`` (read-only; nothing is created)."""
         try:

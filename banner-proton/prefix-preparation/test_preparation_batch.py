@@ -885,14 +885,33 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertEqual(self.manifest_state(), 'missing')
         self.assertFalse(self.game_compat.exists())
 
-    def test_a_change_during_the_run_writes_nothing_of_any_item(self):
-        original = batch.close_runs
+    def test_an_earlier_run_is_not_closed_after_a_change(self):
+        record = {'schema_version': 1, 'kind': 'batch-run', 'tool_version': '1.0.1', 'run_id': 'batch-' + 'a' * 32,
+                  'created_ns': 1, 'status': 'running', 'games': []}
+        with PrivateStore(self.f.store_root, create=True) as store, store.locked(batch.RUNS_LOCK):
+            store.write_record(batch.RUNS, record['run_id'] + '.json', record)
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
+        before = marker.read_bytes()
+        _, report, output = self.answer('y\n', 1)
+        self.assertEqual(report['reason'], batch.RUNTIME_CHANGED, output)
+        saved = json.loads((self.f.store_root / batch.RUNS / (record['run_id'] + '.json')).read_text())
+        self.assertEqual(saved['status'], 'running')
+        self.assertEqual(marker.read_bytes(), before)
 
-        def changed(ctx, records):  # After the check before the first record, before the first item's.
-            self.update_droiddeck()
-            return original(ctx, records)
-        with unittest.mock.patch.object(batch, 'close_runs', side_effect=changed):
+    def test_a_change_during_the_run_writes_nothing_of_any_item(self):
+        original = batch.Journal.save
+        saves = []
+
+        def changed(journal):  # After the first record of the run, before the first item's check.
+            original(journal)
+            if not saves:
+                self.update_droiddeck()
+            saves.append(1)
+        with unittest.mock.patch.object(batch.Journal, 'save', changed):
             _, report, output = self.answer('y\n', 0)
+        saved = json.loads((self.f.store_root / batch.RUNS / (report['run_id'] + '.json')).read_text())
+        self.assertEqual({item['started_ns'] for item in saved['games']}, {None})  # Never recorded as running.
         first, *rest = report['items']
         self.assertEqual((first['kind'], first['outcome'], first['reason']),
                          ('new', 'skipped', batch.RUNTIME_CHANGED), output)
@@ -984,14 +1003,14 @@ class PlacementRuntimePinTests(PlacementBatchTests):
     def test_a_placement_after_droiddeck_changed_places_nothing(self):
         tools = self.f.steam / 'compatibilitytools.d'
         shutil.rmtree(tools / update.bundle_directory(self.config))
-        original = batch.close_runs
+        original = batch._assigned_to_slots
 
-        def changed(ctx, records):  # After the check before the first record, before the placement.
+        def changed(ctx):  # Right before the placement plans again.
             path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
             path.write_bytes(path.read_bytes() + b'\n# updated\n')
-            return original(ctx, records)
+            return original(ctx)
         before = sorted(path.name for path in tools.iterdir()) if tools.is_dir() else []
-        with unittest.mock.patch.object(batch, 'close_runs', side_effect=changed):
+        with unittest.mock.patch.object(batch, '_assigned_to_slots', side_effect=changed):
             _, report, output = self.first_screen('1\n')
         self.assertEqual((report['status'], report['reason']), ('stopped', batch.RUNTIME_CHANGED), output)
         self.assertEqual(before, sorted(path.name for path in tools.iterdir()) if tools.is_dir() else [])

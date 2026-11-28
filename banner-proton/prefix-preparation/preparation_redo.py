@@ -275,10 +275,11 @@ def _moving_name(redo_id):
     return REMOVING + redo_id.removeprefix("redo-")
 
 
-def remove_leftovers(ctx):
+def remove_leftovers(ctx, confirmed=False):
     """Prefixes an earlier redo renamed out of view but did not remove (power loss, a failure, a game still
     running, an incomplete removal). Only the hidden folder named after a ``redos`` record's ID is removed,
-    under that game's lock and when no game or Wine of that prefix runs. Returns (removed, remaining) names."""
+    under that game's lock and when no game or Wine of that prefix runs. A store only 1.0.x wrote needs
+    ``confirmed`` (the operator's answer to the upgrade notice). Returns (removed, remaining) names."""
     from preparation_processes import ProcessStopCheck
     from preparation_store import PrivateStore
     parent = safe_path(ctx.steam / "steamapps/compatdata", ctx.steam)
@@ -312,8 +313,12 @@ def remove_leftovers(ctx):
                     prefix = record.get("prefix_name", key)
                     require(prefix in prefix_names(key), "redo record unexpected")
                     # A game started from the old prefix right before the rename still runs under its old path.
-                    if not _own_directory(path) or not ProcessStopCheck(parent / prefix).check()["clear_in_view"] or \
-                            not _remove_tree(path):
+                    if (store.writer() is None and not confirmed) or not _own_directory(path) or \
+                            not ProcessStopCheck(parent / prefix).check()["clear_in_view"]:
+                        remaining.append(moving)
+                        continue
+                    store.claim()  # Before the first deletion: it may stop part way (design: lifecycle 9).
+                    if not _remove_tree(path):
                         remaining.append(moving)
                         continue
                     record["prefix"] = "removed"
@@ -458,13 +463,13 @@ def interactive_redo(directory, renderer, config, *, input_stream=None, output_s
     print("準備をやり直すゲームを選びます。同じ登録のまま、今のprefixを消して、新しく準備し直せるようにします。", file=output)
     try:
         removed, remaining = [], []
-        proceed = True
+        proceed, confirmed = True, False
         if pending_leftovers(ctx) and not marked(ctx.management):
             # The one write of this screen that no confirmation precedes (design: lifecycle 9).
             selection.print_upgrade_note(ctx.management, output)
-            proceed = confirm(stream, output, "前回消しきれなかったprefixを消しますか？")
+            proceed = confirmed = confirm(stream, output, "前回消しきれなかったprefixを消しますか？")
         if proceed:
-            removed, remaining = remove_leftovers(ctx)
+            removed, remaining = remove_leftovers(ctx, confirmed)
         if removed:
             print(f"前回消しきれなかったprefixを消しました（{len(removed)}件）。", file=output)
         if remaining:

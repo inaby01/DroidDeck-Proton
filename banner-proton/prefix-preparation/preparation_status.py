@@ -659,6 +659,11 @@ def _fallback_dependencies(key, record, context):
                 print("  依存: 判定できません（このバンドルのProtonを照合できず、" + reason + "）。", file=output)
                 return {"dependencies_unavailable": reason}
             directory, saved, roots = found
+            chosen = (current["games"], current["state"])
+            if not all(item and not item.get("valve") and item.get("dir") == directory for item in chosen):
+                reason = "3つの設定が同じ準備用Protonを指していません"
+                print("  依存: 判定できません（このバンドルのProtonを照合できず、" + reason + "）。", file=output)
+                return {"dependencies_unavailable": reason}
             # Compared for the list above; a folder that no longer matches is not judged by its saved data.
             contents = next((view["contents"] for view in context["slots"] if view["directory"] == directory), "unknown")
             if contents != "match":
@@ -675,8 +680,11 @@ def _fallback_dependencies(key, record, context):
               file=output)
         return {"dependencies_unavailable": describe_error(error, "status-dependencies")}
     dependencies = [{"dependency_id": item["dependency_id"], "state": item["state"]} for item in states]
+    if basis == "assigned-slot":
+        print("  依存の判定の基準: 割り当て先の " + text(directory) + " の照合データ", file=output)
     _dependency_line(output, text, dependencies)
-    return {"dependencies": dependencies, "dependencies_basis": basis}
+    return {"dependencies": dependencies, "dependencies_basis": basis,
+            **({"dependencies_slot": directory} if basis == "assigned-slot" else {})}
 
 
 def _binding_records(context, key):

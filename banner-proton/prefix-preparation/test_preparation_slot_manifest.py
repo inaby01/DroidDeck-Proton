@@ -103,6 +103,20 @@ class SlotManifestTests(unittest.TestCase):
         with self.store() as store:
             self.assertEqual(manifest.state(store, SLOT)[0], "broken")  # Recorded for another slot name.
 
+    def test_saved_data_with_a_broken_overlay_entry_is_broken(self):
+        self.assertEqual(self.save(manifest.build(SLOT, "t", inventory(), overlays(), "v")), "created")
+        path = self.root / manifest.DIRECTORY / manifest.record_name(SLOT)
+        record = json.loads(path.read_text())
+        for name in sorted(record["overlays"]):  # The files DroidDeck rewrites included.
+            for key, value in (("sha256", None), ("size", -1), ("mode", "0644"), ("kind", "dir")):
+                with self.subTest(name=name, key=key):
+                    changed = json.loads(json.dumps(record))
+                    changed["overlays"][name][key] = value
+                    path.write_text(json.dumps(changed))
+                    with self.store() as store:
+                        self.assertEqual(manifest.state(store, SLOT)[0], "broken")
+                        self.assertEqual(manifest.state(store, SLOT, record)[0], "broken")
+
     def test_large_record_above_the_ordinary_limit(self):
         big = inventory(count=12000)
         record = manifest.build(SLOT, "t", big, overlays(), "v")

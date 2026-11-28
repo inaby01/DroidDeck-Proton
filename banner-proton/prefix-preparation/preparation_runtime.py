@@ -37,6 +37,27 @@ def _socket(root, relative):
         return "unreadable-or-linked"
 
 
+def _arm64_shared_object(stream, size):
+    """Whether the file is a little-endian 64-bit arm64 shared object whose program headers and loadable
+    segments are all inside it (read from the headers; nothing is loaded)."""
+    def number(raw, start, length):
+        return int.from_bytes(raw[start:start + length], "little")
+    stream.seek(0)
+    header = stream.read(64)
+    if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or number(header, 16, 2) != 3 or \
+            number(header, 18, 2) != 183:
+        return False
+    start, length, count = number(header, 32, 8), number(header, 54, 2), number(header, 56, 2)
+    if length != 56 or not count or start + length * count > size:
+        return False
+    stream.seek(start)
+    table = stream.read(length * count)
+    segments = [table[index:index + length] for index in range(0, len(table), length)]
+    loadable = [item for item in segments if number(item, 0, 4) == 1]
+    return len(table) == length * count and bool(loadable) and \
+        all(number(item, 8, 8) + number(item, 32, 8) <= size for item in loadable)
+
+
 def inspect_runtime(root, environment=None):
     root = safe_path(root)
     require(root.is_dir(), "runtime root absent")
@@ -56,7 +77,7 @@ def inspect_runtime(root, environment=None):
         try:
             with regular_open(root / name, 32*1024*1024) as stream:
                 before = os.fstat(stream.fileno())
-                header = stream.read(20)
+                arm64 = _arm64_shared_object(stream, before.st_size)
                 stream.seek(0)
                 digest, total = hashlib.sha256(), 0
                 while chunk := stream.read(1024*1024):
@@ -65,7 +86,6 @@ def inspect_runtime(root, environment=None):
                     digest.update(chunk)
                 unchanged(before, os.fstat(stream.fileno()))
                 require(total == before.st_size, "runtime library truncated")
-                arm64 = len(header) == 20 and header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20],"little") == 183
                 libraries[name] = {"status": "measured", "sha256": digest.hexdigest(), "elf_arm64": arm64,
                                    "basis": "local-measurement"}
         except FileNotFoundError:

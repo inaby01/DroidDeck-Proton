@@ -68,6 +68,21 @@ class CustomizationTests(unittest.TestCase):
         return customization.plan_customizations(self.inventory,self.archive.name,"cleanup",self.helper,
                                                  INSTALLER["render_installation"],**options)
 
+    def test_registration_files_the_tool_could_not_use_are_refused_before_any_write(self):
+        source = helper_source()
+        changes = {"tool wrapper not registered": ("%verb%%", "%verb%% --extra"),
+                   "unsupported tool platforms": ('"from_oslist" "windows"', '"from_oslist" "linux"'),
+                   "custom tool must use its own directory": ('"install_path" "."', '"install_path" "x"'),
+                   "tool registers another name": ('{"%s" {', '{"x-%s" {')}
+        for reason, (old, new) in changes.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(source.count(old), 1, old)
+                self.helper.write_text(source.replace(old, new))
+                with self.assertRaisesRegex(Invalid, reason):
+                    self.plan()
+                with self.assertRaisesRegex(Invalid, reason):
+                    customization.render_templates(self.helper.read_bytes(), "tool", "tool")
+
     def test_render_is_read_only_and_never_executes_helper_or_process(self):
         before = {p.name:p.read_bytes() for p in self.root.iterdir()}
         with patch("subprocess.run",side_effect=AssertionError("no process")), patch("runpy.run_path",side_effect=AssertionError("no helper import")):
