@@ -825,14 +825,14 @@ def run(ctx, listing, protected, report=None):
     import preparation_selection as selection
     selection._private_report_directory(ctx.home, protected)  # Creates the private folders on a new device.
     journal = Journal(ctx, listing["runtime"] if listing["items"] else None)
+    journal.listed(listing["items"])
+    journal.save()  # Before the result names the run: a stop here leaves no ID of a record never written.
     report = {} if report is None else report
     report.update({"mode": MODE, "tool_version": VERSION, "run_id": journal.run_id, "bundle": listing["bundle"],
                    "items": [{"kind": item["kind"], "app_id": item.get("app_id"), "outcome": "not-started"}
                              for item in listing["items"]],
                    "skipped_before": listing["skipped"], "groups": listing["groups"], "preparation_complete": False})
     name = journal.run_id + ".json"
-    journal.listed(listing["items"])
-    journal.save()
     state = {"shared": None}
 
     def write_results():
@@ -1133,6 +1133,9 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
               "bundle_identity": selection.bundle_identity(config)}
     _record_drift(report, listing)
     try:
+        # Stops before a device without a private store gets one; each record is held to the screen again
+        # under its lock (design: lifecycle 3.4).
+        require_pinned_runtime(ctx, listing["runtime"])
         close_runs(ctx, earlier, listing["runtime"])
         if listing["items"] and listing["items"][0]["kind"] == "place":
             print("新しいProtonを置いています。", file=output, flush=True)

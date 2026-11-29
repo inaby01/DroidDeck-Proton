@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The 0.31.0 first screen: the list of what this bundle would do, run after one confirmation."""
 
+import contextlib
 import hashlib
 import io
 import json
@@ -899,6 +900,44 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertEqual(saved['status'], 'running')
         self.assertEqual(marker.read_bytes(), before)
 
+    def changed_under_the_runs_lock(self):
+        """DroidDeck changes right after the run records' lock is first taken."""
+        original, fired = PrivateStore.locked, []
+
+        @contextlib.contextmanager
+        def locked(store, key):
+            with original(store, key) as held:
+                if key == batch.RUNS_LOCK and not fired:
+                    fired.append(1)
+                    self.update_droiddeck()
+                yield held
+        return unittest.mock.patch.object(PrivateStore, 'locked', locked)
+
+    def test_the_first_record_is_held_to_the_screen_under_its_lock(self):
+        with self.changed_under_the_runs_lock():
+            _, report, output = self.answer('y\n', 0)
+        self.assertEqual(report.get('reason'), batch.RUNTIME_CHANGED, output)
+        self.assertEqual(self.records(batch.RUNS), [])
+        self.assertNotIn('run_id', report)
+
+    def test_an_earlier_run_is_held_to_the_screen_under_its_lock(self):
+        record = {'schema_version': 1, 'kind': 'batch-run', 'tool_version': '1.0.1', 'run_id': 'batch-' + 'a' * 32,
+                  'created_ns': 1, 'status': 'running', 'games': []}
+        with PrivateStore(self.f.store_root, create=True) as store, store.locked(batch.RUNS_LOCK):
+            store.write_record(batch.RUNS, record['run_id'] + '.json', record)
+        with self.changed_under_the_runs_lock():
+            _, report, output = self.answer('y\n', 0)
+        self.assertEqual(report.get('reason'), batch.RUNTIME_CHANGED, output)
+        saved = json.loads((self.f.store_root / batch.RUNS / (record['run_id'] + '.json')).read_text())
+        self.assertEqual(saved['status'], 'running')
+
+    def test_a_change_after_the_screen_gives_a_new_device_no_store(self):
+        shutil.rmtree(self.f.store_root)
+        _, report, output = self.answer('y\n', 1)
+        self.assertEqual(report.get('reason'), batch.RUNTIME_CHANGED, output)
+        self.assertFalse(self.f.store_root.exists())
+        self.assertNotIn('run_id', report)
+
     def test_a_change_during_the_run_writes_nothing_of_any_item(self):
         original = batch.Journal.save
         saves = []
@@ -1039,6 +1078,23 @@ class PlacementRuntimePinTests(PlacementBatchTests):
 
     def names(self, drift):
         return [item['name'] for item in drift]
+
+    def test_a_change_during_the_second_screen_names_no_run(self):
+        shutil.rmtree(self.f.steam / 'compatibilitytools.d' / update.bundle_directory(self.config))
+        real, asked = batch.confirm, []
+
+        def confirm(*args):
+            asked.append(1)
+            if len(asked) == 2:
+                self.append('droiddeck-proton-run')
+            return real(*args)
+        with unittest.mock.patch.object(batch, 'confirm', side_effect=confirm):
+            _, report, output = self.first_screen('1\n1\n')
+        self.assertEqual((report['status'], report['reason']), ('stopped', batch.RUNTIME_CHANGED), output)
+        self.assertIn('placement', report)
+        self.assertNotIn('run_id', report)
+        runs = self.f.store_root / batch.RUNS
+        self.assertEqual(list(runs.iterdir()) if runs.is_dir() else [], [])
 
     def test_a_difference_gone_after_the_placement_stays_with_the_placement_only(self):
         original = self.script_file('droiddeck-proton-run').read_bytes()
