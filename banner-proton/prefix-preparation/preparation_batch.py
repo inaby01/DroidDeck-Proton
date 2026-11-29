@@ -1137,6 +1137,8 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         if listing["items"] and listing["items"][0]["kind"] == "place":
             print("新しいProtonを置いています。", file=output, flush=True)
             report["placement"] = place_automatically(ctx, _assigned_to_slots(ctx), listing["runtime"])
+            # What the screen that confirmed the placement showed; empty when nothing differed.
+            report["placement"]["runtime_drift"] = list(listing["runtime"].drift)
             _show_placement(ctx, report["placement"])
             print("新しいProtonを置きました。移すゲーム・新しく準備するゲームを確かめています。", file=output, flush=True)
             listing = build(ctx)
@@ -1178,9 +1180,12 @@ def _print_notes(ctx, listing):
 
 
 def _record_drift(report, listing):
+    """The result's differences are those of the latest confirmation screen; an earlier screen's go away."""
     runtime = listing.get("runtime")
     if runtime is not None and runtime.drift:
         report["runtime_drift"] = list(runtime.drift)
+    else:
+        report.pop("runtime_drift", None)
 
 
 def _show_placement(ctx, placement):

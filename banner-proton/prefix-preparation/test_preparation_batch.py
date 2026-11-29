@@ -1015,6 +1015,54 @@ class PlacementRuntimePinTests(PlacementBatchTests):
         self.assertEqual((report['status'], report['reason']), ('stopped', batch.RUNTIME_CHANGED), output)
         self.assertEqual(before, sorted(path.name for path in tools.iterdir()) if tools.is_dir() else [])
 
+    def script_file(self, name):
+        return self.f.root / 'usr/local/bin' / name
+
+    def append(self, name):
+        path = self.script_file(name)
+        path.write_bytes(path.read_bytes() + b'\n# updated\n')
+
+    def place(self, answers, first=None, second=None):
+        """Place the slot; ``first`` and ``second`` change DroidDeck before each of the two lists."""
+        shutil.rmtree(self.f.steam / 'compatibilitytools.d' / update.bundle_directory(self.config))
+        real, changes = batch.build, [first, second]
+
+        def build(ctx):
+            change = changes.pop(0)
+            if change:
+                change()
+            return real(ctx)
+        with unittest.mock.patch.object(batch, 'build', side_effect=build):
+            _, report, output = self.first_screen(answers)
+        self.assertEqual(changes, [], output)
+        return report, output
+
+    def names(self, drift):
+        return [item['name'] for item in drift]
+
+    def test_a_difference_gone_after_the_placement_stays_with_the_placement_only(self):
+        original = self.script_file('droiddeck-proton-run').read_bytes()
+        report, output = self.place('1\n1\n', first=lambda: self.append('droiddeck-proton-run'),
+                                    second=lambda: self.script_file('droiddeck-proton-run').write_bytes(original))
+        self.assertEqual(self.names(report['placement']['runtime_drift']), ['usr/local/bin/droiddeck-proton-run'], output)
+        self.assertEqual({item['outcome'] for item in report['items']}, {'done'}, output)
+        self.assertNotIn('runtime_drift', report)
+
+    def test_each_screen_keeps_its_own_differences(self):
+        original = self.script_file('droiddeck-proton-run').read_bytes()
+
+        def second():
+            self.script_file('droiddeck-proton-run').write_bytes(original)
+            self.append('droiddeck-game-env')
+        report, output = self.place('1\nq\n', first=lambda: self.append('droiddeck-proton-run'), second=second)
+        self.assertEqual(self.names(report['placement']['runtime_drift']), ['usr/local/bin/droiddeck-proton-run'], output)
+        self.assertEqual(self.names(report['runtime_drift']), ['usr/local/bin/droiddeck-game-env'])
+
+    def test_a_difference_appearing_after_the_placement_is_not_the_placements(self):
+        report, output = self.place('1\nq\n', second=lambda: self.append('droiddeck-game-env'))
+        self.assertEqual(report['placement']['runtime_drift'], [], output)
+        self.assertEqual(self.names(report['runtime_drift']), ['usr/local/bin/droiddeck-game-env'])
+
 
 class LogCopyTests(unittest.TestCase):
     def test_a_failure_while_offering_copies_does_not_stop_a_finished_run(self):
