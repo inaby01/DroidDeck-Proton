@@ -96,8 +96,10 @@ Operational notes:
 - Without the bundle slot, only the placement is listed. It uses an automatically chosen
   confirmation registration (registrations assigned to a preparation slot first, then by
   number); the game is only read, never started. The list is then built again and confirmed a
-  second time. When no registration can confirm, the skipped ones and their reasons are shown
-  with the advice to register one game first.
+  second time. The result keeps the differences of the placement screen in
+  `placement.runtime_drift` (empty when there were none); the top-level `runtime_drift` is that
+  of the latest confirmation screen. When no registration can confirm, the skipped ones and
+  their reasons are shown with the advice to register one game first.
 - Running: each step plans again under its own locks and compares what it would write with
   what was listed (the game's entries in `games.json`, `state.json` and `config.vdf`, the move
   decision, the one-pass fixed values). A game stopped before writing is skipped; a stop after
@@ -133,7 +135,10 @@ the result; a failure of one part does not stop the others:
    binding records, the dependency states and the next step.
 
 Dependency states are judged with the bundle slot when it verifies, else with the saved data of
-the preparation slot the game is assigned to (no payload or runtime check needed). The next step
+the preparation slot the game is assigned to (no payload or runtime check needed). The latter
+needs all three settings files to name that slot and its contents to match the saved data; the
+screen and the result (`dependencies_slot`) name it. Otherwise the reason is shown and the
+states are not judged. The next step
 needs the required items and a verified bundle slot; it comes from the same read-only evaluation
 the one-pass run uses before its confirmation (`evaluate_resume`). "Ready" means every
 dependency is verified and the game is bound. A running game, or a read that changed underneath,
@@ -148,8 +153,9 @@ The runtime check separates what the tool uses from what it only compares
 | Item | Treatment |
 | --- | --- |
 | aarch64 CPU; umask 0022 or 0077 equal to the reference | required |
-| The three hook libraries readable and arm64 | required |
-| `steam-compatibility` readable, with wrapper templates that can be taken from it | required |
+| The three hook libraries readable arm64 shared objects, with the program header table and every loadable segment inside the file (headers read, not loaded) | required |
+| `steam-compatibility` readable, with wrapper templates that can be taken from it and that produce registration files the check after publication accepts | required |
+| A label, when present, that can go into a tool's display name | required |
 | Inherited `LD_PRELOAD` / `LD_AUDIT` known, `PROTON_USE_PIPEWIRE` and passed values well formed | required |
 | Hashes and execute bit of `steam-compatibility`, `droiddeck-proton-run`, `droiddeck-game-env` (the last two may be missing), library hashes | difference |
 | OS version, label, presence of the five environment variables | difference |
