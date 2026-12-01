@@ -275,10 +275,15 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
         self.assertEqual(before, self.protected())
         self.assertIn('このProtonに割り当てているゲーム: Example', output)
         self.assertIn('操作が終わるまで、ゲームを起動しないでください', output)
-        seen = []
+        seen, shapes = [], []
         real = publication.rename_exchange
+        # What a stopped probe leaves: the folders with or without the one inside.
+        (self.tools_dir() / (removal.PROBE + 'old-a') / 'tree').mkdir(parents=True)
+        (self.tools_dir() / (removal.PROBE + 'old-b')).mkdir()
 
         def watched(rename, source_fd, source, destination_fd, destination):
+            tools = self.tools_dir().stat().st_ino
+            shapes.append((source, os.fstat(source_fd).st_ino == tools, os.fstat(destination_fd).st_ino == tools))
             real(rename, source_fd, source, destination_fd, destination)
             seen.append(self.slot.is_dir())
         with unittest.mock.patch.object(publication, 'rename_exchange', side_effect=watched):
@@ -286,6 +291,8 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
         self.assertEqual((report['status'], report['operation'], report['slot_manifest']),
                          ('done', 'replace', 'created'), output)
         self.assertEqual(seen, [True, True])  # The probe and the exchange; the name was there after both.
+        # The probe has the shape of the exchange: from inside a hidden folder to the tools folder.
+        self.assertEqual(shapes, [('tree', False, True)] * 2)
         self.assertEqual((self.slot / 'proton').read_bytes(), self.proton)
         (aside,) = self.hidden(removal.ASIDE)
         self.assertEqual((aside / 'tree').stat().st_ino, self.old_inode)

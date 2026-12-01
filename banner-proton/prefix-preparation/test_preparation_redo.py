@@ -402,7 +402,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
         marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
         before = marker.read_bytes()
         _, _, output = self.redo('n\nq\n')
-        self.assertIn('このあと、これより古い版（1.0・1.1）は書き込めなくなり', output)
+        self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
         self.assertIn('前回のやり直しの続きを行い、消しきれなかったprefixを消しますか？', output)
         self.assertTrue(leftover.is_dir())
         self.assertEqual(marker.read_bytes(), before)

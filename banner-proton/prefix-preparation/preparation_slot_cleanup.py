@@ -12,6 +12,7 @@ What a stopped operation reached is read from which folder holds the identity re
 never from the record's state alone. Nothing here follows a link into a folder it removes.
 """
 
+import contextlib
 import hashlib
 import os
 import secrets
@@ -303,28 +304,39 @@ def leftovers(ctx, store):
 # ---- replace -----------------------------------------------------------------------------------
 
 
+def _drop_probe(folder):
+    """Remove a probe folder and the empty folder a stop may leave in it. Only empty folders go."""
+    with contextlib.suppress(FileNotFoundError):
+        os.rmdir(folder / "tree")
+    os.rmdir(folder)
+
+
 def probe_exchange(tools):
-    """Whether two folders can be exchanged here, tried on two empty hidden folders that are
-    removed again (design: lifecycle 8.3). Raises OSError when it cannot."""
+    """Whether a folder inside a hidden folder can be exchanged with one directly in ``tools``, as the
+    replacement does, tried on empty hidden folders that are removed again (design: lifecycle 8.3).
+    Raises OSError when it cannot."""
     from preparation_publication import _rename_function, rename_exchange
     with os.scandir(tools) as entries:
         earlier = [entry.name for entry in entries if entry.name.startswith(PROBE)]
     for name in earlier:
-        os.rmdir(tools / name)  # Only empty folders go.
+        _drop_probe(tools / name)
     token = secrets.token_hex(8)
-    names = [PROBE + token + "-a", PROBE + token + "-b"]
+    staging, named = tools / (PROBE + token + "-a"), tools / (PROBE + token + "-b")
     rename = _rename_function()
-    fd = os.open(tools, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    for folder in (staging, staging / "tree", named):
+        os.mkdir(folder, 0o700)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    stage_fd = os.open(staging, flags)
     try:
-        for name in names:
-            os.mkdir(name, 0o700, dir_fd=fd)
+        tools_fd = os.open(tools, flags)
         try:
-            rename_exchange(rename, fd, names[0], fd, names[1])
+            rename_exchange(rename, stage_fd, "tree", tools_fd, named.name)
         finally:
-            for name in names:
-                os.rmdir(name, dir_fd=fd)
+            os.close(tools_fd)
     finally:
-        os.close(fd)
+        os.close(stage_fd)
+        for folder in (staging, named):
+            _drop_probe(folder)
 
 
 class _Replacement:

@@ -1003,7 +1003,7 @@ class RuntimePinTests(NewGameBatchTests):
         marker = self.f.store_root / 'store.json'
         marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
         _, _, output = self.first_screen('q\n')
-        self.assertIn('このあと、これより古い版（1.0・1.1）は書き込めなくなり', output)
+        self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
         self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
         self.forget_manifest()
         _, _, output = self.first_screen('1\n')

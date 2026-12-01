@@ -270,7 +270,7 @@ class OnePassTests(GAME['GamePrefixTests']):
                 _, report, output, commands = self.run_detail(answer)
                 self.assertEqual((report, commands), (None, []))
                 self.assertIn('違い: script: usr/local/bin/droiddeck-proton-run', output)
-                self.assertIn('このあと、これより古い版（1.0・1.1）は書き込めなくなり', output)
+                self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
         _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual(report['status'], 'ready-to-launch', output)
         self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])

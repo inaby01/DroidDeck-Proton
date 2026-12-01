@@ -155,14 +155,6 @@ def waits_for_redo(management, key):
         return unfinished_redo(store, key)
 
 
-def require_no_unfinished_redo(management, key):
-    """For the operations that prepare or assign one game: stop while its redo is unfinished."""
-    if waits_for_redo(management, key):
-        error = Invalid("redo of this game unfinished; open recovery.sh 7")
-        error.preparation_check = "unfinished-redo"
-        raise error
-
-
 def _slot_choice(files, key, wanted):
     """The first tool name any of DroidDeck's three files sets the registration to that ``wanted``
     accepts, or None."""
