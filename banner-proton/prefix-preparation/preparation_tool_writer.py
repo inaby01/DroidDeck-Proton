@@ -221,11 +221,16 @@ def validate_installation_record(record, any_version=False):
         require(phase != "post-verified", "running record cannot claim completion")
 
 
-def _write_installation_tree(plan, refresh, store, settings, check_ready, private_xalia=None):
+def _write_installation_tree(plan, refresh, store, settings, check_ready, private_xalia=None, replacing=None):
     """The filesystem transaction of a slot placement; the caller enforces its scope.
 
     The caller (apply_static_placement) requires an explicitly approved, absent preparation
     slot and a confirmation registration; it never authorizes a launch, prefix write or binding.
+
+    ``replacing`` (recovery.sh 10, preparation_slot_cleanup) publishes over a slot that does not
+    match the payload, which must stay in place: it names the installation record in advance,
+    and its ``staged``, ``exchange`` and ``set_aside`` steps run in place of the non-replacing
+    publication. The record then follows the same states.
     """
     steam = safe_path(plan.target.steam)
     if private_xalia is not None:
@@ -242,7 +247,7 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
     with droiddeck_lock(settings) as check_lock:
         current = refreshed()
         check_ready()
-        token = secrets.token_hex(16)
+        token = secrets.token_hex(16) if replacing is None else replacing.token
         record = {"schema_version": 1, "tool_version": VERSION, "installation_id": "installation-" + token,
                   "app_id": plan.target.registration_id, "input_digest": plan.digest, "status": "running", "phase": "planned",
                   "staging_name": ".prefix-preparation-staging-" + token, "directory": current.customization.directory,
@@ -320,13 +325,18 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
                 os.fsync(stage_fd)
                 record["phase"] = "tree-verified"
                 save()
+                if replacing is not None:
+                    replacing.staged(current)
                 refreshed()
                 check_ready()
                 guard()
                 record["phase"] = "publish-intent"
                 save()
                 guard()
-                _publish(rename, stage_fd, tools_fd, current.customization.directory)
+                if replacing is None:
+                    _publish(rename, stage_fd, tools_fd, current.customization.directory)
+                else:
+                    replacing.exchange(rename, stage_fd, tools_fd, current.customization.directory)
                 record.update(published=True, phase="published")
                 os.fsync(tools_fd)
                 os.fsync(stage_fd)
@@ -337,12 +347,20 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
                                       current.customization.overlays)
                 info = os.stat(record["staging_name"], dir_fd=tools_fd, follow_symlinks=False)
                 require((info.st_dev, info.st_ino) == stage_identity, "staging directory replaced after publication")
-                os.rmdir(record["staging_name"], dir_fd=tools_fd)  # Only our own empty wrapper; no recursive deletion.
+                if replacing is None:
+                    os.rmdir(record["staging_name"], dir_fd=tools_fd)  # Only our own empty wrapper; no recursive deletion.
+                else:
+                    replacing.set_aside(rename, tools_fd, record["staging_name"])  # With the old tree still inside.
                 os.fsync(tools_fd)
                 record.update(status="installed-tree-verified", phase="post-verified")
                 save()
                 return dict(record)
         except BaseException:
+            if replacing is not None and not replacing.exchanged and record["phase"] == "publish-intent":
+                # A refused or unreached exchange certainly published nothing.
+                record["phase"] = "tree-verified"
+            elif replacing is not None and replacing.exchanged and not record["published"]:
+                record.update(published=True, phase="published")
             record["status"] = "needs-inspection" if record["published"] or record["phase"] == "publish-intent" else "failed"
             try:
                 save()

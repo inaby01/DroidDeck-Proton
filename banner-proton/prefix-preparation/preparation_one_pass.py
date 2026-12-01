@@ -462,11 +462,16 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
         return {"next": "stop", "stage": at, "reason": reason, "next_step": next_step, "actions": actions, "steps": steps}
 
     try:
+        from preparation_proton_update import bundle_directory
         from preparation_redo import UNFINISHED_TEXT, waits_for_redo
+        from preparation_slot_removal import UNFINISHED_TEXT as REMOVAL_TEXT
+        from preparation_slot_removal import waits_for_removal
         stage.append("unfinished-redo")
         management = safe_path(common["home"]) / ".local/state/droiddeck-prefix-preparation/tool-store"
         if waits_for_redo(management, key):
             return stopped("unfinished-redo", "redo-unfinished", UNFINISHED_TEXT)
+        if waits_for_removal(management, bundle_directory(common["config"])):
+            return stopped("unfinished-slot-removal", "slot-removal-unfinished", REMOVAL_TEXT)
         uses_softdenchi = any(recipes[dep]["handler"] == SOFTDENCHI for dep in profile["dependencies"])
         stage.append("game-identity")
         accepted_exes = executables_of(management, record)
@@ -787,6 +792,11 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         stage = "unfinished-redo"
         if waits_for_redo(management, key):
             raise Stopped(stage, "redo-unfinished", UNFINISHED_TEXT)
+        from preparation_proton_update import bundle_directory
+        from preparation_slot_removal import UNFINISHED_TEXT as REMOVAL_TEXT
+        from preparation_slot_removal import waits_for_removal
+        if waits_for_removal(management, bundle_directory(config)):
+            raise Stopped("unfinished-slot-removal", "slot-removal-unfinished", REMOVAL_TEXT)
         exe = safe_path(games[key]["exe"])
         stage = "profile-selection"
         init_plan, record, record_digest = None, None, None

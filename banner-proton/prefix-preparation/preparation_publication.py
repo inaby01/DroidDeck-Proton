@@ -25,6 +25,16 @@ def _publish(rename, source_fd, destination_fd, name):
         raise OSError(error, "non-replacing tool publication refused")
 
 
+def rename_exchange(rename, source_fd, source_name, destination_fd, destination_name):
+    """Swap two existing entries atomically (Linux RENAME_EXCHANGE=2): neither name is ever absent.
+
+    Raises OSError (EINVAL where the filesystem or environment cannot exchange) without any
+    fallback to renames, which would leave a name absent for a moment."""
+    if rename(source_fd, os.fsencode(source_name), destination_fd, os.fsencode(destination_name), 2) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, "exchange refused")
+
+
 def rename_noreplace(rename, source_fd, source_name, destination_fd, destination_name):
     """One non-replacing rename between two directory FDs (Linux RENAME_NOREPLACE).
 

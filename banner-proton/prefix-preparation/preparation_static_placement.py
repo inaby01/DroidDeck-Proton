@@ -187,8 +187,11 @@ def _same_plan(current, expected):
             a.archive == b.archive)
 
 
-def apply_static_placement(plan, refresh, store, confirmed_digest):
-    """Only this narrow operation can omit launch readiness; it cannot launch."""
+def apply_static_placement(plan, refresh, store, confirmed_digest, replacing=None):
+    """Only this narrow operation can omit launch readiness; it cannot launch.
+
+    ``replacing`` publishes over an existing slot (recovery.sh 10; see the writer). The slot data
+    of the new tree is then saved by the caller, after the old data was retired."""
     require(isinstance(plan, StaticPlacementPlan) and callable(refresh), "trusted static placement plan required")
     store._guard()
     require(confirmed_digest == plan.digest and plan.digest == _signature(plan.installation, plan.review, plan.confirmation,
@@ -206,7 +209,8 @@ def apply_static_placement(plan, refresh, store, confirmed_digest):
         return {**plan.summary(), "mode": "static-matching-tool-observed", "material_installed_now": False,
                 "slot_manifest": save_after_verification(store, installation)}
     require(fresh.installation.summary()["capacity"]["estimate_fits"], "insufficient static placement capacity")
-    require(not os.path.lexists(safe_path(installation.summary()["destination"])), "new slot must be absent")
+    destination_path = safe_path(installation.summary()["destination"])
+    require(os.path.lexists(destination_path) == (replacing is not None), "new slot must be absent")
 
     def ready(published=False):
         store._guard()
@@ -219,8 +223,10 @@ def apply_static_placement(plan, refresh, store, confirmed_digest):
         destination = safe_path(installation.summary()["destination"])
         if published:
             verify_published_tree(destination, installation.inventory, installation.customization.overlays)
-        else:
+        elif replacing is None:
             require(not os.path.lexists(destination), "static placement destination appeared")
+        else:
+            replacing.require_old_in_place(destination)
 
     def current_installation():
         current = refresh()
@@ -228,7 +234,7 @@ def apply_static_placement(plan, refresh, store, confirmed_digest):
         return current.installation
 
     result = checked("placement-filesystem-transaction", _write_installation_tree, installation, current_installation,
-                     store, plan.settings, ready, private_xalia)
+                     store, plan.settings, ready, private_xalia, replacing)
     return {"mode": "static-preparation-tool-installed", "scope": "static-preparation-slot-only", "installation": result,
             "destination": installation.summary()["destination"], "review_digest": digest_json(plan.review),
             "confirmation_registration": plan.confirmation, "material_installed_now": True,
@@ -238,7 +244,7 @@ def apply_static_placement(plan, refresh, store, confirmed_digest):
                        {"path": str(plan.settings / "lock"), "scope": "cooperative-settings-lock-only"}],
             "prefix_created": False, "binding_written": False, "wine_executed": False,
             "execution_authorized": False, "preparation_complete": False,
-            "slot_manifest": save_after_verification(store, installation)}
+            "slot_manifest": save_after_verification(store, installation) if replacing is None else None}
 
 
 def _confirmation_candidates(games, steam, settings, management):

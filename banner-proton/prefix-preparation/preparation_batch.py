@@ -125,6 +125,7 @@ def build(ctx):
     from preparation_slot_manifest import build as build_manifest
     from preparation_slot_manifest import placed_slots
     from preparation_slot_manifest import state as manifest_state
+    from preparation_slot_removal import waits_for_removal
     from preparation_status import _slot
     from preparation_store import PrivateStore
     config = ctx.config
@@ -140,6 +141,10 @@ def build(ctx):
     result["inventory"] = slot.pop("inventory", None)
     result["customization"] = slot.pop("customization", None)
     result["runtime"] = slot.pop("runtime_plan", None)
+    if waits_for_removal(ctx.management, bundle):
+        # Nothing of this slot is placed, completed, saved or assigned until 10 finished (design 8.3).
+        result["blocked"] = "slot-removal-unfinished"
+        return result
     if slot["payload"] != "verified":
         return result
     if slot["slot"] == "absent":
@@ -320,6 +325,10 @@ def show(ctx, listing):
     print("このバンドルのProton: " + _text(listing["bundle"]) +
           ("（置き済み）" if slot["slot"] == "verified" else "（まだ置かれていません）" if slot["slot"] == "absent" else ""),
           file=output)
+    if listing.get("blocked"):
+        from preparation_slot_removal import UNFINISHED_TEXT
+        print(UNFINISHED_TEXT, file=output)
+        return False
     if slot["payload"] != "verified":
         error = slot.get("error") or {}
         print("このバンドルのProtonの配布物を照合できません（" + _text(str(error.get("reason") or error.get("error_class"))) +
@@ -663,6 +672,7 @@ def _finish_placement_locked(ctx, listing):
     import stat as stat_module
 
     from preparation_payload import verify_fex_runtime_tree
+    from preparation_slot_removal import require_finished
     from preparation_store import PrivateStore
     from preparation_tool_writer import validate_installation_record
     bundle = listing["bundle"]
@@ -671,6 +681,7 @@ def _finish_placement_locked(ctx, listing):
     with PrivateStore(ctx.management, create=True) as store, \
             store.locked(hashlib.sha256(str(tool).encode()).hexdigest()):
         require_pinned_runtime(ctx, listing["runtime"])
+        require_finished(store, bundle)
         verify_fex_runtime_tree(tool, listing["inventory"], listing["customization"].overlays)
         left = changed = 0
         for name, record, digest in unfinished_placements(store, bundle):
@@ -719,6 +730,7 @@ def _save_manifest_locked(ctx, listing):
     from preparation_payload import verify_fex_runtime_tree
     from preparation_slot_manifest import build as build_manifest
     from preparation_slot_manifest import save
+    from preparation_slot_removal import require_finished
     from preparation_store import PrivateStore
     bundle = listing["bundle"]
     tool = safe_path(ctx.steam / "compatibilitytools.d" / bundle, ctx.steam)
@@ -726,6 +738,7 @@ def _save_manifest_locked(ctx, listing):
     with PrivateStore(ctx.management, create=True) as store, \
             store.locked(hashlib.sha256(str(tool).encode()).hexdigest()):
         require_pinned_runtime(ctx, listing["runtime"])
+        require_finished(store, bundle)
         verify_fex_runtime_tree(tool, inventory, custom.overlays)
         version = inventory.captured["version"].decode("utf-8").strip()
         return save(store, bundle, build_manifest(bundle, bundle.replace(" ", "-", 1), inventory, custom.overlays, version))
@@ -1014,10 +1027,15 @@ def _partial_lines(ctx, item, entry):
     return lines
 
 
-def place_automatically(ctx, preferred=(), pinned=None):
-    """Place the bundle slot with an automatically chosen confirmation registration (design 3.6)."""
+def place_automatically(ctx, preferred=(), pinned=None, replacer=None):
+    """Place the bundle slot with an automatically chosen confirmation registration (design 3.6).
+
+    ``replacer`` (recovery.sh 10) replaces the slot in place: it is given the locked store right
+    before the writer and returns the writer's ``replacing`` steps."""
     import preparation_selection as selection
     from preparation_installation import plan_installation
+    from preparation_proton_update import bundle_directory
+    from preparation_slot_removal import require_finished
     from preparation_static_placement import (
         _confirmation_candidates,
         _same_plan,
@@ -1046,7 +1064,8 @@ def place_automatically(ctx, preferred=(), pinned=None):
             installation = plan_installation(archive=archive, sha512=payload["sha512"], archive_root=payload["root"],
                 mode=payload["mode"], runtime_root=ctx.runtime_root, runtime_audit=config["runtime_reference"],
                 registrations=source, registration_id=key, exe_root=exe.parent, steam=ctx.steam, renderer=ctx.renderer,
-                parent_environment=ctx.environment, tool_slot="preparation", archive_from_folder=True)
+                parent_environment=ctx.environment, tool_slot="preparation", archive_from_folder=True,
+                replacing=replacer is not None)
             if pinned is not None:  # Also the plan made again under the lock, and the writer's refreshes.
                 require_pinned_runtime(ctx, pinned, installation.runtime)
             return plan_confirmed_placement(installation, config["placement_review"], ctx.management, ctx.settings)
@@ -1070,7 +1089,11 @@ def place_automatically(ctx, preferred=(), pinned=None):
                 failed = error
             if failed is None:
                 require(_same_plan(again, plan), "static placement plan changed")
-                result = apply_static_placement(plan, refresh, store, plan.digest)
+                if replacer is None:
+                    require_finished(store, bundle_directory(config))
+                    result = apply_static_placement(plan, refresh, store, plan.digest)
+                else:
+                    result = apply_static_placement(plan, refresh, store, plan.digest, replacer(store))
         if failed is not None:
             skipped.append({"app_id": key, "reason": str(failed) if isinstance(failed, ValueError) else type(failed).__name__})
             continue
@@ -1306,7 +1329,8 @@ def _finish(ctx, protected, report):
 def _verified(listing):
     """Whether the list could verify the payload, DroidDeck's runtime and the slot (or its absence)."""
     slot = listing["global"]
-    return slot["payload"] == "verified" and slot["slot"] in ("verified", "absent")
+    # A blocked list said why nothing runs; it is not a failed check.
+    return bool(listing.get("blocked")) or slot["payload"] == "verified" and slot["slot"] in ("verified", "absent")
 
 
 def confirm(stream, output, question):
@@ -1369,6 +1393,7 @@ def recovery(directory, renderer, config, **options):
     print("7. ゲームの準備をやり直す（同じ登録のまま、prefixを消して新しく準備できるようにする）", file=output)
     print("8. 割り当てをそろえ直す（途中で止まった・3つの設定が食い違うゲームを、1つの準備用Protonにそろえる）", file=output)
     print("9. ゲームの変化を受け入れる（実行ファイルか登録の名前が変わったゲーム。prefixと認証は変えません）", file=output)
+    print("10. 準備用Protonを整理する（使っていないものを消す・中身が合わないものを置き直す）", file=output)
     print("q. 取消", file=output)
     answer = stream.readline(32).strip()
     if answer == "1":
@@ -1396,5 +1421,8 @@ def recovery(directory, renderer, config, **options):
     if answer == "9":
         from preparation_identity import interactive_identity
         return interactive_identity(directory, renderer, config, **options)
+    if answer == "10":
+        from preparation_slot_cleanup import interactive_cleanup
+        return interactive_cleanup(directory, renderer, config, **options)
     print("取り消しました。", file=output)
     return 0, None

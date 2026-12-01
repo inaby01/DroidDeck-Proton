@@ -256,6 +256,7 @@ def _record_readers():
     from preparation_installer_log import validate_record as validate_log_record
     from preparation_prefix_dll import validate_prefix_dll_record
     from preparation_proton_update import validate_note
+    from preparation_slot_removal import validate as validate_removal
     from preparation_tool_writer import validate_installation_record
     from preparation_trial import validate_trial_record
 
@@ -272,7 +273,8 @@ def _record_readers():
             "installer-logs": validate_log_record,
             "game-identities": validate_identity,
             "batch-runs": keyed("run_id", "status"),
-            "redos": keyed("redo_id", "app_id")}
+            "redos": keyed("redo_id", "app_id"),
+            "slot-removals": validate_removal}
 
 
 # Written only by 1.0.0 and earlier; this version counts them and does not read them.
@@ -287,6 +289,15 @@ def _count(path):
             return sum(1 for _ in entries)
     except FileNotFoundError:
         return 0
+
+
+def unfinished_slot_removals(management):
+    """Slot names with a removal or replacement of recovery.sh 10 that has not ended (read-only)."""
+    from preparation_slot_removal import unfinished_names
+    if not os.path.lexists(management):
+        return []
+    with PrivateStore(management) as store:
+        return sorted(unfinished_names(store))
 
 
 def unfinished_redos(management):
@@ -482,6 +493,15 @@ def _print_findings(report, management, steam, output, text):
         waiting = unfinished_redos(management)
     except RECORD_FAILURES:
         waiting = []  # The unreadable records are named below.
+    try:
+        removals = unfinished_slot_removals(management)
+    except RECORD_FAILURES:
+        removals = []
+    if removals:
+        report["unfinished_slot_removals"] = removals
+        print(file=output)
+        print("整理が途中で止まっている準備用Proton: " + text("、".join(removals)) +
+              "（recovery.sh の10を開いて、続きを終わらせてください）", file=output)
     if waiting:
         report["unfinished_redos"] = waiting
         print(file=output)

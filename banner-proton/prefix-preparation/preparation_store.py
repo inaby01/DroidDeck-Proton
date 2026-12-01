@@ -372,6 +372,28 @@ class PrivateStore:
             os.fsync(source)
         return hashlib.sha256(raw).hexdigest()
 
+    def retire_large(self, directory, name, destination, expected_hash, limit):
+        """Move one large record to retired/<destination>/<directory>/ when it still holds the bytes
+        ``expected_hash`` names (recovery.sh 10). Never deletes or replaces."""
+        self._guard()
+        require(COMPONENT.fullmatch(name) and not name.startswith("tmp-"), "invalid record filename")
+        found = self.read_large(directory, name, limit)
+        require(found is not None and found[1] == expected_hash, "record changed since read")
+        require(not self._present(("retired", destination, directory), name), "retired record already exists")
+        self._claim()
+        with self.directory((directory,)) as source, \
+                self.directory(("retired", destination, directory), create=True) as target:
+            try:
+                os.stat(name, dir_fd=target, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                require(False, "retired record already exists")
+            self._guard()
+            os.rename(name, name, src_dir_fd=source, dst_dir_fd=target)
+            os.fsync(target)
+            os.fsync(source)
+
     def write_new_large(self, directory, name, value, limit):
         """Create a large private JSON record once; an existing name is never replaced.
 

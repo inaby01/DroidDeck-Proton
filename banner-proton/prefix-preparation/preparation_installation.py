@@ -98,8 +98,11 @@ def _tree_variants(directory, inventory, archive_name, mode, helper, renderer, l
 
 def plan_installation(*, archive, sha512, archive_root, mode, runtime_root, runtime_audit,
                       registrations, registration_id, exe_root, steam, renderer, parent_environment=None, tool_slot="legacy",
-                      archive_from_folder=False, inventory=None):
-    """``inventory``: the payload already read once from the asset folder (read-only lists only)."""
+                      archive_from_folder=False, inventory=None, replacing=False):
+    """``inventory``: the payload already read once from the asset folder (read-only lists only).
+
+    ``replacing`` (recovery.sh 10) plans a new tree for a destination that holds a slot which
+    does not match; nothing here compares or changes that slot."""
     require(mode == "cleanup", "unsupported installation mode")
     steam = safe_path(steam)
     target = checked("target-registration-exe", pin_registration, registrations, registration_id, exe_root, steam)
@@ -120,7 +123,9 @@ def plan_installation(*, archive, sha512, archive_root, mode, runtime_root, runt
     require(not target.exe.is_relative_to(destination) and not destination.is_relative_to(target.exe.parent),
             "tool and game paths overlap")
     action, reused_mask, tool_writes = "install-new", None, None
-    if destination.exists():
+    if replacing:
+        require(destination.is_dir(), "no slot to replace")
+    elif destination.exists():
         require(destination.is_dir(), "installation destination must be a directory")
         # The old installer did not record its creation mask. Accept only these
         # two generator-backed variants; never measure a file into expectations.
@@ -162,7 +167,8 @@ def plan_installation(*, archive, sha512, archive_root, mode, runtime_root, runt
         blockers.append("insufficient-estimated-installation-capacity")
     signature = {"inventory": inventory.digest, "archive_sha512": sha512, "customization": customization.digest,
                  "runtime": runtime.identity_digest, "target": target.digest, "destination": str(destination),
-                 "action": action, "prefix": prefix, "mode": mode, "tool_slot": tool_slot, "tool_runtime_writes": tool_writes}
+                 "action": action, "prefix": prefix, "mode": mode, "tool_slot": tool_slot, "tool_runtime_writes": tool_writes,
+                 "replacing": replacing}
     digest = digest_json(signature)
     # Recheck mutable identity inputs before publishing a composed report.
     target.verify()

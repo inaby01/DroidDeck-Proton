@@ -335,6 +335,8 @@ def apply_binding(plan, steam, settings, store, ready, *, bundle_directory, on_b
         fields(checks, READY_KEYS[kind])
         require(all(value is True for value in checks.values()), "binding prerequisites not verified")
     check_ready()
+    from preparation_slot_removal import require_finished
+    require_finished(store, plan.directory)  # A slot being removed or replaced takes no assignment.
     for root in (steam, settings):
         require(not (store.root == root or store.root.is_relative_to(root) or root.is_relative_to(store.root)), "backup root overlaps settings")
     with droiddeck_lock(settings) as check_lock:
