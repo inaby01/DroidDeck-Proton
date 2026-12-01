@@ -711,6 +711,26 @@ class RedoContinuationTests(BATCH['NewGameBatchTests']):
         self.assertTrue(self.game_compat.is_dir())
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
+class RedoWaitingMoveTests(BATCH['MoveBatchTests']):
+    def test_a_game_with_an_unfinished_redo_is_not_moved_by_the_batch(self):
+        redo_id = 'redo-' + '3' * 32
+        with PrivateStore(self.f.store_root) as store, store.locked('e' * 64):
+            store.write_record(redo.REDOS, redo_id + '.json',
+                               {'schema_version': 1, 'redo_id': redo_id, 'app_id': '42', 'status': 'partial',
+                                'prefix': 'present', 'targets': {'records': [], 'prefix': None, 'work': None}})
+        before = self.selection()
+        _, _, output = self.first_screen('1\n')
+        self.assertNotIn('へ移す（今: ', output)
+        self.assertIn('やり直しが途中で止まっています（recovery.sh の7を開いて', output)
+        self.assertEqual(self.selection(), before)
+
+
+for _name in dir(BATCH['MoveBatchTests']):
+    if _name.startswith('test_') and _name not in RedoWaitingMoveTests.__dict__:
+        setattr(RedoWaitingMoveTests, _name, None)
+
+
 @own_tests_only
 @unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
 class FinishPlacementTests(BATCH['NewGameBatchTests']):

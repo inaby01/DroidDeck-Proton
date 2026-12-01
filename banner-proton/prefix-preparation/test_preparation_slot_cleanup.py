@@ -214,6 +214,17 @@ class DeleteSlotTests(CleanupFixture, UPDATE['RevertTests']):
         self.assertIn('記録と違うフォルダーがあるため、触れずに中止しました', output)
         self.assertEqual((hidden / 'keep').read_text(), 'keep')
 
+    def test_a_listed_record_that_changed_is_left_where_it_is(self):
+        with unittest.mock.patch.object(cleanup, '_retire', side_effect=OSError(5, 'power')):
+            self.delete()
+        (listed,) = [path for path in (self.f.store_root / 'installations').glob('*.json')
+                     if json.loads(path.read_text())['directory'] == self.old]
+        listed.write_text(listed.read_text() + '\n')
+        _, _, output = self.tidy('')
+        self.assertIn('完了しました', output)
+        self.assertTrue(listed.is_file())
+        self.assertEqual(self.slot_state(self.old), 'missing')
+
     def test_a_removal_whose_folder_is_already_gone_only_retires_its_records(self):
         with unittest.mock.patch.object(cleanup, '_retire', side_effect=OSError(5, 'power')):
             self.delete()
@@ -420,6 +431,18 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
         self.assertIn('registered game inside', json.dumps(report), output)
         self.unchanged_old()
         self.assertEqual(self.removals(), [])
+
+    def test_a_folder_made_again_under_a_leftover_name_is_left(self):
+        self.replace()
+        (aside,) = self.hidden(removal.ASIDE)
+        with unittest.mock.patch.object(redo, '_remove_tree', return_value=False):
+            self.tidy('1\ny\n')
+        shutil.rmtree(aside)
+        aside.mkdir()
+        (aside / 'keep').write_text('keep')
+        _, _, output = self.tidy('q\n')
+        self.assertIn('記録と違うフォルダーがあるため、触れずに中止しました', output)
+        self.assertEqual((aside / 'keep').read_text(), 'keep')
 
     def test_a_leftover_removal_stopped_after_the_tree_is_continued(self):
         self.replace()
