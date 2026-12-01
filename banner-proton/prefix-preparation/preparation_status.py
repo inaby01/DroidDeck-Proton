@@ -181,12 +181,12 @@ def _interrupted_revert(context, key):
                             if item["note"] is not None and item["status"] in ("binding-failed", "binding-running")]
     for record in sorted(unfinished, key=lambda value: value["created_ns"], reverse=True):
         move = record.get("cache_move")
-        if record["note_kind"] == "revert" and move and record["created_ns"] > latest:
+        if record["note_kind"] in ("revert", "repair") and move and record["created_ns"] > latest:
             binding = next((item for item in items if item["binding_id"] == record["binding_id"]), None)
             # Settings are unchanged only without a binding record, or when it failed before its first replacement;
             # a running record may have replaced a file just before it stopped.
             unchanged = binding is None or (binding["status"] == "binding-failed" and not binding["completed_files"])
-            return {"binding_id": record["binding_id"],
+            return {"binding_id": record["binding_id"], "kind": record["note_kind"],
                     # The folder too: a rename may have finished just before the note was updated.
                     "moved": max(len(move["moved"]), moved_now.get(record["binding_id"], 0)),
                     "planned": len(move["planned"]), "destination": move["destination"],
@@ -709,6 +709,31 @@ def _binding_records(context, key):
     return {"verified": verified, "running": running, "failed_after_writing": failed}
 
 
+def _repair_hint(context, key, bundle):
+    """The line pointing at recovery.sh 8 for a game it handles, unless a move or alignment of
+    prepare.sh does (design: lifecycle 5.1, 7.1); None otherwise or when it cannot be judged."""
+    from preparation_proton_update import classify, current_files, history, placed_roots
+    from preparation_repair import REASON_TEXT, repair_reason
+    if not os.path.lexists(context["management"]):
+        return None
+    try:
+        with PrivateStore(context["management"]) as store:
+            items, _ = history(store, key)
+            placed = placed_roots(store, context["steam"], bundle)[1]
+        files = current_files(context["steam"], context["settings"])
+        reason = repair_reason(files, key, placed, bundle, items)
+        if reason in (None, "no-record"):
+            return None  # Without a completed record prepare.sh writes one.
+        decision = classify(files, key, bundle, placed, context["steam"],
+                            tuple(context["config"].get("supersedes", ())), items)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if decision["kind"] in ("move", "align"):
+        return None
+    context["output"].write("  そろえ直し: recovery.sh の8でそろえ直せます（" + REASON_TEXT[reason] + "）。\n")
+    return reason
+
+
 def _identity_check(context, key, record):
     from preparation_recheck import identity_changes
     output, text = context["output"], context["text"]
@@ -750,15 +775,18 @@ def _game(key, listed, title, context):
     interrupted = _interrupted_revert(context, key)
     if interrupted is not None:
         entry["interrupted_revert"] = interrupted
+        doing = "戻すとき" if interrupted["kind"] == "revert" else "そろえ直すとき"
         if interrupted["settings"] == "unchanged":
-            print(f"  戻すときのキャッシュの退避が途中で止まりました（{interrupted['moved']}か所を移しました。場所: 私有記録の " +
-                  text(interrupted["destination"]) + "）。設定は変わっていません。recovery.sh の3でもう一度戻せます。", file=output)
+            again = "recovery.sh の3でもう一度戻せます" if interrupted["kind"] == "revert" else \
+                "recovery.sh の8をもう一度実行してください"
+            print(f"  {doing}のキャッシュの退避が途中で止まりました（{interrupted['moved']}か所を移しました。場所: 私有記録の " +
+                  text(interrupted["destination"]) + "）。設定は変わっていません。" + again + "。", file=output)
         else:
-            print(f"  戻すときに、設定（3つのファイル）の書き換えが途中で止まりました（キャッシュは{interrupted['moved']}か所を"
+            print(f"  {doing}に、設定（3つのファイル）の書き換えが途中で止まりました（キャッシュは{interrupted['moved']}か所を"
                   "移しました。場所: 私有記録の " + text(interrupted["destination"]) + "）。設定が一部だけ書き換わっている"
                   "可能性があります。" + ("書き換える前の設定のバックアップは私有記録の backups/" +
                                           text(interrupted["binding_id"]) + " にあります。" if interrupted["backup"] else "") +
-                  "ツールではもう一度戻せません。DroidDeckの画面と同期のコマンドで割り当てを直してください。", file=output)
+                  "recovery.sh の8でそろえ直せます。", file=output)
     from preparation_installer_log import logs_of
     unfinished_logs = [record["install_id"] for record in logs_of(context["management"], key) if record["state"] == "open"]
     if unfinished_logs:
@@ -803,6 +831,10 @@ def _game(key, listed, title, context):
         entry["assignment_names"] = _current_names(context, key)
         entry["identity"] = _identity_check(context, key, record)
         entry["binding_records"] = _binding_records(context, key)
+        from preparation_proton_update import bundle_directory
+        hint = _repair_hint(context, key, slot["directory"] or bundle_directory(context["config"]))
+        if hint is not None:
+            entry["repair"] = hint
         unmet = context["runtime"]["unmet"]
         if slot["slot"] != "verified" or unmet is not None:
             # Without the required items and a verified bundle Proton there is no next step (design: lifecycle 4.1).
