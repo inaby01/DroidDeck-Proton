@@ -5,12 +5,14 @@ preparation Proton slot (`SoftDenchi-Prep-Proton <upstream>-softdenchi-r<N>`), c
 prefix for each registered game, puts the game's declared dependencies into it (prefix DLLs,
 the SoftDenchi runtime), and assigns the game to the slot in DroidDeck's settings. It runs on
 the device inside DroidDeck's Ubuntu runtime. Everything is read-only until the operator
-confirms what was listed, with one exception: opening `recovery.sh` 7 first removes the hidden
-folder a previously confirmed redo left behind, when no game or Wine of it runs. The confirmed steps write only their own new files, the game's own
-entries in DroidDeck's three settings files (with backups), and, for `recovery.sh` 7 only, the
-removal of that game's prefix; existing prefixes are never adopted.
+confirms what was listed, with one exception: opening `recovery.sh` 7 or 10 first continues an
+earlier, confirmed operation of that kind that stopped part way (asked first when it would be the
+first write of a newer tool version). The confirmed steps write only their own new files, the
+game's own entries in DroidDeck's three settings files (with backups), the removal of one game's
+prefix (`recovery.sh` 7 only), and the removal or in-place replacement of a preparation Proton
+(`recovery.sh` 10 only); existing prefixes are never adopted.
 
-Current version: 1.1.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 1.2.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -21,7 +23,10 @@ SHA-512) first, and every result JSON carries them as `bundle_identity`.
 - [Replacing an earlier tool version](#replacing-an-earlier-tool-version)
 - [What a preparation does](#what-a-preparation-does)
 - [Moving games to a new Proton and reverting](#moving-games-to-a-new-proton-and-reverting)
+- [Repairing an assignment (recovery.sh 8)](#repairing-an-assignment-recoverysh-8)
+- [Accepting a changed game (recovery.sh 9)](#accepting-a-changed-game-recoverysh-9)
 - [Preparing a game again (recovery.sh 7)](#preparing-a-game-again-recoverysh-7)
+- [Tidying up preparation Protons (recovery.sh 10)](#tidying-up-preparation-protons-recoverysh-10)
 - [What the slot check accepts](#what-the-slot-check-accepts)
 - [Records and private data](#records-and-private-data)
 - [Diagnostic log of the SoftDenchi installer](#diagnostic-log-of-the-softdenchi-installer)
@@ -56,6 +61,9 @@ prefix DLLs) are read from the folder the script is in.
 6. Read the SoftDenchi state (Wine is not started; when a leftover SdProxy of the prefix still
    runs, it offers to send it SIGTERM after a separate confirmation).
 7. Prepare a game again under the same registration (see below).
+8. Bring an assignment back to one preparation slot (see below).
+9. Accept a changed game EXE or registration name (see below).
+10. Delete, replace or tidy up preparation Protons (see below).
 
 Operational notes:
 
@@ -77,6 +85,10 @@ Operational notes:
   only some records shows them as partly finished and goes on. The slot then counts as placed,
   so a later Proton update can move games from it. A matching slot with no record that this
   tool placed it is not finished; the list names it under "しないこと" (not done).
+- While `recovery.sh` 10 has not finished a removal or replacement of the bundle slot, nothing
+  of that slot is placed, completed, saved or assigned; the list and the other operations name 10.
+  While `recovery.sh` 7 has not finished moving a game's records, that game is not prepared or
+  assigned; they name 7.
 - Removed in 1.0.1: the earlier numbered menus, the separate placement entry and the old
   command-line modes. See [Removed in 1.0.1](#removed-in-101).
 
@@ -93,6 +105,9 @@ Operational notes:
 - When a SoftDenchi installation is listed, the installer name, hash, arguments and the
   licence sentence are shown; the one confirmation includes that consent and the SdProxy
   SIGTERM rule.
+- A game whose settings already name the bundle slot but has no completed binding record (for
+  example after it was prepared again) is listed to be bound, which writes the record without
+  changing the settings. "Ready" needs a completed record.
 - Without the bundle slot, only the placement is listed. It uses an automatically chosen
   confirmation registration (registrations assigned to a preparation slot first, then by
   number); the game is only read, never started. The list is then built again and confirmed a
@@ -131,8 +146,11 @@ the result; a failure of one part does not stop the others:
 5. Names of unreadable records, unfinished asset copies and leftover hidden folders, and the
    number of records only 1.0.0 and earlier wrote (they are not read).
 6. Per game: the initialization record, the profile, the names the three settings files hold,
-   whether the registration and EXE are those measured at initialization, the state of the
-   binding records, the dependency states and the next step.
+   whether the registration and EXE are those measured at initialization or accepted since
+   (`recovery.sh` 9), the state of the binding records (and `recovery.sh` 8 when it applies),
+   the dependency states and the next step.
+
+Unfinished operations of `recovery.sh` 7 and 10 are listed with the records.
 
 Dependency states are judged with the bundle slot when it verifies, else with the saved data of
 the preparation slot the game is assigned to (no payload or runtime check needed). The latter
@@ -180,9 +198,11 @@ The runtime check separates what the tool uses from what it only compares
   dependencies cannot be judged). Run the old `status.sh`, then the new one, and compare the
   initialization records, assignments, dependencies and next steps. `status.sh` writes nothing,
   so the old version still works until the new one writes.
-- Before its first write 1.1.0 adds `"writer"` to `store.json`. 1.0.x requires the old marker
-  exactly, so from then on it can neither write nor show the state. A confirmation that would be
-  that first write says so. A tool older than the writer in the marker only reads.
+- Before its first write a tool puts its version into `"writer"` of `store.json`. 1.0.x requires
+  the old marker exactly, so after any later write it can neither write nor show the state. A tool
+  older than the writer only reads, and it cannot read every record a newer one writes (1.1.0 does
+  not read 1.2.0's initialization records with a prefix marker, or repair notes), so its status
+  screen may be wrong. A confirmation that would be the first write of a newer version says so.
 
 ## What a preparation does
 
@@ -244,8 +264,11 @@ DLLs, release the inherited VC++ record, install SoftDenchi, stop a lingering Sd
   Records go to `game-prefixes` and bind the profile and the measured game EXE hash (an
   undeclared hash is recorded as an operator selection, not a verified edition).
 - The record keeps the directory identity (device and inode) of the prefix root and of `pfx`,
-  and digests of the registered EXE path and title. Later steps require the same directories,
-  the recorded prefix version and the same registration.
+  and digests of the registered EXE path and title. Right after creating the prefix folder the
+  tool writes `.prefix-preparation-id` into it (the record's ID), because a folder deleted and
+  made again can get the same inode. Later steps require the same directories and marker, the
+  recorded prefix version, and the registration and EXE measured then or accepted since. Records
+  of 1.0.x and 1.1.0 have no marker and are judged by the identities alone.
 - The record also keeps `vc_runtime_fingerprint`, the inherited VC++ runtime values right after
   initialization (used in step 4).
 - A non-ASCII EXE path is warned about: such a game has been seen to exit right after start
@@ -266,8 +289,9 @@ A profile lists dependency IDs; each refers to a recipe in `game_preparation.rec
   installed or placed and the VC++ record is left alone.
 - A later revision of the profile bound at initialization is accepted when it has the same
   `profile_id`, a higher revision and a pinned EXE hash equal to the one measured at
-  initialization. A profile without a pinned EXE hash cannot get a later revision for an
-  initialized prefix; give a changed profile a new `profile_id`.
+  initialization or to one accepted since (`recovery.sh` 9). A profile without a pinned EXE hash
+  cannot get a later revision for an initialized prefix; give a changed profile a new
+  `profile_id`.
 - Dependency states: `absent`, `partial`, `incompatible`, `present-unverified`,
   `present-verified`, `uninspected`. Only `present-verified` lets binding proceed.
   `present-verified` means a match with the declaration; whether the game loads a file is only
@@ -372,6 +396,12 @@ The binding writer (`preparation_binding.py`) changes only this game's entries:
 Other games' choices, pending requests and the default are kept. The VDF edit keeps unrelated
 bytes; JSON files keep unrelated values (formatting can change). Unknown formats stop.
 
+- What the batch run and `recovery.sh` 1 do depends on the three files and the binding records.
+  All three on the bundle slot: ready with a completed record; bound again (record only) without
+  any record; stopped with only unfinished ones. Consistently on another slot with a completed
+  record: stopped, naming the move. Anything else partial, or changed after a completed record, or
+  with an unfinished record: stopped, naming `recovery.sh` 8. An unfinished record is one left
+  running, or one that failed after writing a file.
 - Binding requires every dependency `present-verified` and the target game and Wine seen stopped
   before and after the dependency checks. These checks, the registration, the slot tree and the
   prefix are checked again right before each file is replaced.
@@ -391,8 +421,9 @@ bytes; JSON files keep unrelated values (formatting can change). Unknown formats
   difference from what was confirmed.
 - Existing prefixes are never adopted, overwritten or removed (except by `recovery.sh` 7 after
   its own confirmation). Existing files are never replaced, except DroidDeck's three settings
-  files by the binding (atomically, after a backup) and the `__pycache__` directories a revert
-  moves into the private store.
+  files by the binding (atomically, after a backup), the `__pycache__` directories a revert or
+  repair moves into the private store, and a preparation Proton `recovery.sh` 10 replaces by
+  exchange. A preparation Proton is removed only by `recovery.sh` 10.
 - No SIGKILL and no `wineserver -k`; timeouts never kill.
 - Records are kept, never deleted; unreadable records stop instead of being guessed.
 - No authentication is performed and no game is launched.
@@ -419,25 +450,75 @@ bytes; JSON files keep unrelated values (formatting can change). Unknown formats
   no process uses it. The verified `__pycache__` directories of the slot are moved into the
   private store (`slot-caches/<binding_id>/`, never deleted) before the settings are written.
 
+## Repairing an assignment (recovery.sh 8)
+
+- Offered for an initialized, registered game that was assigned once or names a preparation slot,
+  when the three files do not agree on one placed slot (or the bundle slot), a binding record is
+  unfinished, or none completed.
+- Destinations: the bundle slot (the checks of a move: required items, differences confirmed,
+  every dependency verified), or, for a game with a binding record, another placed slot whose saved
+  verification data verifies (the checks of a revert, including the cache move; dependencies are
+  shown only). A game repaired to another slot counts as reverted.
+- The unfinished records stay on disk. The new binding's supplementary record (`repair`) names
+  them in `resolved_bindings`, and once it completes they no longer count. A repair that stops can
+  be run again.
+- A game whose EXE or registration differs is sent to 9 first.
+
+## Accepting a changed game (recovery.sh 9)
+
+- Offered for an initialized game whose registered path, title or EXE differs while the prefix is
+  the initialized one. The screen shows what differs and asks to confirm that it is the same game.
+- Writes one record in `game-identities` (`<app id>-<revision>.json`); the initialization record,
+  prefix and authentication are not changed. Later checks use the newest accepted values. The
+  shared result names only what differed.
+- A broken acceptance record stops only its own game; 7 retires it with the game.
+- A change that gives the registration a new ID is not covered.
+
 ## Preparing a game again (recovery.sh 7)
 
 - Offered for a registration with a prefix (either ID form), tool records or a private work
-  folder of its ID, when there is no binding record of that ID (it never reached "ready").
-- Not offered when a record that may belong to it cannot be read; when DroidDeck's settings
-  cannot be read or choose a SoftDenchi Proton for it; when the prefix holds a SoftDenchi folder
-  (`SoftDenchi` under `Program Files (x86)` or `Program Files`, or `windows/ucharge`; links not
-  followed) that no run of the tool's installer in this prefix explains, or that cannot be
-  inspected; when both prefix forms exist; or when the prefix or work folder is not our own
-  directory.
-- Under the lock it checks again and stops if the prefix differs from the one confirmed or a game
-  or Wine runs in it. It then renames the prefix out of DroidDeck's view, moves the tool's records
-  of that ID to `retired/<redo id>/` in the private store (never deleted), renames the work folder
-  to `retired-<id>`, and removes the prefix without following links.
-- A hidden folder left by a `redos` record is removed the next time 7 is opened, when no game or
-  Wine of that prefix runs (asked first when this would be the first write of 1.1.0). An interruption before the records moved leaves them alone; 7 offers
-  the game again.
-- The next `prepare.sh` lists the game as new. Saves in the game folder are not touched; the
-  SoftDenchi authentication inside the prefix is gone.
+  folder of its ID.
+- A game with any binding record, or one this tool already prepared again that still names a
+  preparation slot, may hold the SoftDenchi authentication: the screen says it will be lost and
+  asks for the registration ID to be typed.
+- Otherwise one yes/no, and not offered when DroidDeck's settings choose a SoftDenchi Proton for
+  it, or the prefix holds a SoftDenchi folder (`SoftDenchi` under `Program Files (x86)` or
+  `Program Files`, or `windows/ucharge`; links not followed) that no run of the tool's installer
+  in this prefix explains. When only an initialization without a matching prefix marker explains
+  it, the registration ID is asked instead.
+- Never offered when a record that may belong to it cannot be read, DroidDeck's settings cannot
+  be read, both prefix forms exist, the prefix or work folder is not our own directory, or a
+  registered game's EXE lies inside what would be removed or renamed (checked again under the
+  lock and when continuing).
+- Before moving anything the redo records its targets: the prefix and work folders (identity and
+  times) and every record with its hash. Under the lock it stops if any of them differs from what
+  was confirmed or a game or Wine of the ID runs. It then renames the prefix out of DroidDeck's
+  view, moves the records to `retired/<redo id>/` (never deleted), renames the work folder to
+  `retired-<id>`, and removes the prefix without following links.
+- An interrupted redo is continued when 7 is opened again, before the list: with nothing moved yet
+  it is ended and nothing changes; otherwise what is still as recorded is moved, anything that
+  changed is left and named, and the redo ends. A hidden folder left behind is removed when no game
+  or Wine of that prefix runs and it is the folder the redo moved.
+- The next `prepare.sh` lists the game as new. Saves in the game folder are not touched.
+
+## Tidying up preparation Protons (recovery.sh 10)
+
+- Delete: only a slot this tool placed that no DroidDeck setting names (every `config.vdf`
+  mapping, `games.json`, `games_applied`, `default`, `pending` and `auto` of `state.json`, and
+  `request.json`; by folder name, name-derived tool ID or registered tool ID), that no process
+  uses, that no prefix links to (`syswow64/kernel32.dll`), and that holds no registered game. The
+  bundle slot is not deleted while it matches the payload or cannot be judged. Its placement
+  records and slot data move to `retired/<removal id>/`.
+- Replace: only the bundle slot when it no longer matches the payload. The tool first tries an
+  exchange on two empty hidden folders, stages and verifies the new tree while the old one stays,
+  saves its verification data with the operation, and exchanges the two folders with one
+  `renameat2(RENAME_EXCHANGE)`, so the slot name never goes away. There is no fallback to two
+  renames. The old tree stays one level down in `.prefix-preparation-aside-<id>`. Games assigned
+  to the slot and its processes must be stopped.
+- Remove leftovers: the aside or staging folders of replacements.
+- Each operation is recorded in `slot-removals` before it changes anything and continued when 10
+  is opened again; how far it got is read from which folder holds the recorded identity. A
+  replacement that published its tree can be finished without the payload.
 
 ## What the slot check accepts
 
@@ -481,7 +562,9 @@ files). Per-game work folders: `~/.local/share/droiddeck-preparation-work/<id>`.
 | `bindings`, `binding-notes`, `backups` | Binding records, supplementary records, settings backups. |
 | `slot-caches` | Caches moved out of a slot by a revert. |
 | `batch-runs` | Progress of `prepare.sh` runs. |
-| `redos`, `retired` | `recovery.sh` 7 records and the records it moved aside. |
+| `game-identities` | Accepted changes of a game (`recovery.sh` 9). |
+| `redos`, `retired` | `recovery.sh` 7 records and the records moved aside by 7 and 10. |
+| `slot-removals`, `slot-removal-data` | `recovery.sh` 10 operations and the data of a replacement. |
 
 Records of removed features may still exist from an earlier version: dedicated trials, rechecks,
 launches and local runs in this store, and probe receipts in the sibling `probe-store`. The tool
@@ -617,6 +700,8 @@ Wine, authentication and game operation are outside them.
   between initialization and the installer has to be prepared again.
 - The directory identities in records would also refuse after a device-number change across
   reboots; not measured on the device.
+- Whether the exchange `recovery.sh` 10 uses works on the device (under proot) has not been tried;
+  where it does not, only the replacement is unavailable.
 - Whether a placed prefix DLL is kept when games move to a new Proton has not been checked on a
   device.
 
