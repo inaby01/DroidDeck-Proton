@@ -17,6 +17,7 @@ from preparation_binding import _raw
 from preparation_common import VERSION, require, safe_path
 from preparation_customization import plan_customizations
 from preparation_execution import _aliases, _prefix
+from preparation_identity import current_identity, differences, measure
 from preparation_installation import CAPTURE
 from preparation_payload import (
     FEX_RUNTIME_CONTRACT,
@@ -92,6 +93,8 @@ class RecheckPlan:
     records: str = "game-prefixes"
     # Runtime writes the contract accepted in the tool (DroidDeck redist markers, CPython caches), or None.
     tool_writes: object = None
+    # The registration and EXE values the game was checked against (preparation_identity).
+    identity: dict = field(default=None, repr=False)
 
 
 def read_payload_inventory(config, directory):
@@ -120,7 +123,9 @@ def _plan_recheck(progress, *, record, record_sha256, config, directory, rendere
     store_root = safe_path(home / ".local/state/droiddeck-prefix-preparation/tool-store", home)
     with PrivateStore(store_root) as store:
         require(store.read_record(records, record["trial_id"] + ".json")[1] == record_sha256, "trial record changed")
-    target, exe = _game_registration(progress, record, source, games, steam)
+        progress.append("recheck-game-identity")
+        identity = current_identity(store, record)
+    target, exe = _game_registration(progress, record, source, games, steam, identity)
     progress.append("recheck-build-review")
     payload = config["payload"]
     require(payload.get("tool_slot") == "preparation", "reviewed preparation slot required")
@@ -162,9 +167,11 @@ def _plan_recheck(progress, *, record, record_sha256, config, directory, rendere
     signature = {"version": VERSION, "scope": SCOPE, "records": records, "record": record_sha256, "archive": inventory.archive_sha512,
                  "inventory": inventory.digest, "customization": custom.digest, "runtime": runtime.identity_digest,
                  "target": target.digest, "prefix_version": version, "work": str(work), "home": str(private_home),
-                 "contract": FEX_RUNTIME_CONTRACT, "settings": _settings(steam, settings), "tool_runtime_writes": tool_writes}
+                 "contract": FEX_RUNTIME_CONTRACT, "settings": _settings(steam, settings), "tool_runtime_writes": tool_writes,
+                 "identity": identity}
     return RecheckPlan(digest_json(signature), record, record_sha256, store_root, inventory, custom,
-                      runtime, target, review, settings, work, private_home, compatdata, version, records, tool_writes)
+                      runtime, target, review, settings, work, private_home, compatdata, version, records, tool_writes,
+                      identity)
 
 
 def _game_record(record, games):
@@ -180,23 +187,15 @@ def _game_record(record, games):
     return record["app_id"]
 
 
-def identity_changes(record, game):
-    """Which of the registration's path, title and executable differ from what the record measured
-    (read-only, for the status check)."""
-    from preparation_assets import exe_identity
-    from preparation_game_prefix import registration_identity
-    exe = safe_path(game["exe"])
-    now, recorded = registration_identity(exe, game["title"]), record["profile"]
-    changed = [label for name, label in (("exe_path_sha256", "path"), ("title_sha256", "title"))
-               if now[name] != recorded[name]]
-    measured = exe_identity(exe)
-    if (measured["sha256"], measured["size"]) != (recorded["exe_sha256"], recorded["exe_size"]):
-        changed.append("executable")
-    return changed
+def identity_changes(identity, game):
+    """Which of the registration's path, title and executable differ from ``identity``
+    (read-only, for the status check and recovery.sh 8)."""
+    return differences(identity, measure(game))
 
 
-def _game_registration(progress, record, source, games, steam):
-    """Registration pin, and the registration and game EXE measured at initialization (game prefixes)."""
+def _game_registration(progress, record, source, games, steam, expected):
+    """Registration pin, and the registration and game EXE of ``expected``: those measured at
+    initialization, or the ones accepted since (preparation_identity)."""
     from preparation_assets import exe_identity
     from preparation_game_prefix import registration_identity
     key = record["app_id"]
@@ -205,15 +204,15 @@ def _game_registration(progress, record, source, games, steam):
     target = pin_registration(source, key, exe.parent, steam)
     # The registration read now must still name the EXE of the given catalog (it may have changed since).
     require(target.exe == exe, "game registration EXE changed")
-    # The game EXE must still be the one measured when the prefix was initialized.
+    # The game EXE must still be the one measured at initialization or accepted since.
     progress.append("recheck-game-registration")
     require(registration_identity(exe, games[key]["title"]) ==
-            {name: record["profile"][name] for name in ("exe_path_sha256", "title_sha256")},
+            {name: expected[name] for name in ("exe_path_sha256", "title_sha256")},
             "game registration path or title changed since initialization")
     progress.append("recheck-game-executable")
     identity = exe_identity(exe)
-    require({"sha256": identity["sha256"], "size": identity["size"]} ==
-            {key_: record["profile"]["exe_" + key_] for key_ in ("sha256", "size")}, "game executable changed")
+    require((identity["sha256"], identity["size"]) == (expected["exe_sha256"], expected["exe_size"]),
+            "game executable changed")
     return target, exe
 
 
@@ -237,7 +236,7 @@ def check_game_identity(*, record, record_sha256, source, games, steam, home):
     EXE measured at initialization, and the prefix (private directory, no aliases, unchanged
     version, the initialized directories). It reads no payload and does not verify any
     preparation slot, so a revert works while the bundle slot is broken.
-    Returns {"target", "compatdata", "prefix_version", "exe"}.
+    Returns {"target", "compatdata", "prefix_version", "exe", "identity"}.
     """
     progress = ["recheck-trial-record"]
     try:
@@ -247,9 +246,11 @@ def check_game_identity(*, record, record_sha256, source, games, steam, home):
         with PrivateStore(store_root) as store:
             require(store.read_record("game-prefixes", record["trial_id"] + ".json")[1] == record_sha256,
                     "trial record changed")
-        target, exe = _game_registration(progress, record, source, games, steam)
+            progress.append("recheck-game-identity")
+            expected = current_identity(store, record)
+        target, exe = _game_registration(progress, record, source, games, steam, expected)
         compatdata, version = _game_prefix(progress, steam, key, record)
-        return {"target": target, "compatdata": compatdata, "prefix_version": version, "exe": exe}
+        return {"target": target, "compatdata": compatdata, "prefix_version": version, "exe": exe, "identity": expected}
     except (OSError, ValueError, TypeError, KeyError) as error:
         if not hasattr(error, "preparation_check"):
             error.preparation_check = progress[-1]

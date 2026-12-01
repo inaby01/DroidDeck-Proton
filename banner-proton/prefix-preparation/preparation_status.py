@@ -252,6 +252,7 @@ def _record_readers():
     from preparation_dependency_install import validate_install_record
     from preparation_game_prefix import ID_PREFIX
     from preparation_game_prefix import SCOPE as GAME_SCOPE
+    from preparation_identity import validate as validate_identity
     from preparation_installer_log import validate_record as validate_log_record
     from preparation_prefix_dll import validate_prefix_dll_record
     from preparation_proton_update import validate_note
@@ -269,6 +270,7 @@ def _record_readers():
             "dependency-installs": validate_install_record,
             "prefix-dlls": validate_prefix_dll_record,
             "installer-logs": validate_log_record,
+            "game-identities": validate_identity,
             "batch-runs": keyed("run_id", "status"),
             "redos": keyed("redo_id", "app_id")}
 
@@ -735,16 +737,17 @@ def _repair_hint(context, key, bundle):
 
 
 def _identity_check(context, key, record):
+    from preparation_identity import LABELS, identity_of
     from preparation_recheck import identity_changes
     output, text = context["output"], context["text"]
-    labels = {"path": "実行ファイルのパス", "title": "登録の名前", "executable": "実行ファイルの中身"}
     try:
-        changed = identity_changes(record, context["games"][key])
+        changed = identity_changes(identity_of(context["management"], record), context["games"][key])
     except (OSError, ValueError, TypeError, KeyError) as error:
         print("  ゲームの照合: 確かめられません（" + text(type(error).__name__) + "）。", file=output)
         return {"result": "unreadable"}
     if changed:
-        print("  ゲームの照合: 初期化したときと違います（" + "、".join(labels[name] for name in changed) + "）。", file=output)
+        print("  ゲームの照合: 初期化したときと違います（" + "、".join(LABELS[name] for name in changed) +
+              "）。同じゲームなら recovery.sh の9で受け入れられます。", file=output)
     else:
         print("  ゲームの照合: 一致（パス・名前・実行ファイル）", file=output)
     return {"result": "changed" if changed else "same", "changed": changed}

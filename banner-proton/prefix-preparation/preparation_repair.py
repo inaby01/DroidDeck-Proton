@@ -338,6 +338,7 @@ def interactive_repair(directory, renderer, config, *, input_stream=None, output
     import preparation_selection as selection
     from preparation_batch import confirm
     from preparation_dependency_install import describe_error
+    from preparation_identity import identity_of
     from preparation_proton_update import bundle_directory, print_unreadable
     from preparation_recheck import identity_changes
     from preparation_store import PrivateStore
@@ -386,7 +387,7 @@ def interactive_repair(directory, renderer, config, *, input_stream=None, output
             screen.protected.extend(Path(game["exe"]).parent for game in games.values())
             report.update(app_id=key, reason_to_repair=chosen["reason"])
             screen.progress["stage"] = "repair-check"
-            changed = identity_changes(chosen["record"], games[key])
+            changed = identity_changes(identity_of(screen.management, chosen["record"]), games[key])
             if changed:
                 print("初期化したときと、ゲームの実行ファイルか登録の名前が違います。先に recovery.sh の9で確かめてから、"
                       "もう一度8を実行してください。", file=output)

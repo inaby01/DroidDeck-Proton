@@ -1358,6 +1358,7 @@ def recovery(directory, renderer, config, **options):
     print("6. ソフト電池の状態を見る（Wineは起動しません。SdProxyが残っていれば、確認のうえ終了の合図を送れます）", file=output)
     print("7. ゲームの準備をやり直す（同じ登録のまま、prefixを消して新しく準備できるようにする）", file=output)
     print("8. 割り当てをそろえ直す（途中で止まった・3つの設定が食い違うゲームを、1つの準備用Protonにそろえる）", file=output)
+    print("9. ゲームの変化を受け入れる（実行ファイルか登録の名前が変わったゲーム。prefixと認証は変えません）", file=output)
     print("q. 取消", file=output)
     answer = stream.readline(32).strip()
     if answer == "1":
@@ -1382,5 +1383,8 @@ def recovery(directory, renderer, config, **options):
     if answer == "8":
         from preparation_repair import interactive_repair
         return interactive_repair(directory, renderer, config, **options)
+    if answer == "9":
+        from preparation_identity import interactive_identity
+        return interactive_identity(directory, renderer, config, **options)
     print("取り消しました。", file=output)
     return 0, None
