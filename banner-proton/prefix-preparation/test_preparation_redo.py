@@ -506,6 +506,60 @@ class RedoContinuationTests(BATCH['NewGameBatchTests']):
         self.assertEqual((report['status'], report['prefix'], report['records']), ('partial', 'moved', 'kept'), output)
         self.assertEqual(self.records('game-prefixes'), [])
 
+    def interrupt_with_a_record_moved_and_the_prefix_in_place(self):
+        """A ready game whose redo moved one record while the prefix and work folders stayed."""
+        self.prepare()
+        with unittest.mock.patch.object(redo, '_carry_out', side_effect=OSError('power')):
+            _, report, output = self.redo('1\n42\n')
+        self.assertEqual((report['status'], report['prefix']), ('partial', 'present'), output)
+        record = self.redo_record()
+        item = record['targets']['records'][0]
+        with PrivateStore(self.f.store_root) as store, store.locked('e' * 64):
+            store.retire_record(item['directory'], item['name'], record['redo_id'])
+
+    def continue_after_changing(self, folder):
+        """Continue after something new appeared directly in ``folder``."""
+        import time
+        time.sleep(0.05)  # So the folder gets other times.
+        (folder / 'new').write_text('added after the stop')
+        _, report, output = self.redo('q\n')
+        (found,) = report['earlier']
+        with PrivateStore(self.f.store_root) as store:
+            self.assertFalse(redo.unfinished_redo(store, '42'))
+        self.assertEqual(self.records('game-prefixes') + self.records('bindings'), [])
+        self.assertEqual(self.hidden(), [])
+        return found, output
+
+    def assert_a_changed_prefix_is_kept(self, inside):
+        self.interrupt_with_a_record_moved_and_the_prefix_in_place()
+        folder = self.game_compat / inside
+        found, output = self.continue_after_changing(folder)
+        self.assertEqual((found['outcome'], found['prefix'], found['skipped']), ('partial', 'kept', ['prefix']), output)
+        self.assertEqual((folder / 'new').read_text(), 'added after the stop')
+        self.assertEqual(self.redo_record()['prefix'], 'kept')
+        # Still set to the preparation Proton with no record: chosen again with the strong confirmation.
+        self.assertIn('（認証がやり直しになります）', output)
+        _, report, output = self.redo('1\ny\n')
+        self.assertIsNone(report, output)
+        self.assertTrue(self.game_compat.is_dir())
+        _, report, output = self.redo('1\n42\n')
+        self.assertEqual(report['status'], 'done', output)
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_continuation_keeps_a_prefix_folder_that_changed(self):
+        self.assert_a_changed_prefix_is_kept('.')
+
+    def test_a_continuation_keeps_a_prefix_whose_wine_prefix_changed(self):
+        self.assert_a_changed_prefix_is_kept('pfx')
+
+    def test_a_continuation_leaves_a_work_folder_that_changed(self):
+        self.interrupt_with_a_record_moved_and_the_prefix_in_place()
+        work = self.home / redo.WORK_ROOT / '42'
+        found, output = self.continue_after_changing(work)
+        self.assertEqual((found['outcome'], found['prefix'], found['skipped']), ('partial', 'removed', ['work']), output)
+        self.assertEqual((work / 'new').read_text(), 'added after the stop')
+        self.assertFalse(self.game_compat.exists())
+
     def test_a_game_registered_inside_the_prefix_is_never_removed(self):
         self.initialize()
         inside = self.game_compat / 'pfx/drive_c/other.exe'
