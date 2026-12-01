@@ -289,6 +289,15 @@ def _count(path):
         return 0
 
 
+def unfinished_redos(management):
+    """Registration IDs whose redo (recovery.sh 7) stopped part way (read-only)."""
+    from preparation_redo import _redo_records, _unfinished
+    if not os.path.lexists(management):
+        return []
+    with PrivateStore(management) as store:
+        return sorted({record["app_id"] for _, record in _redo_records(store) if _unfinished(record)}, key=int)
+
+
 def store_findings(management, steam):
     """Unreadable records, unfinished assets, leftover hidden folders and records of old versions
     (read-only; one failure never stops the others)."""
@@ -469,6 +478,15 @@ def _print_findings(report, management, steam, output, text):
         print("記録を調べられません（" + text(type(error).__name__) + "）。", file=output)
         return
     report["records"] = found
+    try:
+        waiting = unfinished_redos(management)
+    except RECORD_FAILURES:
+        waiting = []  # The unreadable records are named below.
+    if waiting:
+        report["unfinished_redos"] = waiting
+        print(file=output)
+        print("やり直しが途中で止まっているID: " + text("、".join(waiting)) +
+              "（recovery.sh の7を開いて、続きを終わらせてください）", file=output)
     print(file=output)
     if not any(found.values()):
         print("読めない記録、書きかけの資材、残っている隠しフォルダーはありません。", file=output)

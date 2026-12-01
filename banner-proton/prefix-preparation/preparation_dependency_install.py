@@ -1491,6 +1491,10 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
             record, digest = _select_trial(store, stream, output, "ソフト電池を導入する管理済みprefixの番号（qで取消）: ")
         if record is None:
             return 0, None
+        from preparation_redo import UNFINISHED_TEXT, unfinished_redo, waits_for_redo
+        if waits_for_redo(management, record["app_id"]):
+            print(UNFINISHED_TEXT, file=output)
+            return 0, None
         stage = "registration-catalog"
         source, _, games = selection.registration_catalog(environment)
         protected.extend(Path(game["exe"]).parent for game in games.values())
@@ -1524,6 +1528,7 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
             selection._private_report_directory(home, protected)
             lock = hashlib.sha256(str(plan.recheck.compatdata).encode()).hexdigest()
             with PrivateStore(management) as store, store.locked(lock), droiddeck_lock(settings):
+                require(not unfinished_redo(store, record["app_id"]), "redo of this game unfinished; open recovery.sh 7")
                 session = DependencyInstallSession(plan, store, refresh, plan.digest, ProcessStopCheck(plan.recheck.compatdata))
                 session.start_gui_check()
                 print("winverの画面が出たら、内容を確認して閉じてください。", file=output, flush=True)

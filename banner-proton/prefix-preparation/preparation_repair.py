@@ -140,7 +140,9 @@ class _Screen:
 def _check_unchanged(screen, store, chosen, targets, planned, fresh):
     """Under the settings lock: the settings and the unfinished records are the confirmed ones."""
     from preparation_proton_update import history, target_items
+    from preparation_redo import unfinished_redo
     key = chosen["app_id"]
+    require(not unfinished_redo(store, key), "redo of this game unfinished; open recovery.sh 7")
     require(target_items(fresh.before, key) == targets, "confirmed target items changed")
     require(_unfinished_ids(history(store, key)[0]) == planned, "unfinished binding records changed")
 
@@ -341,6 +343,7 @@ def interactive_repair(directory, renderer, config, *, input_stream=None, output
     from preparation_identity import identity_of
     from preparation_proton_update import bundle_directory, print_unreadable
     from preparation_recheck import identity_changes
+    from preparation_redo import UNFINISHED_TEXT, waits_for_redo
     from preparation_store import PrivateStore
 
     stream = sys.stdin if input_stream is None else input_stream
@@ -387,8 +390,12 @@ def interactive_repair(directory, renderer, config, *, input_stream=None, output
             screen.protected.extend(Path(game["exe"]).parent for game in games.values())
             report.update(app_id=key, reason_to_repair=chosen["reason"])
             screen.progress["stage"] = "repair-check"
-            changed = identity_changes(identity_of(screen.management, chosen["record"]), games[key])
-            if changed:
+            waiting = waits_for_redo(screen.management, key)
+            changed = [] if waiting else identity_changes(identity_of(screen.management, chosen["record"]), games[key])
+            if waiting:
+                print(UNFINISHED_TEXT, file=output)
+                report.update(status="stopped", reason="redo-unfinished")
+            elif changed:
                 print("初期化したときと、ゲームの実行ファイルか登録の名前が違います。先に recovery.sh の9で確かめてから、"
                       "もう一度8を実行してください。", file=output)
                 report.update(status="stopped", reason="game-identity-changed", changed=changed)

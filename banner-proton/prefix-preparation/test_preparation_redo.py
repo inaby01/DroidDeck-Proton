@@ -15,6 +15,7 @@ BATCH = runpy.run_path(str(HERE / 'test_preparation_batch.py'))
 UPDATE = BATCH['UPDATE']
 ONE = BATCH['ONE']
 import preparation_batch as batch
+import preparation_game_prefix as game_prefix
 import preparation_proton_update as update
 import preparation_redo as redo
 from preparation_slot_manifest import placed_slots
@@ -84,25 +85,46 @@ class RedoTests(BATCH['NewGameBatchTests']):
         self.assertEqual(outside.read_text(), 'keep')
         self.assertTrue(self.f.root.is_dir())
 
-    def test_a_prepared_game_is_never_offered(self):
+    def test_a_prepared_game_is_offered_only_with_its_registration_id_typed(self):
         status, report, output = self.first_screen('1\n')
         self.assertEqual(status, 2, output)
         before = sorted(p.name for p in self.game_compat.iterdir())
-        status, report, output = self.redo('q\n')
-        self.assertEqual((status, report), (0, None), output)
-        self.assertIn('やり直さないゲーム: Example [ID 42]（一度準備を終えています', output)
-        self.assertFalse([line for line in output.splitlines() if line[:1].isdigit() and '[ID 42]' in line], output)
-        self.assertEqual(before, sorted(p.name for p in self.game_compat.iterdir()))
+        for answer in ('1\ny\n', '1\n43\n', '1\n\n'):
+            with self.subTest(answer=answer):
+                status, report, output = self.redo(answer)
+                self.assertEqual((status, report), (0, None), output)
+                self.assertIn('1. Example [ID 42]（認証がやり直しになります）', output)
+                self.assertIn('ソフト電池の認証は消えます。もう一度認証が要ります。', output)
+                self.assertIn('このゲームの登録ID（42）を入力してください', output)
+                self.assertEqual(before, sorted(p.name for p in self.game_compat.iterdir()))
+        status, report, output = self.redo('1\n42\n')
+        self.assertEqual((report['status'], report['prefix'], report['strong']), ('done', 'removed', True), output)
+        self.assertEqual((report['retired']['bindings'], report['retired']['binding-notes'],
+                          report['retired']['game-prefixes']), (1, 1, 1))
+        self.assertFalse(os.path.lexists(self.game_compat))
+        for directory in redo.RETIRED:
+            self.assertEqual(self.records(directory) if (self.f.store_root / directory).exists() else [], [], directory)
+        # The settings still choose the preparation Proton; the next run records the assignment again.
+        _, report, output = self.first_screen('1\n')
+        self.assertEqual({item['kind']: item['outcome'] for item in report['items']}.get('new'), 'done', output)
+        self.assertEqual(len(self.records(redo.BINDINGS)), 1)
 
-    def test_a_binding_that_only_started_is_named_as_such_and_never_offered(self):
+    def test_any_binding_record_asks_for_the_registration_id(self):
         self.initialize()
         with PrivateStore(self.f.store_root, create=True) as store, store.locked('e' * 64):
             store.write_record(redo.BINDINGS, 'binding-' + '1' * 32 + '.json',
-                               {'schema_version': 1, 'app_id': '42', 'status': 'binding-running'})
-        _, _report, output = self.redo('q\n')
-        self.assertIn('[ID 42]（設定の書き換えを始めた記録があります', output)
-        self.assertNotIn('一度準備を終えています', output)
+                               {'schema_version': 1, 'app_id': '42', 'status': 'binding-failed'})
+        _, _report, output = self.redo('1\ny\n')
+        self.assertIn('[ID 42]（認証がやり直しになります）', output)
         self.assertTrue(self.game_compat.is_dir())
+
+    def installer_record(self, installer, name=None):
+        (initialized,) = self.records('game-prefixes')
+        with PrivateStore(self.f.store_root, create=True) as store, store.locked('e' * 64):
+            trial_id = store.read_record('game-prefixes', initialized)[0]['trial_id']
+            store.write_record('dependency-installs', 'install-' + (name or installer) + '.json',
+                               {'schema_version': 1, 'app_id': '42', 'trial_id': trial_id,
+                                'installer': {'status': installer}})
 
     def test_a_signed_form_prefix_is_redone_and_two_forms_are_refused(self):
         self.assertEqual(redo.prefix_names(str(2**32 - 42)), [str(2**32 - 42), '-42'])
@@ -133,24 +155,50 @@ class RedoTests(BATCH['NewGameBatchTests']):
         (self.game_compat / 'pfx/drive_c/Program Files (x86)/SoftDenchi').mkdir(parents=True)
         for installer, offered in (('staged', False), ('exited', True)):
             with self.subTest(installer=installer):
-                with PrivateStore(self.f.store_root, create=True) as store, store.locked('e' * 64):
-                    store.write_record('dependency-installs', 'install-' + installer + '.json',
-                                       {'schema_version': 1, 'app_id': '42', 'installer': {'status': installer}})
+                self.installer_record(installer)
                 _, _, output = self.redo('q\n')
-                self.assertEqual('1. Example [ID 42]' in output, offered, output)
+                # The marker shows it is the initialized prefix: the ordinary confirmation.
+                self.assertEqual('1. Example [ID 42]\n' in output, offered, output)
                 if not offered:
                     self.assertIn('[ID 42]（ツールが入れた記録のないソフト電池がprefixに入っています', output)
 
+    def test_without_its_marker_an_explained_softdenchi_needs_the_registration_id(self):
+        self.initialize()
+        (self.game_compat / 'pfx/drive_c/Program Files (x86)/SoftDenchi').mkdir(parents=True)
+        self.installer_record('exited')
+        (self.game_compat / game_prefix.PREFIX_MARKER).unlink()
+        _, report, output = self.redo('1\ny\n')
+        self.assertIsNone(report, output)
+        self.assertIn('1. Example [ID 42]（認証がやり直しになります）', output)
+        self.assertIn('このprefixにはソフト電池が入っています', output)
+        self.assertTrue(self.game_compat.is_dir())
+        _, report, output = self.redo('1\n42\n')
+        self.assertEqual((report['status'], report['strong']), ('done', True), output)
+
     def test_an_installer_record_does_not_explain_a_prefix_made_again(self):
         self.initialize()
-        with PrivateStore(self.f.store_root, create=True) as store, store.locked('e' * 64):
-            store.write_record('dependency-installs', 'install-ran.json',
-                               {'schema_version': 1, 'app_id': '42', 'installer': {'status': 'exited'}})
+        self.installer_record('exited', 'ran')
+        (initialized,) = self.records('game-prefixes')
+        with PrivateStore(self.f.store_root) as store:
+            identity = store.read_record('game-prefixes', initialized)[0]['prefix_identity']
         import shutil
         shutil.rmtree(self.game_compat)
         (self.game_compat / 'pfx/drive_c/windows/ucharge').mkdir(parents=True)  # Made again, set up by hand.
-        _, _, output = self.redo('q\n')
-        self.assertIn('[ID 42]（ツールが入れた記録のないソフト電池がprefixに入っています', output)
+        # With another inode it is refused; with the same one (reused by the filesystem) the marker
+        # is missing, so it never goes on a plain yes.
+        for reused in (False, True):
+            with self.subTest(reused=reused):
+                found = unittest.mock.patch.object(game_prefix, 'prefix_identity', return_value=identity) \
+                    if reused else unittest.mock.patch.object(game_prefix, 'prefix_identity',
+                                                              return_value={'device': 0, 'inode': 0})
+                with found:
+                    _, report, output = self.redo('1\ny\n')
+                self.assertIsNone(report, output)
+                self.assertIn('認証がやり直しになります' if reused else
+                              '[ID 42]（ツールが入れた記録のないソフト電池がprefixに入っています', output)
+                self.assertTrue((self.game_compat / 'pfx/drive_c/windows/ucharge').is_dir())
+        _, _, output = self.redo('1\ny\n')
+        self.assertTrue((self.game_compat / 'pfx/drive_c/windows/ucharge').is_dir(), output)
 
     def test_every_softdenchi_trace_counts_and_links_are_not_followed(self):
         import shutil
@@ -210,11 +258,13 @@ class RedoTests(BATCH['NewGameBatchTests']):
         self.assertTrue(leftover.is_dir())
         self.assertNotIn('prefixはそのままです', output)
         self.assertIn('見えない名前に移しましたが、そのあと途中で止まりました', output)
-        self.assertIn('（残ったフォルダーを消します）', output)
-        _, report, output = self.redo('1\ny\n')
-        self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
+        self.assertTrue(self.records('game-prefixes'))  # Nothing is retired before the move is durable.
+        _, report, output = self.redo('q\n')
+        self.assertIn('前のやり直し [ID 42]: 続きを行いました。', output)
+        self.assertEqual((report['status'], report['earlier'][0]['outcome'], report['earlier'][0]['prefix']),
+                         ('earlier-only', 'done', 'removed'))
         self.assertFalse(os.path.lexists(leftover))
-        self.assertEqual(report['status'], 'done', output)
+        self.assertEqual(self.records('game-prefixes'), [])
 
     def test_a_failed_sync_for_a_prefix_without_records_leaves_nothing_to_choose(self):
         (self.game_compat / 'pfx').mkdir(parents=True)  # Made by a launch before any preparation.
@@ -222,11 +272,11 @@ class RedoTests(BATCH['NewGameBatchTests']):
             _, report, output = self.redo('1\ny\n')
         self.assertEqual((report['status'], report['prefix'], report['retired']), ('partial', 'moved', {}), output)
         self.assertNotIn('選び直して', output)
-        _, report, output = self.redo('q\n')
-        self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
-        self.assertFalse([line for line in output.splitlines() if line[:1].isdigit() and '[ID 42]' in line], output)
-        self.assertNotIn('[ID 42]', output)
+        _, report, output = self.redo('')
+        self.assertIn('前のやり直し [ID 42]: 続きを行いました。', output)
+        self.assertNotIn('1. Example', output)
         self.assertFalse(os.path.lexists(self.game_compat))
+        self.assertFalse([path for path in self.game_compat.parent.iterdir() if path.name.startswith(redo.REMOVING)])
 
     def test_a_prefix_that_cannot_be_inspected_is_refused(self):
         (self.game_compat / 'pfx/drive_c').mkdir(parents=True)
@@ -265,20 +315,20 @@ class RedoTests(BATCH['NewGameBatchTests']):
         self.assertTrue(stopped.is_dir())
         self.assertNotIn('前回消しきれなかった', output)
 
-    def test_an_interruption_after_moving_the_prefix_can_be_redone(self):
+    def test_an_interruption_after_moving_the_prefix_is_continued(self):
         self.initialize()
         with unittest.mock.patch.object(PrivateStore, 'retire_record', side_effect=OSError('power')):
             _, report, output = self.redo('1\ny\n')
         self.assertEqual((report['status'], report['prefix'], report['records']), ('partial', 'moved', 'kept'), output)
-        self.assertIn('見えない名前に移しましたが、そのあと途中で止まりました', output)
-        self.assertIn('一覧にこのゲームがまた出たら、選んで続きを行ってください', output)
+        self.assertIn('もう一度 recovery.sh の7を開くと、続きを行います', output)
         self.assertNotIn('prepare.sh で新しく準備できます', output)
         self.assertFalse(os.path.lexists(self.game_compat))
         self.assertTrue(self.records('game-prefixes'))
-        _, report, output = self.redo('1\ny\n')
-        self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
-        self.assertEqual((report['status'], report['prefix'], report['retired']), ('done', 'absent', {'game-prefixes': 1}))
+        _, report, output = self.redo('')
+        self.assertEqual(report['earlier'][0]['outcome'], 'done', output)
+        self.assertEqual(self.records('game-prefixes'), [])
         self.assertFalse([path for path in self.game_compat.parent.iterdir() if path.name.startswith(redo.REMOVING)])
+        self.assertFalse(os.path.lexists(self.home / redo.WORK_ROOT / '42'))
 
     def test_cancel_and_a_running_game_change_nothing(self):
         self.initialize()
@@ -353,7 +403,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
         before = marker.read_bytes()
         _, _, output = self.redo('n\nq\n')
         self.assertIn('このあと、これより古い版（1.0・1.1）は書き込めなくなり', output)
-        self.assertIn('前回消しきれなかったprefixを消しますか？', output)
+        self.assertIn('前回のやり直しの続きを行い、消しきれなかったprefixを消しますか？', output)
         self.assertTrue(leftover.is_dir())
         self.assertEqual(marker.read_bytes(), before)
         _, _, output = self.redo('y\nq\n')
@@ -370,7 +420,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
         marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
         before = marker.read_bytes()
         # Leftovers that appeared after the check before the question: nothing is removed without an answer.
-        with unittest.mock.patch.object(redo, 'pending_leftovers', return_value=False):
+        with unittest.mock.patch.object(redo, 'pending_work', return_value=False):
             _, _, output = self.redo('q\n')
         self.assertIn('残っています', output)
         self.assertTrue(leftover.is_dir())
@@ -396,6 +446,269 @@ class RedoTests(BATCH['NewGameBatchTests']):
         self.assertIn('消しきれませんでした', output)
         _, _, listed = self.first_screen('q\n')
         self.assertIn('[ID 42] を新しく準備する', listed)
+
+
+@own_tests_only
+@unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
+class RedoContinuationTests(BATCH['NewGameBatchTests']):
+    """What must not be removed, and finishing an interrupted redo (design: lifecycle 7.4, 7.5)."""
+
+    def redo(self, text):
+        return self.script('recovery', '7\n' + text)
+
+    def records(self, directory):
+        if not (self.f.store_root / directory).exists():
+            return []
+        with PrivateStore(self.f.store_root) as store:
+            return redo._records_of(store, directory, '42')[0]
+
+    def redo_record(self):
+        (path,) = (self.f.store_root / redo.REDOS).glob('redo-*.json')
+        return json.loads(path.read_text())
+
+    def prepare(self):
+        _, report, output = self.first_screen('1\n')
+        self.assertEqual({item['kind']: item['outcome'] for item in report['items']}.get('new'), 'done', output)
+
+    def register(self, app, exe):
+        source = Path(self.environment['BL_ADDED_GAMES'])
+        document = json.loads(source.read_text())
+        document.append({'appid': app, 'exe': str(exe), 'name': 'Inside ' + str(app)})
+        source.write_text(json.dumps(document))
+
+    def hidden(self):
+        return [path for path in self.game_compat.parent.iterdir() if path.name.startswith(redo.REMOVING)]
+
+    def interrupt_before_any_move(self):
+        self.initialize()
+        with unittest.mock.patch.object(redo, '_carry_out', side_effect=OSError('power')):
+            _, report, output = self.redo('1\ny\n')
+        self.assertEqual((report['status'], report['prefix']), ('partial', 'present'), output)
+
+    def interrupt_after_one_record(self):
+        self.initialize()
+        self.prepare_records = self.records('game-prefixes')
+        with PrivateStore(self.f.store_root) as store, store.locked('e' * 64):
+            trial_id = store.read_record('game-prefixes', self.prepare_records[0])[0]['trial_id']
+            for name in ('install-a.json', 'install-b.json'):
+                store.write_record('dependency-installs', name,
+                                   {'schema_version': 1, 'app_id': '42', 'trial_id': trial_id,
+                                    'installer': {'status': 'staged'}})
+        original, calls = PrivateStore.retire_record, []
+
+        def second_fails(store, *args):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError('power')
+            return original(store, *args)
+        with unittest.mock.patch.object(PrivateStore, 'retire_record', second_fails):
+            _, report, output = self.redo('1\ny\n')
+        self.assertEqual((report['status'], report['prefix'], report['records']), ('partial', 'moved', 'kept'), output)
+        self.assertEqual(self.records('game-prefixes'), [])
+
+    def test_a_game_registered_inside_the_prefix_is_never_removed(self):
+        self.initialize()
+        inside = self.game_compat / 'pfx/drive_c/other.exe'
+        inside.write_bytes(b'game')
+        source = Path(self.environment['BL_ADDED_GAMES'])
+        original = source.read_bytes()
+        self.register(4300, inside)
+        _, report, output = self.redo('1\ny\n')
+        self.assertIsNone(report, output)
+        self.assertIn('消す場所の中に、登録されたゲームの実行ファイルがあります', output)
+        self.assertIn('Inside 4300 [ID 4300]', output)
+        self.assertTrue(inside.is_file())
+        # Registered between the confirmation and the write: the check under the lock stops.
+        source.write_bytes(original)
+        import preparation_batch as batch_module
+        real = batch_module.confirm
+
+        def registers(*args):
+            self.register(4300, inside)
+            return real(*args)
+        with unittest.mock.patch.object(batch_module, 'confirm', side_effect=registers):
+            _, report, output = self.redo('1\ny\n')
+        self.assertEqual((report['status'], report['reason']), ('stopped', 'registered-game-inside'), output)
+        self.assertTrue(inside.is_file())
+
+    def test_folders_are_compared_by_registered_path_and_by_where_links_lead(self):
+        from preparation_target import registered_inside
+        real = self.f.root / 'real-folder'
+        real.mkdir()
+        (real / 'game.exe').write_bytes(b'game')
+        (self.f.root / 'alias').symlink_to(real)
+        games = {'7': {'title': 'T', 'exe': str(self.f.root / 'alias/game.exe')}}
+        for folder in (real, self.f.root / 'alias'):
+            self.assertEqual(registered_inside(games, [folder]), ['T [ID 7]'])
+        self.assertEqual(registered_inside(games, [self.f.root / 'real', self.f.root / 'alias-other']), [])
+
+    def test_a_leftover_with_a_game_registered_under_its_earlier_name_is_kept(self):
+        self.initialize()
+        with unittest.mock.patch.object(redo, '_remove_tree', return_value=False):
+            self.redo('1\ny\n')
+        (leftover,) = self.hidden()
+        self.register(4300, self.game_compat / 'pfx/drive_c/other.exe')
+        _, _, output = self.redo('q\n')
+        self.assertIn('前回消しきれなかったprefixが残っています', output)
+        self.assertTrue(leftover.is_dir())
+
+    def test_a_prefix_or_record_changed_after_the_confirmation_is_not_removed(self):
+        self.initialize()
+        import shutil
+        import time
+
+        import preparation_batch as batch_module
+        real = batch_module.confirm
+
+        def made_again():
+            time.sleep(0.05)  # So the new folders get other times even when their inodes are reused.
+            shutil.rmtree(self.game_compat)
+            (self.game_compat / 'pfx/drive_c').mkdir(parents=True)
+            (self.game_compat / 'pfx/drive_c/new').write_text('new prefix')
+
+        def record_changed():
+            (path,) = (self.f.store_root / 'game-prefixes').glob('*.json')
+            path.write_text(path.read_text() + '\n')
+        for change in (record_changed, made_again):
+            with self.subTest(change=change.__name__):
+                def changed(*args, change=change):
+                    change()
+                    return real(*args)
+                with unittest.mock.patch.object(batch_module, 'confirm', side_effect=changed):
+                    _, report, output = self.redo('1\ny\n')
+                self.assertEqual((report['status'], report['reason']), ('stopped', 'changed-since-confirmation'), output)
+                self.assertTrue(self.game_compat.is_dir())
+                self.assertEqual(len(self.records('game-prefixes')), 1)
+        self.assertEqual((self.game_compat / 'pfx/drive_c/new').read_text(), 'new prefix')
+
+    def test_nothing_moved_is_aborted_and_the_game_waits_until_then(self):
+        self.interrupt_before_any_move()
+        before = self.protected()
+        _, report, output = self.first_screen('1\n')
+        self.assertIn('やり直しが途中で止まっています（recovery.sh の7を開いて', output)
+        _, report, output, commands = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual((report['stage'], report['reason'], commands), ('unfinished-redo', 'redo-unfinished', []), output)
+        _, report, output = self.first_screen('2\n')
+        self.assertEqual(report['unfinished_redos'], ['42'], output)
+        self.assertEqual(before, self.protected())
+        _, report, output = self.redo('q\n')
+        self.assertIn('何も移していなかったので中止しました', output)
+        self.assertEqual(report['earlier'][0]['outcome'], 'aborted')
+        self.assertIn('1. Example [ID 42]', output)
+        self.assertEqual((self.redo_record()['status'], self.redo_record()['reason']), ('stopped', 'nothing-moved'))
+        self.assertEqual(before, self.protected())
+        _, report, output = self.redo('1\ny\n')
+        self.assertEqual(report['status'], 'done', output)
+
+    def test_nothing_moved_is_aborted_also_when_the_prefix_was_made_again(self):
+        self.interrupt_before_any_move()
+        import shutil
+        shutil.rmtree(self.game_compat)
+        (self.game_compat / 'pfx/drive_c').mkdir(parents=True)
+        _, report, output = self.redo('q\n')
+        self.assertEqual(report['earlier'][0]['outcome'], 'aborted', output)
+        self.assertTrue(self.game_compat.is_dir())
+        self.assertEqual(len(self.records('game-prefixes')), 1)
+
+    def test_a_continuation_leaves_what_appeared_in_the_old_places(self):
+        self.interrupt_after_one_record()
+        (self.game_compat / 'pfx/drive_c').mkdir(parents=True)
+        (self.game_compat / 'pfx/drive_c/new').write_text('a launch made this')
+        work = self.home / redo.WORK_ROOT / '42'
+        self.assertTrue(work.is_dir())
+        _, report, output = self.redo('q\n')
+        (found,) = report['earlier']
+        self.assertEqual((found['outcome'], found['prefix'], found['skipped']), ('done', 'removed', []), output)
+        self.assertEqual((self.game_compat / 'pfx/drive_c/new').read_text(), 'a launch made this')
+        self.assertEqual(self.records('dependency-installs'), [])
+        self.assertFalse(work.exists())
+        self.assertEqual(self.hidden(), [])
+        self.assertEqual(self.redo_record()['records'], 'retired')
+
+    def test_a_changed_record_is_left_and_the_redo_still_finishes(self):
+        self.interrupt_after_one_record()
+        (pending,) = [path for path in (self.f.store_root / 'dependency-installs').glob('*.json')][:1]
+        pending.write_text(pending.read_text() + '\n')
+        _, report, output = self.redo('q\n')
+        (found,) = report['earlier']
+        self.assertEqual((found['outcome'], found['skipped']), ('partial', ['dependency-installs/' + pending.name]), output)
+        self.assertIn('確認したときと違うため触れずに残したもの: dependency-installs/' + pending.name, output)
+        self.assertTrue(pending.is_file())
+        with PrivateStore(self.f.store_root) as store:
+            self.assertFalse(redo.unfinished_redo(store, '42'))
+        # What was left is an ordinary target of a new redo.
+        _, report, output = self.redo('1\ny\n')
+        self.assertEqual(report['status'], 'done', output)
+        self.assertFalse(pending.exists())
+
+    def test_a_running_game_keeps_the_redo_waiting(self):
+        self.interrupt_after_one_record()
+        before = sorted(path.name for path in (self.f.store_root / 'dependency-installs').glob('*.json'))
+        with unittest.mock.patch('preparation_processes.ProcessStopCheck.check', return_value={'clear_in_view': False}):
+            _, _, output = self.redo('q\n')
+        self.assertIn('続きを行えません（このゲームかWineが動いています', output)
+        self.assertIn('[ID 42]（前のやり直しの続きが終わっていません）', output)
+        self.assertEqual(before, sorted(path.name for path in (self.f.store_root / 'dependency-installs').glob('*.json')))
+        self.assertEqual(len(self.hidden()), 1)
+
+    def test_a_hidden_folder_without_its_wine_prefix_is_removed_to_the_end(self):
+        self.initialize()
+        with unittest.mock.patch.object(redo, '_remove_tree', return_value=False):
+            self.redo('1\ny\n')
+        (leftover,) = self.hidden()
+        import shutil
+        shutil.rmtree(leftover / 'pfx')  # A removal that stopped after the Wine prefix.
+        _, _, output = self.redo('q\n')
+        self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
+        self.assertEqual(self.hidden(), [])
+
+    def test_an_initialization_stopped_before_its_wine_prefix_can_be_redone(self):
+        self.initialize()
+        import shutil
+        shutil.rmtree(self.game_compat / 'pfx')
+        _, report, output = self.redo('1\ny\n')
+        self.assertEqual((report['status'], report['prefix']), ('done', 'removed'), output)
+
+    def test_a_removal_that_lost_its_last_save_still_counts_as_redone(self):
+        self.prepare()
+        original = PrivateStore.write_record
+        calls = []
+
+        def last_fails(store, directory, name, value, *args):
+            if directory == redo.REDOS:
+                calls.append(1)
+                if value.get('status') != 'running':
+                    raise OSError('full')
+            return original(store, directory, name, value, *args)
+        with unittest.mock.patch.object(PrivateStore, 'write_record', last_fails):
+            self.redo('1\n42\n')
+        self.assertEqual((self.redo_record()['prefix'], self.hidden()), ('moved', []))
+        # Set up again by hand with the preparation Proton still chosen: the stronger confirmation, not a refusal.
+        (self.game_compat / 'pfx/drive_c/windows/ucharge').mkdir(parents=True)
+        _, _, output = self.redo('q\n')
+        self.assertIn('1. Example [ID 42]（認証がやり直しになります）', output)
+
+    def test_a_game_prepared_again_that_stopped_after_the_installer_needs_the_id(self):
+        self.prepare()
+        _, report, output = self.redo('1\n42\n')
+        self.assertEqual(report['status'], 'done', output)
+        (self.game_compat / 'pfx/drive_c/Program Files (x86)/SoftDenchi').mkdir(parents=True)
+        _, report, output = self.redo('1\ny\n')
+        self.assertIsNone(report, output)
+        self.assertIn('1. Example [ID 42]（認証がやり直しになります）', output)
+        self.assertIn('ソフト電池用のProtonが選ばれています。', output)
+        _, report, output = self.redo('1\n42\n')
+        self.assertEqual(report['status'], 'done', output)
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_manual_setup_with_the_preparation_proton_is_still_refused(self):
+        self.prepare()
+        import shutil
+        shutil.rmtree(self.f.store_root)  # As a device whose settings name the slot without any record.
+        shutil.rmtree(self.home / redo.WORK_ROOT)
+        _, _, output = self.redo('q\n')
+        self.assertIn('[ID 42]（ソフト電池用のProtonが選ばれています', output)
+        self.assertTrue(self.game_compat.is_dir())
 
 
 @own_tests_only

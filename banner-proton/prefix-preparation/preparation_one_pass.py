@@ -462,9 +462,13 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
         return {"next": "stop", "stage": at, "reason": reason, "next_step": next_step, "actions": actions, "steps": steps}
 
     try:
+        from preparation_redo import UNFINISHED_TEXT, waits_for_redo
+        stage.append("unfinished-redo")
+        management = safe_path(common["home"]) / ".local/state/droiddeck-prefix-preparation/tool-store"
+        if waits_for_redo(management, key):
+            return stopped("unfinished-redo", "redo-unfinished", UNFINISHED_TEXT)
         uses_softdenchi = any(recipes[dep]["handler"] == SOFTDENCHI for dep in profile["dependencies"])
         stage.append("game-identity")
-        management = safe_path(common["home"]) / ".local/state/droiddeck-prefix-preparation/tool-store"
         accepted_exes = executables_of(management, record)
         stage.append("one-pass-precheck")
         found = pre_write_stops(profile=profile, recipes=recipes, directory=common["directory"], record=record,
@@ -779,6 +783,10 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             require(answer.isascii() and answer.isdecimal() and 1 <= int(answer) <= len(candidates), "invalid game selection")
             key, label = candidates[int(answer) - 1]
         report["app_id"] = key
+        from preparation_redo import UNFINISHED_TEXT, unfinished_redo, waits_for_redo
+        stage = "unfinished-redo"
+        if waits_for_redo(management, key):
+            raise Stopped(stage, "redo-unfinished", UNFINISHED_TEXT)
         exe = safe_path(games[key]["exe"])
         stage = "profile-selection"
         init_plan, record, record_digest = None, None, None
@@ -948,6 +956,8 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         with PrivateStore(management, create=True) as store, store.locked(lock):
             # Writes of this game may exist from here; a lock held elsewhere stops before any write.
             started = True
+            if unfinished_redo(store, key):
+                raise Stopped("unfinished-redo", "redo-unfinished", UNFINISHED_TEXT)
             check_targets()
             # The private lock is held from here to the last step; the plans are compared again under it.
             if label == "新規":

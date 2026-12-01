@@ -410,6 +410,10 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
             return 0, None
         require(answer.isascii() and answer.isdecimal() and 1 <= int(answer) <= len(candidates), "invalid game selection")
         key = candidates[int(answer) - 1]
+        from preparation_redo import UNFINISHED_TEXT, unfinished_redo, waits_for_redo
+        if waits_for_redo(home / ".local/state/droiddeck-prefix-preparation/tool-store", key):
+            print(UNFINISHED_TEXT, file=output)
+            return 0, None
         ids = sorted(profiles)
         for number, profile_id in enumerate(ids, 1):
             print(f"{number}. {selection._text(profiles[profile_id]['title'])} / {profile_id} / "
@@ -457,6 +461,7 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
         management = plan.trial.placement.store_root
         lock = hashlib.sha256(str(plan.compatdata).encode()).hexdigest()
         with PrivateStore(management, create=True) as store, store.locked(lock), droiddeck_lock(settings):
+            require(not unfinished_redo(store, key), "redo of this game unfinished; open recovery.sh 7")
             session = GamePrefixSession(plan, store, refresh, plan.digest, ProcessStopCheck(plan.compatdata))
             session.start()
             while True:

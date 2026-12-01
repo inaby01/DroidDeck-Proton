@@ -45,6 +45,7 @@ SKIP_TEXT = {
     "screen-chose-another-proton": "DroidDeckの画面で別のProtonを選択中です",
     "bound-needs-more": "割り当て済みのゲームで、移す以外のことが要ります（recovery.sh の1で確かめてください）",
     "several-records": "このゲームの初期化の記録が複数あります",
+    "redo-unfinished": "やり直しが途中で止まっています（recovery.sh の7を開いて、続きを終わらせてください）",
     # Why a game assigned elsewhere is not moved (design 3.3, the same text as the status check).
     "not-a-preparation-slot": "準備用Proton以外に割り当てられています（ツールは移しません）",
     "slot-not-placed-by-this-tool": "ツールが置いた記録のない準備用Protonに割り当てられています（DroidDeckの画面と同期のコマンドで移せます）",
@@ -120,6 +121,7 @@ def build(ctx):
         placed_roots,
         target_items,
     )
+    from preparation_redo import waits_for_redo
     from preparation_slot_manifest import build as build_manifest
     from preparation_slot_manifest import placed_slots
     from preparation_slot_manifest import state as manifest_state
@@ -206,6 +208,14 @@ def build(ctx):
             result["skipped"].append({**entry, "reason": "unreadable:" + type(error).__name__})
             continue
         listed = by_key.get(key, [])
+        try:
+            waiting = waits_for_redo(ctx.management, key)
+        except (OSError, Invalid, TypeError, KeyError, ValueError) as error:
+            result["skipped"].append({**entry, "reason": "unreadable:" + type(error).__name__})
+            continue
+        if waiting:
+            result["skipped"].append({**entry, "reason": "redo-unfinished"})
+            continue
         if len(listed) > 1:
             result["skipped"].append({**entry, "reason": "several-records"})
             continue

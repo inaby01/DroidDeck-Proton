@@ -153,7 +153,9 @@ def accept(store, chosen, *, environment, stop_check):
     import preparation_selection as selection
     from preparation_game_prefix import RECORDS as PREFIXES
     from preparation_game_prefix import require_initialized_directories
+    from preparation_redo import unfinished_redo
     key, record = chosen["app_id"], chosen["record"]
+    require(not unfinished_redo(store, key), "redo of this game unfinished; open recovery.sh 7")
     require(stop_check.check()["clear_in_view"], "target process view not clear")
     _, _, games = selection.registration_catalog(environment)
     require(key in games and measure(games[key]) == chosen["measured"], "game changed since confirmation")
@@ -176,6 +178,7 @@ def interactive_identity(directory, renderer, config, *, input_stream=None, outp
     from preparation_dependency_install import describe_error
     from preparation_processes import ProcessStopCheck
     from preparation_proton_update import print_unreadable
+    from preparation_redo import UNFINISHED_TEXT, waits_for_redo
 
     stream = sys.stdin if input_stream is None else input_stream
     output = sys.stdout if output_stream is None else output_stream
@@ -216,6 +219,9 @@ def interactive_identity(directory, renderer, config, *, input_stream=None, outp
             key = chosen["app_id"]
             protected.extend(Path(game["exe"]).parent for game in games.values())
             report.update(app_id=key, changed=chosen["changed"])
+            if waits_for_redo(management, key):
+                print(UNFINISHED_TEXT, file=output)
+                return 0, None
             print("違うもの: " + "、".join(LABELS[name] for name in chosen["changed"]), file=output)
             print("今の登録の名前: " + text(games[key]["title"]), file=output)
             print("今の実行ファイル: " + text(games[key]["exe"]), file=output)
