@@ -6,6 +6,7 @@ import io
 import json
 import os
 import runpy
+import shutil
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -798,6 +799,20 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.status()
         self.assertEqual(report['unreadable_settings'], ['request.json'])
         self.assertIn('読めない設定ファイル: request.json', output)
+
+    def test_the_tool_id_a_folder_registers_is_a_reference_too(self):
+        self.prepare()
+        tools = self.f.steam / 'compatibilitytools.d'
+        odd = 'SoftDenchi-Prep-Proton odd'
+        (tools / odd).mkdir()
+        for name in ('compatibilitytool.vdf', 'toolmanifest.vdf', 'droiddeck-proton-wrap', 'proton'):
+            shutil.copy2(tools / self.bundle / name, tools / odd / name)
+        catalog = tools / odd / 'compatibilitytool.vdf'
+        catalog.write_text(catalog.read_text().replace(self.bundle.replace(' ', '-', 1), 'Registered-Odd-Tool'))
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '88', 'Registered-Odd-Tool'))
+        _, report, output = self.status()
+        self.assertEqual(self.slot(report, odd)['references'], [{'file': 'config.vdf', 'app_id': '88'}], output)
 
     def test_a_slot_that_no_longer_matches_its_saved_data_says_why(self):
         self.prepare()

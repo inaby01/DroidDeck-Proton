@@ -30,7 +30,7 @@ from preparation_game_prefix import (
     registration_identity,
     validate_game_config,
 )
-from preparation_identity import identity_of
+from preparation_identity import executables_of
 from preparation_prefix_dll import (
     DESTINATION,
     PrefixDllSession,
@@ -383,7 +383,7 @@ def _dll_asset_stop(items, reasons):
             "）がprepare.sh と同じフォルダーにないか、内容が違います。何も変更していません。")
 
 
-def pre_write_stops(*, profile, recipes, directory, record=None, softdenchi=None, installer=None, accepted_exe=None):
+def pre_write_stops(*, profile, recipes, directory, record=None, softdenchi=None, installer=None, accepted_exes=()):
     """Stops that menu 1 (one-pass) makes before anything is written: (stage, reason, next step) or None.
 
     ``installer`` is the SoftDenchi asset spec when a new prefix will need it. Shared by
@@ -395,7 +395,7 @@ def pre_write_stops(*, profile, recipes, directory, record=None, softdenchi=None
     from preparation_softdenchi_recipe import bind_asset
     if record is not None:
         try:
-            profile_revision_change(profile, record["profile"], accepted_exe)
+            profile_revision_change(profile, record["profile"], accepted_exes)
         except Invalid as error:
             return "profile-selection", str(error), "初期化したときの作品プロファイルから内容が変わっています。何も変更していません。"
     stage = "one-pass-precheck"
@@ -465,10 +465,10 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
         uses_softdenchi = any(recipes[dep]["handler"] == SOFTDENCHI for dep in profile["dependencies"])
         stage.append("game-identity")
         management = safe_path(common["home"]) / ".local/state/droiddeck-prefix-preparation/tool-store"
-        accepted_exe = identity_of(management, record)["exe_sha256"]
+        accepted_exes = executables_of(management, record)
         stage.append("one-pass-precheck")
         found = pre_write_stops(profile=profile, recipes=recipes, directory=common["directory"], record=record,
-                                accepted_exe=accepted_exe)
+                                accepted_exes=accepted_exes)
         if found:
             return stopped(*found)
         stage.append("binding-history")
@@ -825,7 +825,7 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         # The same read-only checks as the status check (operational entry 6.3), before anything is written.
         found = pre_write_stops(profile=profile, recipes=recipes, directory=directory, record=record, softdenchi=softdenchi,
                                 installer=spec if label == "新規" else None,
-                                accepted_exe=None if record is None else identity_of(management, record)["exe_sha256"])
+                                accepted_exes=() if record is None else executables_of(management, record))
         if found:
             raise Stopped(*found)
 

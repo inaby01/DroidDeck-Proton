@@ -33,10 +33,10 @@ class ProfileRevisionTests(unittest.TestCase):
         recorded = {'profile_id': 'p', 'revision': 1, 'profile_digest': '0' * 64, 'exe_sha256': 'a' * 64}
         with self.assertRaisesRegex(Invalid, 'game profile changed'):
             game_prefix.profile_revision_change(profile, recorded)
-        self.assertEqual(game_prefix.profile_revision_change(profile, recorded, 'b' * 64)['current_revision'], 2)
-        # A revision already used for the initialized EXE stays usable after another EXE was accepted.
+        self.assertEqual(game_prefix.profile_revision_change(profile, recorded, ('a' * 64, 'b' * 64, 'c' * 64))['current_revision'], 2)
+        # A revision already used for the initialized EXE stays usable after others were accepted.
         profile['exe_sha256'] = 'a' * 64
-        self.assertEqual(game_prefix.profile_revision_change(profile, recorded, 'b' * 64)['current_revision'], 2)
+        self.assertEqual(game_prefix.profile_revision_change(profile, recorded, ('c' * 64,))['current_revision'], 2)
 
 
 @own_tests_only
@@ -95,6 +95,20 @@ class IdentityTests(BATCH['NewGameBatchTests']):
         self.assertEqual((entry['identity']['result'], entry['next']['next']), ('same', 'ready'), output)
         _, report, _ = self.accept('')
         self.assertEqual(report['status'], 'nothing-to-accept')
+
+    def test_every_accepted_executable_stays_usable_for_a_profile_revision(self):
+        self.change_executable()
+        self.accept('1\ny\n')
+        self.change_executable(b'again')
+        self.accept('1\ny\n')
+        with PrivateStore(self.f.store_root) as store:
+            record, _ = store.read_record('game-prefixes', next(
+                (self.f.store_root / 'game-prefixes').glob('*.json')).name)
+            found = identity.executables(store, record)
+        hashes = [json.loads((self.f.store_root / identity.RECORDS / name).read_text())['exe_sha256']
+                  for name in ('42-1.json', '42-2.json')]
+        self.assertEqual(found, (record['profile']['exe_sha256'], *hashes))
+        self.assertEqual(len(set(found)), 3)
 
     def test_a_rename_and_a_second_change_add_revisions(self):
         self.rename('Renamed')

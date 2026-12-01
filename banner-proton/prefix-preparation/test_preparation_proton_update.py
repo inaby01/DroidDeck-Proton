@@ -237,7 +237,7 @@ class MoveTests(MoveFixture, ONE['OnePassTests']):
         _, report, output = self.move_menu('1\nq\n')
         self.assertIsNone(report)
         self.assertIn('違い: script: usr/local/bin/droiddeck-proton-run', output)
-        self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
+        self.assertIn('このあと、これより古い版（1.0・1.1）は書き込めなくなり', output)
         real = update.apply_move
 
         def changed(*args, **kwargs):

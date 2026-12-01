@@ -76,6 +76,21 @@ def current_identity(store, record):
     return {name: source[name] for name in NAMES}
 
 
+def executables(store, record):
+    """Every game EXE hash this initialization was accepted with: the initialized one and each
+    acceptance since. A profile revision pinned to any of them stays usable (design: lifecycle 6.3)."""
+    return (record["profile"]["exe_sha256"],) + tuple(
+        item["exe_sha256"] for item in accepted(store, record["app_id"]) if item["trial_id"] == record["trial_id"])
+
+
+def executables_of(management, record):
+    """``executables`` without an open store (read-only)."""
+    if not os.path.lexists(management):
+        return (record["profile"]["exe_sha256"],)
+    with PrivateStore(management) as store:
+        return executables(store, record)
+
+
 def identity_of(management, record):
     """``current_identity`` without an open store (read-only)."""
     if not os.path.lexists(management):

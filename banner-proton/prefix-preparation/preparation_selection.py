@@ -29,9 +29,10 @@ from preparation_common import (
 from preparation_store import shut_out
 from preparation_target import registrations
 
-# 1.1.0 and later read a store a newer tool wrote; 1.0.x cannot open it at all.
-UPGRADE_NOTE = "このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります（状態の確認はできます）。"
-OLDER_NOTE = "このあと{0}の版は書き込めなくなります（状態の確認はできます）。"
+# 1.0.x cannot open a store a later tool wrote; 1.1.0 and later only read it, and cannot read every
+# record a newer one writes.
+UPGRADE_NOTE = "このあと、これより古い版（1.0・1.1）は書き込めなくなり、状態の表示も正しくないことがあります。"
+OLDER_NOTE = "このあと{0}の版は書き込めなくなり、状態の表示も正しくないことがあります。"
 DRIFT_NOTE = "このツールを作ったときとDroidDeckの中の環境が違います。確認していない状態で書き込みます。"
 _IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4.3), added to each result.
 

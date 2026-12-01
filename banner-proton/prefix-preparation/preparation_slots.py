@@ -6,7 +6,13 @@ and where DroidDeck's settings name each of them.
 
 import os
 
-from preparation_binding import STEAM_PATH, _games_document, _json, _raw
+from preparation_binding import (
+    STEAM_PATH,
+    _games_document,
+    _json,
+    _raw,
+    registered_tool,
+)
 from preparation_common import MAX_JSON, Invalid, safe_path
 from preparation_slot_manifest import SLOT_PREFIX
 from preparation_tool_writer import validate_installation_record
@@ -108,7 +114,8 @@ def _request_mentions(raw):
 
 
 def references(steam, settings, directories):
-    """Where DroidDeck's settings name each of ``directories`` (its folder name or tool ID).
+    """Where DroidDeck's settings name each of ``directories``: its folder name, the tool ID made
+    from that name, or the tool ID its folder registers (design: lifecycle 8.2).
 
     Returns ({directory: [{"file", "app_id" | None}]}, [unreadable file names]). ``app_id`` None is
     a setting that is not one game's (the default for every game, a pending request).
@@ -121,6 +128,10 @@ def references(steam, settings, directories):
     names = {}
     for directory in directories:
         names[directory] = names[directory.replace(" ", "-", 1)] = directory
+        try:
+            names.setdefault(registered_tool(steam, directory)[0], directory)
+        except FAILURES:
+            pass  # A folder that registers no usable tool is named only by the forms above.
     found, unreadable = {directory: [] for directory in directories}, []
     for label, path, mentions in sources:
         try:

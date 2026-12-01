@@ -17,7 +17,7 @@ from preparation_binding import _raw
 from preparation_common import VERSION, require, safe_path
 from preparation_customization import plan_customizations
 from preparation_execution import _aliases, _prefix
-from preparation_identity import current_identity, differences, measure
+from preparation_identity import current_identity, differences, executables, measure
 from preparation_installation import CAPTURE
 from preparation_payload import (
     FEX_RUNTIME_CONTRACT,
@@ -95,6 +95,8 @@ class RecheckPlan:
     tool_writes: object = None
     # The registration and EXE values the game was checked against (preparation_identity).
     identity: dict = field(default=None, repr=False)
+    # Every EXE hash accepted for this initialization (for a later profile revision).
+    executables: tuple = ()
 
 
 def read_payload_inventory(config, directory):
@@ -124,7 +126,7 @@ def _plan_recheck(progress, *, record, record_sha256, config, directory, rendere
     with PrivateStore(store_root) as store:
         require(store.read_record(records, record["trial_id"] + ".json")[1] == record_sha256, "trial record changed")
         progress.append("recheck-game-identity")
-        identity = current_identity(store, record)
+        identity, accepted_exes = current_identity(store, record), executables(store, record)
     target, exe = _game_registration(progress, record, source, games, steam, identity)
     progress.append("recheck-build-review")
     payload = config["payload"]
@@ -168,10 +170,10 @@ def _plan_recheck(progress, *, record, record_sha256, config, directory, rendere
                  "inventory": inventory.digest, "customization": custom.digest, "runtime": runtime.identity_digest,
                  "target": target.digest, "prefix_version": version, "work": str(work), "home": str(private_home),
                  "contract": FEX_RUNTIME_CONTRACT, "settings": _settings(steam, settings), "tool_runtime_writes": tool_writes,
-                 "identity": identity}
+                 "identity": identity, "executables": list(accepted_exes)}
     return RecheckPlan(digest_json(signature), record, record_sha256, store_root, inventory, custom,
                       runtime, target, review, settings, work, private_home, compatdata, version, records, tool_writes,
-                      identity)
+                      identity, accepted_exes)
 
 
 def _game_record(record, games):

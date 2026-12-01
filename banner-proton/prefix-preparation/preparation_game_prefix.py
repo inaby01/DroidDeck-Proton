@@ -551,7 +551,7 @@ def plan_game_binding(*, record, record_sha256, config, directory, renderer, sou
     profiles, recipes = validate_game_config(config.get("game_preparation"))
     profile = profiles.get(record["profile"]["profile_id"])
     require(profile is not None, "game profile changed since initialization")
-    revision_change = profile_revision_change(profile, record["profile"], base.identity["exe_sha256"])
+    revision_change = profile_revision_change(profile, record["profile"], base.executables)
     require(isinstance(stop_check, ProcessStopCheck) and stop_check.compatdata == base.compatdata, "matching process observation required")
     exe = base.target.exe
     previous_slots = tuple(safe_path(root) for root in previous_slots)
@@ -568,13 +568,13 @@ def plan_game_binding(*, record, record_sha256, config, directory, renderer, sou
                            revision_change, exe_path_ascii(exe), previous_slots)
 
 
-def profile_revision_change(profile, recorded, accepted_exe=None):
+def profile_revision_change(profile, recorded, accepted_exes=()):
     """The profile bound at initialization, or a later revision of it pinned to the initialized EXE.
 
     A later revision is accepted only for the same profile ID with a strictly higher
-    revision that pins the EXE hash measured at initialization, or the one the operator
-    accepted since (``accepted_exe``, preparation_identity); either is still checked live by
-    the recheck. Its dependencies are evaluated live at binding, so they need no pinning here;
+    revision that pins the EXE hash measured at initialization, or one the operator has
+    accepted since (``accepted_exes``, preparation_identity); the EXE itself is still checked
+    live by the recheck. Its dependencies are evaluated live at binding, so they need no pinning here;
     the record has no dependency list, so removed dependencies cannot be detected, and title
     and edition are not part of the record either; the confirmation screen shows them to the operator.
     """
@@ -582,7 +582,7 @@ def profile_revision_change(profile, recorded, accepted_exe=None):
     if current == recorded["profile_digest"]:
         return None
     require(profile["profile_id"] == recorded["profile_id"] and profile["revision"] > recorded["revision"] and
-            profile["exe_sha256"] is not None and profile["exe_sha256"] in (recorded["exe_sha256"], accepted_exe),
+            profile["exe_sha256"] is not None and profile["exe_sha256"] in (recorded["exe_sha256"], *accepted_exes),
             "game profile changed since initialization")
     return {"initialized_revision": recorded["revision"], "initialized_digest": recorded["profile_digest"],
             "current_revision": profile["revision"], "current_digest": current}
