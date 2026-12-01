@@ -76,16 +76,20 @@ def _version_tuple(text):
     return tuple(int(part) for part in WRITER.fullmatch(text).groups())
 
 
-def marked(root):
-    """Whether a 1.1.0 or later tool has written the store at ``root`` (read-only). False also when
-    there is no store yet or it cannot be read: the confirmation then shows the notice."""
+def shut_out(root):
+    """Which earlier tool the next write to the store at ``root`` would shut out (read-only): "1.0"
+    for a store only 1.0.x wrote (also when there is no store yet or it cannot be read: the
+    confirmation then shows the notice), the version of an older marker, or None."""
     try:
         if not os.path.lexists(root):
-            return False
+            return "1.0"
         with PrivateStore(root) as store:
-            return store.writer() is not None
+            writer = store.writer()
     except (OSError, Invalid):
-        return False
+        return "1.0"
+    if writer is None:
+        return "1.0"
+    return ".".join(str(part) for part in writer) if writer < _version_tuple(VERSION) else None
 
 
 def encode(value):

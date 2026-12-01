@@ -353,10 +353,14 @@ class MarkerTests(unittest.TestCase):
         with self.store() as store, store.locked(self.key):
             pass
         self.assertEqual(self.marker(), storage.MARKER)
-        self.assertFalse(storage.marked(self.store_root))
+        self.assertEqual(storage.shut_out(self.store_root), "1.0")
         self.write()
         self.assertEqual(self.marker(), {**storage.MARKER, "writer": storage.VERSION})
-        self.assertTrue(storage.marked(self.store_root))
+        self.assertIsNone(storage.shut_out(self.store_root))
+        # An older writer would be shut out of writing by the next write.
+        self.set_writer("1.1.0")
+        self.assertEqual(storage.shut_out(self.store_root), "1.1.0")
+        self.set_writer(storage.VERSION)
         # What 1.0.x does when it opens a store: the marker must equal MARKER.
         self.assertNotEqual(storage.decode((self.store_root / "store.json").read_bytes()), storage.MARKER)
         self.assertEqual([name for name in os.listdir(self.store_root) if name.startswith("tmp-")], [])
@@ -451,7 +455,7 @@ class MarkerTests(unittest.TestCase):
                         store.require_writable()
                     with self.assertRaisesRegex(Invalid, "newer tool version"), store.locked(self.key):
                         self.fail("locked a store a newer tool wrote")
-                self.assertTrue(storage.marked(self.store_root))
+                self.assertIsNone(storage.shut_out(self.store_root))
                 self.assertEqual((self.store_root / "store.json").read_bytes(), before)
 
     def test_a_writer_that_appears_while_locked_stops_the_write(self):

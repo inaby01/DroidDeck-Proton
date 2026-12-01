@@ -450,7 +450,7 @@ def interactive_redo(directory, renderer, config, *, input_stream=None, output_s
 
     import preparation_selection as selection
     from preparation_batch import Context, confirm
-    from preparation_store import marked
+    from preparation_store import shut_out
     stream = sys.stdin if input_stream is None else input_stream
     output = sys.stdout if output_stream is None else output_stream
     home = safe_path(home if home is not None else Path.home())
@@ -464,7 +464,7 @@ def interactive_redo(directory, renderer, config, *, input_stream=None, output_s
     try:
         removed, remaining = [], []
         proceed, confirmed = True, False
-        if pending_leftovers(ctx) and not marked(ctx.management):
+        if pending_leftovers(ctx) and shut_out(ctx.management) is not None:
             # The one write of this screen that no confirmation precedes (design: lifecycle 9).
             selection.print_upgrade_note(ctx.management, output)
             proceed = confirmed = confirm(stream, output, "前回消しきれなかったprefixを消しますか？")

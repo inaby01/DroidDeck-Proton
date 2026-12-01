@@ -26,18 +26,21 @@ from preparation_common import (
     safe_path,
     string,
 )
-from preparation_store import marked
+from preparation_store import shut_out
 from preparation_target import registrations
 
-UPGRADE_NOTE = "このあと1.0の版は使えなくなります。"
+# 1.1.0 and later read a store a newer tool wrote; 1.0.x cannot open it at all.
+UPGRADE_NOTE = "このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります（状態の確認はできます）。"
+OLDER_NOTE = "このあと{0}の版は書き込めなくなります（状態の確認はできます）。"
 DRIFT_NOTE = "このツールを作ったときとDroidDeckの中の環境が違います。確認していない状態で書き込みます。"
 _IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4.3), added to each result.
 
 
 def print_upgrade_note(management, output):
-    """Before a confirmation that may be the first write of 1.1.0 or later (design: lifecycle 9)."""
-    if not marked(management):
-        print(UPGRADE_NOTE, file=output)
+    """Before a confirmation that may be the first write of this version (design: lifecycle 9, 13.5)."""
+    older = shut_out(management)
+    if older is not None:
+        print(UPGRADE_NOTE if older == "1.0" else OLDER_NOTE.format(older), file=output)
 
 
 def print_drift(drift, output):

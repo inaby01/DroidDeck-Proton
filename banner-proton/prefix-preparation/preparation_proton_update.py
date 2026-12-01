@@ -10,6 +10,7 @@ import copy
 import hashlib
 import re
 import time
+from types import SimpleNamespace
 
 from preparation_binding import (
     FILES,
@@ -25,7 +26,8 @@ from preparation_slot_manifest import SLOT_PREFIX, placed_slots, slot_name
 from preparation_vdf import Document
 
 NOTES = "binding-notes"
-NOTE_KINDS = ("apply", "move", "revert")
+NOTE_KINDS = ("apply", "move", "revert", "repair")
+MAX_RESOLVED = 1024
 CACHES = "slot-caches"
 PYCACHE = "__pycache__"
 MAX_CACHES = 4096
@@ -145,33 +147,41 @@ def file_hashes(plan):
     return result
 
 
-def note(binding_id, key, kind, directory, previous, plan, cache_move=None):
+def note(binding_id, key, kind, directory, previous, plan, cache_move=None, resolved=()):
     """A new supplementary record as written (write-time checks, design 4.3)."""
     require(kind in NOTE_KINDS, "unknown binding note kind")
     record = {"schema_version": 1, "kind": "binding-note", "tool_version": VERSION, "binding_id": binding_id,
               "app_id": app_id(key), "created_ns": time.time_ns(), "note_kind": kind, "directory": slot_name(directory),
               "previous_directory": None if previous is None else slot_name(previous), "files": file_hashes(plan),
               "cache_move": cache_move}
+    if kind == "repair":
+        # The unfinished binding records this repair replaces (design: lifecycle 5.3).
+        record["resolved_bindings"] = sorted(resolved)
     validate_note(record)
-    require(kind != "apply" or previous is None, "a new assignment has no previous slot")
-    require(kind == "apply" or (previous is not None and previous != directory), "a move or revert needs another slot")
+    require(kind == "repair" or not resolved, "only a repair resolves earlier records")
     return record
 
 
 def validate_note(record):
     """Read-time shape (does not compare with the reader's own slot, design 4.3)."""
     fields(record, ("schema_version", "kind", "tool_version", "binding_id", "app_id", "created_ns", "note_kind",
-                    "directory", "previous_directory", "files", "cache_move"))
+                    "directory", "previous_directory", "files", "cache_move"), ("resolved_bindings",))
     require(record["schema_version"] == 1 and record["kind"] == "binding-note", "unknown binding note")
     require(type(record["tool_version"]) is str and 0 < len(record["tool_version"]) <= 64, "invalid note writer")
-    require(type(record["binding_id"]) is str and record["binding_id"].startswith("binding-") and
-            len(record["binding_id"]) == 40, "invalid binding ID")
+    require(_binding_id(record["binding_id"]), "invalid binding ID")
     require(app_id(record["app_id"]) == record["app_id"], "invalid app ID")
     require(type(record["created_ns"]) is int and record["created_ns"] > 0, "invalid note time")
     require(record["note_kind"] in NOTE_KINDS, "unknown binding note kind")
     slot_name(record["directory"])
+    require(("resolved_bindings" in record) == (record["note_kind"] == "repair"), "resolved records belong to a repair")
     if record["note_kind"] == "apply":
         require(record["previous_directory"] is None, "a new assignment has no previous slot")
+    elif record["note_kind"] == "repair":
+        resolved = record["resolved_bindings"]
+        require(type(resolved) is list and len(resolved) <= MAX_RESOLVED and all(_binding_id(item) for item in resolved)
+                and len(set(resolved)) == len(resolved) and record["binding_id"] not in resolved, "invalid resolved records")
+        previous = record["previous_directory"]
+        require(previous is None or slot_name(previous) != record["directory"], "a repair keeps no previous slot of itself")
     else:
         require(record["previous_directory"] is not None and slot_name(record["previous_directory"]) != record["directory"],
                 "a move or revert needs another slot")
@@ -183,7 +193,7 @@ def validate_note(record):
         require(_sha256(item["after_sha256"]) and (item["before_sha256"] is None if not item["present_before"]
                                                    else _sha256(item["before_sha256"])), "invalid note file hash")
     move = record["cache_move"]
-    require(move is None or record["note_kind"] == "revert", "only a revert moves caches")
+    require(move is None or record["note_kind"] in ("revert", "repair"), "only a revert or repair moves caches")
     if move is not None:
         fields(move, ("planned", "moved", "destination"))
         require(move["destination"] == CACHES + "/" + record["binding_id"], "invalid cache move destination")
@@ -202,6 +212,10 @@ def validate_note(record):
     return record
 
 
+def _binding_id(value):
+    return type(value) is str and re.fullmatch(r"binding-[0-9a-f]{32}", value) is not None
+
+
 def _sha256(value):
     return type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
@@ -214,6 +228,9 @@ def write_note(store, record):
 
 def history(store, key):
     """Binding history of one registration with its supplementary records (design 4.3 table).
+
+    Unfinished records that a completed repair names in ``resolved_bindings`` are left out
+    here, the one place every reader of the history goes through (design: lifecycle 5.3).
 
     Each item: {"binding_id", "status", "completed_files", "tool_version", "note": record | None,
     "note_state": "valid" | "old" | "missing"}. Also returns the orphan notes (no binding
@@ -263,7 +280,17 @@ def history(store, key):
                       "completed_files": list(record["completed_files"]), "tool_version": record["tool_version"],
                       "note": found, "note_state": state})
     orphans = [record for binding_id, record in sorted(notes.items()) if binding_id not in bindings]
+    resolved = {name for item in items if item["status"] == "binding-verified" and item["note"] is not None
+                for name in item["note"].get("resolved_bindings", ())}
+    items = [item for item in items if item["status"] == "binding-verified" or item["binding_id"] not in resolved]
     return items, orphans
+
+
+def unfinished(items):
+    """Records of a binding that stopped part way: still running, or failed after writing a file
+    (one that failed before writing anything is not counted; design: lifecycle 7.1)."""
+    return [item for item in items if item["status"] == "binding-running" or
+            (item["status"] == "binding-failed" and item["completed_files"])]
 
 
 def history_state(items):
@@ -803,6 +830,99 @@ def move_caches(store, root, plan_caches, binding_id, record, record_hash):
     return record_hash
 
 
+def check_return(*, record, record_sha256, config, source, games, steam, settings, home, target_dir, saved,
+                 previous_slots, proc_root):
+    """Read-only checks to assign a game to another placed preparation slot (design 4.8), shared by
+    recovery.sh 3 and 8: the game identity, the prefix version, the stopped game and slot, the slot
+    against its saved data, its caches, the binding plan and the dependencies (shown only)."""
+    from preparation_binding import plan_binding
+    from preparation_common import safe_path
+    from preparation_payload import verify_fex_runtime_tree
+    from preparation_processes import ProcessStopCheck, observe_slot_users
+    from preparation_recheck import check_game_identity
+    from preparation_slot_manifest import inventory_of
+    key = record["app_id"]
+    target_root = safe_path(steam / "compatibilitytools.d" / target_dir, steam)
+    identity = check_game_identity(record=record, record_sha256=record_sha256, source=source, games=games,
+                                   steam=steam, home=home)
+    compatdata = identity["compatdata"]
+    stop = ProcessStopCheck(compatdata, proc_root)
+    _, tool_hashes = registered_tool(steam, target_dir)
+    proton_raw = (target_root / "proton").read_bytes()
+    require(hashlib.sha256(proton_raw).hexdigest() == tool_hashes["proton"], "slot launcher changed while reading")
+    blockers = []
+    version_file = safe_path(compatdata / "version", steam)
+    if not prefix_version_matches(proton_raw, version_file.read_bytes() if version_file.is_file() else None):
+        blockers.append("prefix-version-differs")
+    if not stop.check()["clear_in_view"]:
+        blockers.append("game-prefix-in-use")
+    users = observe_slot_users(target_root, proc_root)
+    if not users["clear"]:
+        blockers.append("target-slot-in-use")
+    verified = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
+    caches = list_caches(target_root, verified)
+    plan = plan_binding(steam, settings, key, target_dir)
+    dependencies, dependencies_unreadable = revert_dependencies(
+        record, config, compatdata, identity["exe"], stop, saved, target_root, previous_slots)
+    return SimpleNamespace(record=record, record_sha256=record_sha256, source=source, games=games, steam=steam,
+                           settings=settings, home=home, target_dir=target_dir, target_root=target_root, saved=saved,
+                           proc_root=proc_root, compatdata=compatdata, stop=stop, tool_hashes=tool_hashes,
+                           blockers=blockers, users=users, verified=verified, caches=caches, plan=plan,
+                           dependencies=dependencies, dependencies_unreadable=dependencies_unreadable)
+
+
+def apply_return(found, store, *, environment, placed_record, bundle, under_lock, make_note, progress):
+    """Under the held game lock: assign the game to the checked slot. The note (``make_note(run_id,
+    cache_move)``) is written first, then the slot's caches move to the private store, then the
+    settings. ``progress`` receives the note, so a later failure still reports the moved caches."""
+    import preparation_selection as selection
+    from preparation_binding import apply_binding
+    from preparation_payload import verify_fex_runtime_tree
+    from preparation_processes import observe_slot_users
+    from preparation_recheck import check_game_identity
+    from preparation_slot_manifest import inventory_of
+    from preparation_slot_manifest import state as manifest_state
+    key, target_root, saved = found.record["app_id"], found.target_root, found.saved
+    moved = {"done": False}
+    require(not found.blockers, "assignment blocked")
+
+    def verify_slot():
+        return verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
+
+    def ready():
+        current_source, _, now = selection.registration_catalog(environment)
+        require(current_source == found.source and now.get(key) == found.games.get(key), "registration changed")
+        check_game_identity(record=found.record, record_sha256=found.record_sha256, source=found.source, games=now,
+                            steam=found.steam, home=found.home)
+        require(found.stop.check()["clear_in_view"], "target process view not clear")
+        require(observe_slot_users(target_root, found.proc_root)["clear"], "revert target slot in use")
+        state, current = manifest_state(store, found.target_dir)
+        require(state == "same" and current == saved, "slot data changed")
+        require(placed_slots(store)[0].get(found.target_dir, False) == placed_record,
+                "revert target placement record changed")
+        _, hashes = registered_tool(found.steam, found.target_dir)
+        require(hashes == found.tool_hashes, "slot tool changed")
+        result = verify_slot()
+        if moved["done"]:
+            require(result.get("python_caches") is None, "caches appeared in the revert target")
+        return {"target": True, "stopped": True, "slot_record": True}
+
+    def locked(fresh):
+        under_lock(fresh)
+        require(list_caches(target_root, verify_slot()) == found.caches, "revert target caches changed")
+
+    def on_binding_id(run_id):
+        entry = make_note(run_id, {"planned": found.caches, "moved": [], "destination": CACHES + "/" + run_id})
+        record_hash = write_note(store, entry)
+        progress.update(entry=entry)
+        move_caches(store, target_root, found.caches, run_id, entry, record_hash)
+        require(verify_slot().get("python_caches") is None, "caches remain in the revert target")
+        moved["done"] = True
+
+    return apply_binding(found.plan, found.steam, found.settings, store, ready, kind="revert", bundle_directory=bundle,
+                         under_lock=locked, on_binding_id=on_binding_id)
+
+
 def interactive_revert(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
                        steam=None, settings=None, home=None, runtime_root=None, proc_root=None):
     """Individual operation 6: assign one game back to another preparation slot (design 4.8)."""
@@ -811,15 +931,10 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
     from pathlib import Path
 
     import preparation_selection as selection
-    from preparation_binding import apply_binding, plan_binding
     from preparation_common import safe_path
     from preparation_dependency_install import describe_error
     from preparation_game_prefix import RECORDS
-    from preparation_payload import runtime_writes, verify_fex_runtime_tree
-    from preparation_processes import ProcessStopCheck, observe_slot_users
-    from preparation_recheck import check_game_identity
-    from preparation_slot_manifest import inventory_of
-    from preparation_slot_manifest import state as manifest_state
+    from preparation_payload import runtime_writes
     from preparation_store import PrivateStore
 
     stream = sys.stdin if input_stream is None else input_stream
@@ -898,36 +1013,19 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
             require(answer.isascii() and answer.isdecimal() and 1 <= int(answer) <= len(ordered), "invalid slot selection")
             target_dir = ordered[int(answer) - 1]
             saved = dict(targets)[target_dir]
-            target_root = safe_path(steam / "compatibilitytools.d" / target_dir, steam)
             protected.extend(Path(game["exe"]).parent for game in games.values())
             stage = "revert-check"
-            identity = check_game_identity(record=record, record_sha256=digest, source=source, games=games, steam=steam,
-                                           home=home)
-            compatdata = identity["compatdata"]
-            stop = ProcessStopCheck(compatdata, proc_root)
-            _, tool_hashes = registered_tool(steam, target_dir)
-            proton_raw = (target_root / "proton").read_bytes()
-            require(hashlib.sha256(proton_raw).hexdigest() == tool_hashes["proton"], "slot launcher changed while reading")
-            blockers = []
-            version_file = safe_path(compatdata / "version", steam)
-            if not prefix_version_matches(proton_raw, version_file.read_bytes() if version_file.is_file() else None):
-                blockers.append("prefix-version-differs")
-            if not stop.check()["clear_in_view"]:
-                blockers.append("game-prefix-in-use")
-            users = observe_slot_users(target_root, proc_root)
-            if not users["clear"]:
-                blockers.append("target-slot-in-use")
-            verified = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
-            caches = list_caches(target_root, verified)
-            plan = plan_binding(steam, settings, key, target_dir)
-            dependencies, dependencies_unreadable = revert_dependencies(
-                record, config, compatdata, identity["exe"], stop, saved, target_root, other_roots[target_dir])
+            found = check_return(record=record, record_sha256=digest, config=config, source=source, games=games,
+                                 steam=steam, settings=settings, home=home, target_dir=target_dir, saved=saved,
+                                 previous_slots=other_roots[target_dir], proc_root=proc_root)
+            compatdata, caches, plan, blockers = found.compatdata, found.caches, found.plan, found.blockers
+            dependencies, dependencies_unreadable = found.dependencies, found.dependencies_unreadable
             report = {"mode": "revert-result", "tool_version": VERSION, "app_id": key, "from": bundle, "to": target_dir,
                       "marked": mark == target_dir, "caches_to_move": len(caches), "blockers": blockers,
                       "dependencies": dependencies, "dependencies_unreadable": dependencies_unreadable,
                       "refused_targets": refused, "unreadable_games": unreadable,
-                      "slot_runtime_writes": runtime_writes(verified), "binding_written": False,
-                      "preparation_complete": False, "process_observation": {"slot_users": users}}
+                      "slot_runtime_writes": runtime_writes(found.verified), "binding_written": False,
+                      "preparation_complete": False, "process_observation": {"slot_users": found.users}}
             print("戻す先: " + selection._text(target_dir), file=output)
             print("戻す先のProtonは、置いたときに保存した中身の一覧と照合しました（配布物とは照合していません）。", file=output)
             for item in dependencies:
@@ -958,46 +1056,17 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
                 stage, started = "revert-apply", True
                 selection._private_report_directory(home, protected)
                 lock = hashlib.sha256(str(compatdata).encode()).hexdigest()
-                moved = {"done": False}
                 with PrivateStore(management) as store, store.locked(lock):
-                    def ready():
-                        current_source, _, now = selection.registration_catalog(environment)
-                        require(current_source == source and now.get(key) == games.get(key), "registration changed")
-                        check_game_identity(record=record, record_sha256=digest, source=source, games=now, steam=steam,
-                                            home=home)
-                        require(stop.check()["clear_in_view"], "target process view not clear")
-                        require(observe_slot_users(target_root, proc_root)["clear"], "revert target slot in use")
-                        found, current = manifest_state(store, target_dir)
-                        require(found == "same" and current == saved, "slot data changed")
-                        require(placed_slots(store)[0].get(target_dir, False) == placed_at_list[target_dir],
-                                "revert target placement record changed")
-                        _, hashes = registered_tool(steam, target_dir)
-                        require(hashes == tool_hashes, "slot tool changed")
-                        result = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
-                        if moved["done"]:
-                            require(result.get("python_caches") is None, "caches appeared in the revert target")
-                        return {"target": True, "stopped": True, "slot_record": True}
-
                     def under_lock(fresh):
                         current = current_selection(fresh.before, key)
                         require(points_to(current["games"], bundle, bundle_tool) and
                                 points_to(current["applied"], bundle, bundle_tool) and current["config"] == bundle_tool,
                                 "assignment changed")
-                        again = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
-                        require(list_caches(target_root, again) == caches, "revert target caches changed")
 
-                    def on_binding_id(run_id):
-                        entry = note(run_id, key, "revert", target_dir, bundle, plan,
-                                     cache_move={"planned": caches, "moved": [], "destination": CACHES + "/" + run_id})
-                        record_hash = write_note(store, entry)
-                        progress.update(entry=entry)
-                        move_caches(store, target_root, caches, run_id, entry, record_hash)
-                        strict = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
-                        require(strict.get("python_caches") is None, "caches remain in the revert target")
-                        moved["done"] = True
-
-                    result = apply_binding(plan, steam, settings, store, ready, kind="revert", bundle_directory=bundle,
-                                           under_lock=under_lock, on_binding_id=on_binding_id)
+                    def make_note(run_id, cache_move):
+                        return note(run_id, key, "revert", target_dir, bundle, plan, cache_move=cache_move)
+                    result = apply_return(found, store, environment=environment, placed_record=placed_at_list[target_dir],
+                                          bundle=bundle, under_lock=under_lock, make_note=make_note, progress=progress)
                 report.update(binding=result, binding_written=result["status"] == "binding-verified",
                               writes=[{"scope": "target-only-games-config-state"},
                                       {"scope": "private-binding-backup-record-and-note"},

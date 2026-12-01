@@ -61,6 +61,7 @@ for test in \
     /input/prefix-preparation/test_preparation_batch.py \
     /input/prefix-preparation/test_preparation_diagnose.py \
     /input/prefix-preparation/test_preparation_redo.py \
+    /input/prefix-preparation/test_preparation_repair.py \
     /input/prefix-preparation/test_preparation_folder_reads.py \
     /input/prefix-preparation/test_preparation_selection.py \
     /input/banner-proton/test-softdenchi-install.py \

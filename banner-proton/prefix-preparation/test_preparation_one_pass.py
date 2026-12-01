@@ -87,19 +87,36 @@ class ActionTableTests(unittest.TestCase):
                 self.before = {'games': b'a', 'config': b'b', 'state': b'c'}
                 self.after = {name: value if name in same else value + b'!' for name, value in self.before.items()}
         everything = ('games', 'config', 'state')
-        self.assertEqual(one_pass.binding_action(Plan(everything), [])[0], 'already-bound')
         failed_early = {'status': 'binding-failed', 'completed_files': []}
         failed_late = {'status': 'binding-failed', 'completed_files': ['games']}
+        running = {'status': 'binding-running', 'completed_files': []}
         verified = {'status': 'binding-verified', 'completed_files': list(everything)}
-        self.assertEqual(one_pass.binding_action(Plan(everything), [failed_late])[0], 'already-bound')
+
+        def action(same, history, elsewhere=False):
+            return one_pass.binding_action(Plan(same), history, elsewhere)
+
+        incomplete = ('stop', 'binding-record-incomplete')
+        partial = ('stop', 'binding-partially-applied')
+        # Every file bound: ready only with a completed record; without any record it is bound again.
+        self.assertEqual(action(everything, [verified]), ('already-bound', None))
+        self.assertEqual(action(everything, [verified, failed_late]), ('already-bound', None))
+        self.assertEqual(action(everything, []), ('apply', None))
+        self.assertEqual(action(everything, [failed_early]), ('apply', None))
+        self.assertEqual(action(everything, [failed_late]), incomplete)
+        self.assertEqual(action(everything, [running]), incomplete)
+        # Consistently on another slot (a move or alignment handles it), only with a completed record.
+        self.assertEqual(action((), [verified], True), ('stop', 'binding-assigned-to-another-slot'))
+        self.assertEqual(action(('games',), [verified], True), ('stop', 'binding-assigned-to-another-slot'))
         # A partial state stops whatever the history says; it is never completed automatically.
-        self.assertEqual(one_pass.binding_action(Plan(('state',)), []), ('stop', 'binding-partially-applied'))
-        self.assertEqual(one_pass.binding_action(Plan(('state',)), [failed_late]), ('stop', 'binding-partially-applied'))
-        self.assertEqual(one_pass.binding_action(Plan(()), [verified]), ('stop', 'binding-changed-after-verified-binding'))
-        self.assertEqual(one_pass.binding_action(Plan(()), [failed_late]), ('stop', 'previous-binding-wrote-files'))
+        for history in ([], [failed_late], [verified], [running]):
+            self.assertEqual(action(('state',), history), partial)
+        self.assertEqual(action((), [verified]), ('stop', 'binding-changed-after-verified-binding'))
+        self.assertEqual(action((), [failed_late]), incomplete)
+        # A binding stopped before its first file was written also stops (it was started).
+        self.assertEqual(action((), [running]), incomplete)
         # A binding that failed before writing anything does not block a new one.
-        self.assertEqual(one_pass.binding_action(Plan(()), [failed_early]), ('apply', None))
-        self.assertEqual(one_pass.binding_action(Plan(()), []), ('apply', None))
+        self.assertEqual(action((), [failed_early]), ('apply', None))
+        self.assertEqual(action((), []), ('apply', None))
 
     def test_preapproved_stop_reads_no_input_and_records_how_it_was_confirmed(self):
         class Session:
@@ -253,11 +270,11 @@ class OnePassTests(GAME['GamePrefixTests']):
                 _, report, output, commands = self.run_detail(answer)
                 self.assertEqual((report, commands), (None, []))
                 self.assertIn('違い: script: usr/local/bin/droiddeck-proton-run', output)
-                self.assertIn('このあと1.0の版は使えなくなります。', output)
+                self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
         _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual(report['status'], 'ready-to-launch', output)
         self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])
-        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.1.0')
+        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.2.0')
 
     def test_a_change_of_the_runtime_after_the_confirmation_writes_nothing(self):
         real = one_pass.ProcessStopCheck

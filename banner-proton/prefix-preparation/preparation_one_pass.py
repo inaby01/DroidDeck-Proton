@@ -50,7 +50,10 @@ BINDING_BLOCKED = "全依存が検証済みになるまで割り当てません�
 # The plan saw the game or Wine running (design: no-SoftDenchi 4.4); the next run continues from here.
 BINDING_RUNNING = ("ゲームかWineが動いているため、割り当てる前に止めました。初期化は済んでいます。"
                    "すべてのゲームとWineを終了してから、もう一度実行すると続きから準備します。")
-BINDING_STOP = "割り当ての状態に確認が要ります。設定は変更していません。"
+BINDING_STOP = "割り当ての状態に確認が要ります。設定は変更していません。recovery.sh の8で割り当てをそろえ直せます。"
+BINDING_ELSEWHERE = "binding-assigned-to-another-slot"
+BINDING_ELSEWHERE_STOP = ("このゲームは別の準備用Protonに割り当てられています。設定は変更していません。"
+                          "このProtonへ移すときは prepare.sh か recovery.sh の2を使ってください。")
 # Records after which a new installation may follow (same rule as retry_blockers), except failures.
 RETRYABLE = ("cancelled-absent", "stopped-before-installer", "running", "needs-user")
 
@@ -261,20 +264,30 @@ def _game_records(management):
 
 
 def binding_history(store, key):
-    """Binding records of this registration, from any tool version (only their shape is checked).
+    """The history ``binding_action`` judges: the binding records of this registration from any
+    tool version, without those a completed repair resolved (design: lifecycle 5.3).
 
     An unreadable record that may belong to this registration stops, since it could hide a
-    partial binding; records of other registrations are not interpreted.
+    partial binding.
     """
-    from preparation_binding import validate_binding_record
-    history = []
-    for item in store.inventory()["bindings"]:
-        name = item["binding_id"] + ".json" if "binding_id" in item else item["object"]
-        record, _ = store.read_record("bindings", name)
-        validate_binding_record(record, any_version=True)
-        if record["app_id"] == key:
-            history.append({"status": record["status"], "completed_files": list(record["completed_files"])})
-    return history
+    from preparation_proton_update import history
+    return history(store, key)[0]
+
+
+def binding_elsewhere(management, steam, binding, bundle, superseded, items):
+    """Whether the game is consistently on another preparation slot that a move or alignment
+    handles, so the guidance is that and not a repair (design: lifecycle 7.1). Read-only."""
+    from preparation_proton_update import classify, placed_roots
+    if not os.path.lexists(management):
+        return False
+    with PrivateStore(management) as store:
+        placed = placed_roots(store, steam, bundle)[1]
+    decision = classify(binding.before, binding.registration_id, bundle, placed, steam, superseded, items)
+    return decision["kind"] in ("move", "align")
+
+
+def binding_stop_text(reason):
+    return BINDING_ELSEWHERE_STOP if reason == BINDING_ELSEWHERE else BINDING_STOP
 
 
 def apply_note(store, key, plan, before=None):
@@ -312,27 +325,34 @@ def previous_roots(common):
         return ()
 
 
-def binding_action(binding, history):
-    """Design 5.2: decided by the current three files, never by a past record alone.
+def binding_action(binding, history, elsewhere=False):
+    """Design lifecycle 7.1: decided by the current three files and the binding records.
 
-    All files bound: already bound. Some bound: stop (a partial state is never completed
-    automatically). None bound: bind, unless a past binding wrote files (it was verified, or
-    it failed after writing) and the files have changed since.
+    All files bound: already bound with a completed record; without any record it is bound
+    again so that a record exists (a game left without one could never be moved), and with
+    only unfinished records it stops. Otherwise nothing partial is completed automatically:
+    stop, unless no file is bound and no past binding completed or stopped part way.
+    ``elsewhere`` (``binding_elsewhere``) names the stop a move handles.
     """
     from preparation_binding import FILES
-    from preparation_proton_update import bound_files
+    from preparation_proton_update import bound_files, unfinished
     # Compared by meaning, not bytes: a DroidDeck screen choice with the tool ID as ``name`` is bound (Proton update 4.6).
     meaning = (bound_files(binding.before, binding.registration_id, binding.directory, binding.tool)
                if hasattr(binding, "registration_id") else [])
     bound = [name for name in FILES if binding.before[name] == binding.after[name] or name in meaning]
+    verified = any(item["status"] == "binding-verified" for item in history)
     if len(bound) == len(FILES):
-        return "already-bound", None
+        if verified:
+            return "already-bound", None
+        return ("stop", "binding-record-incomplete") if unfinished(history) else ("apply", None)
+    if verified and elsewhere:
+        return "stop", BINDING_ELSEWHERE
     if bound:
         return "stop", "binding-partially-applied"
-    if any(item["status"] == "binding-verified" for item in history):
+    if verified:
         return "stop", "binding-changed-after-verified-binding"
-    if any(item["completed_files"] for item in history):
-        return "stop", "previous-binding-wrote-files"
+    if unfinished(history):
+        return "stop", "binding-record-incomplete"
     return "apply", None
 
 
@@ -530,17 +550,22 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
         stage.append("binding")
         bplan = plan_game_binding(record=record, record_sha256=record_digest, source=source, games=games,
                                   stop_check=stop_check, recipe=softdenchi, **common, **extra)
-        action, reason = binding_action(bplan.binding, history)
+        elsewhere = binding_elsewhere(management, common["steam"], bplan.binding, bplan.base.customization.directory,
+                                      tuple(common["config"].get("supersedes", ())), history)
+        action, reason = binding_action(bplan.binding, history, elsewhere)
         if action == "already-bound" and roots:
             # A moved game before its first launch: its layout may still link into the previous slot.
             bplan = plan_game_binding(record=record, record_sha256=record_digest, source=source, games=games,
                                       stop_check=stop_check, recipe=softdenchi, previous_slots=roots, **common, **extra)
         steps.append({"step": "binding-plan", "evaluated": True, "plan": bplan.summary(), "action": action, "reason": reason})
         remaining = blockers_left(bplan.blockers, pending)
+        if action == "stop" and reason == BINDING_ELSEWHERE:
+            # Before the blockers: a moved or returned game's layout may block here, and the move is what it needs.
+            return stopped("binding", reason, binding_stop_text(reason))
         if remaining:
             return stopped("binding", "binding-blocked:" + ",".join(remaining), BINDING_BLOCKED)
         if action == "stop":
-            return stopped("binding", reason, BINDING_STOP)
+            return stopped("binding", reason, binding_stop_text(reason))
         if action == "apply":
             actions.append("binding")
         return {"next": "continue" if actions else "ready", "actions": actions, "steps": steps}
@@ -892,7 +917,8 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             print("     " + RELEASE_TEXT, file=output)
         print(f"  {next(steps)}) ゲームフォルダーのファイルなど、ほかの依存は読み取りで照合（配置はしません）", file=output)
         print(f"  {next(steps)}) 依存がすべて検証済みなら、このゲームだけを準備用Protonへ割り当て（" +
-              text(", ".join(binding.summary()["planned_files"]) or "変更なし") + "）", file=output)
+              text(", ".join(binding.summary()["planned_files"]) or "設定の変更なし。割り当ての記録がなければ残します") +
+              "）", file=output)
         if evaluation is not None:
             print("今の状態から見込まれること: " + ("・".join(text(action_text(action, recipes)) for action in evaluation["actions"])
                                              or "入れるもの・割り当ての変更はありません（照合だけ）"), file=output)
@@ -1061,7 +1087,10 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             summary = bplan.summary()
             for item in summary["dependencies"]:
                 print("  依存: " + text(item["dependency_id"] + " / " + item["state"]), file=output)
-            action, reason = binding_action(bplan.binding, binding_history(store, key))
+            history = binding_history(store, key)
+            action, reason = binding_action(bplan.binding, history, binding_elsewhere(
+                management, steam, bplan.binding, bplan.base.customization.directory,
+                tuple(config.get("supersedes", ())), history))
             report["steps"].append({"step": "binding-plan", "plan": summary, "action": action, "reason": reason})
             # Dependencies first (design 5.1 step 4 before 5): an already bound game is not "ready" while one is unverified.
             if bplan.blockers:
@@ -1070,7 +1099,7 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             if action == "already-bound":
                 print("このゲームはすでに準備用Protonに割り当て済みです。設定は変更しません。", file=output)
             elif action == "stop":
-                raise Stopped(stage, reason, BINDING_STOP)
+                raise Stopped(stage, reason, binding_stop_text(reason))
             else:
                 confirmed("binding")
                 result = apply_game_binding(bplan, store, lambda: plan_game_binding(

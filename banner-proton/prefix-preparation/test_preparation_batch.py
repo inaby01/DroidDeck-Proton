@@ -999,19 +999,25 @@ class RuntimePinTests(NewGameBatchTests):
         with PrivateStore(self.f.store_root) as store:
             self.assertEqual(store.read_record('installations', record['installation_id'] + '.json')[0]['status'], 'running')
 
-    def test_the_notice_of_the_first_1_1_write_is_shown_only_before_it(self):
+    def test_the_notice_of_the_first_write_is_shown_only_before_it(self):
         marker = self.f.store_root / 'store.json'
         marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation'}))
         _, _, output = self.first_screen('q\n')
-        self.assertIn('このあと1.0の版は使えなくなります。', output)
+        self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
         self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
         self.forget_manifest()
         _, _, output = self.first_screen('1\n')
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.1.0')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.2.0')
         self.forget_manifest()
         _, _, output = self.first_screen('q\n')
         self.assertIn('この内容で実行しますか', output)
-        self.assertNotIn('1.0の版は使えなくなります', output)
+        self.assertNotIn('版は書き込めなくなります', output)
+        # A store an earlier 1.1.0 wrote: it can still read, but no longer write after this one.
+        marker.write_text(json.dumps({'schema_version': 1, 'application': 'droiddeck-prefix-preparation',
+                                      'writer': '1.1.0'}))
+        _, _, output = self.first_screen('q\n')
+        self.assertIn('このあと1.1.0の版は書き込めなくなります（状態の確認はできます）。', output)
+        self.assertNotIn('1.0の版は使えなくなり', output)
 
 
 @own_tests_only

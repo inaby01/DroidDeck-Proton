@@ -27,7 +27,7 @@ OUTCOMES = {"done": "完了", "not-started": "未着手", "skipped": "書き込�
             "running": "実行中に中断・要確認"}
 # binding_action's stops (preparation_one_pass.py): the settings need a look before any rerun.
 BINDING_HISTORY_STOPS = frozenset(("binding-partially-applied", "binding-changed-after-verified-binding",
-                                   "previous-binding-wrote-files"))
+                                   "binding-record-incomplete", "binding-assigned-to-another-slot"))
 STAGE_TEXT = {
     "softdenchi-interactive": "ソフト電池の導入",
     "softdenchi-silent": "ソフト電池の導入",
@@ -50,8 +50,8 @@ SKIP_TEXT = {
     "slot-not-placed-by-this-tool": "ツールが置いた記録のない準備用Protonに割り当てられています（DroidDeckの画面と同期のコマンドで移せます）",
     "slot-folder-missing-or-unregistered": "割り当て先の準備用Protonのフォルダーがないか、登録を読めません（DroidDeckの画面と同期のコマンドで移せます）",
     "slot-tool-id-differs": "割り当て先の準備用Protonの名前が、フォルダーの登録と違います（DroidDeckの画面と同期のコマンドで移せます）",
-    "binding-running-record": "割り当ての書き換えが途中で止まった記録があります（status.sh で確かめてください）",
-    "binding-failed-after-writing": "割り当ての書き換えが途中で失敗した記録があります（status.sh で確かめてください）",
+    "binding-running-record": "割り当ての書き換えが途中で止まった記録があります（recovery.sh の8でそろえ直せます）",
+    "binding-failed-after-writing": "割り当ての書き換えが途中で失敗した記録があります（recovery.sh の8でそろえ直せます）",
     "no-verified-binding": "割り当てが完了した記録がありません",
     "not-assigned-to-a-placed-slot": "ツールが置いた準備用Protonに割り当てられていません（ツールは移しません）",
 }
@@ -236,9 +236,10 @@ def build(ctx):
                 result["skipped"].append({**entry, "reason": plan.get("reason") or plan.get("error_class") or "stopped",
                                           "next_step": plan.get("next_step")})
                 continue
-            meaningful = [action for action in plan["actions"] if action != "binding" or decision["kind"] != "bound"]
-            if decision["kind"] == "bound" and not meaningful:
-                continue  # Ready to launch: nothing to do.
+            if decision["kind"] == "bound" and not plan["actions"]:
+                # Ready to launch: nothing to do. A bound game without a completed binding record
+                # still has its "binding" action, which writes the record (design: lifecycle 7.1).
+                continue
             if verified and [action for action in plan["actions"] if action != "binding"]:
                 result["skipped"].append({**entry, "reason": "bound-needs-more"})
                 continue
