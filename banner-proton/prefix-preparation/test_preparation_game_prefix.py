@@ -186,6 +186,46 @@ class GamePrefixTests(DEP['InstallTests']):
             record, digest = store.read_record(game.RECORDS, result['trial_id'] + '.json')
         return record, digest
 
+    def test_a_prefix_made_again_or_without_its_marker_is_not_the_initialized_one(self):
+        record, _ = self.initialize()
+        marker = self.game_compat / game.PREFIX_MARKER
+        self.assertTrue(record['prefix_marker'])
+        self.assertEqual(marker.read_text(), record['trial_id'] + '\n')
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        game.require_initialized_directories(self.game_compat, record)
+        replaced = 'game prefix replaced since initialization'
+        # The same directories with another marker, none, or a link to a copy: replaced (inode reuse
+        # cannot be told apart by identity alone).
+        marker.write_text('gprefix-' + '0' * 32 + '\n')
+        with self.assertRaisesRegex(Invalid, replaced):
+            game.require_initialized_directories(self.game_compat, record)
+        copy_ = self.game_compat.parent / 'marker-copy'
+        copy_.write_text(record['trial_id'] + '\n')
+        marker.unlink()
+        with self.assertRaisesRegex(Invalid, replaced):
+            game.require_initialized_directories(self.game_compat, record)
+        marker.symlink_to(copy_)
+        with self.assertRaisesRegex(Invalid, replaced):
+            game.require_initialized_directories(self.game_compat, record)
+        # A record without a marker (1.0.x, 1.1.0) is judged by the directory identities only.
+        older = {name: value for name, value in record.items() if name != 'prefix_marker'}
+        trial.validate_trial_record(older, game.SCOPE, game.ID_PREFIX)
+        game.require_initialized_directories(self.game_compat, older)
+
+    def test_a_marker_that_cannot_be_written_or_is_lost_fails_the_initialization(self):
+        with patch.object(game, 'write_prefix_marker', side_effect=OSError(28, 'no space')), \
+                self.assertRaisesRegex(OSError, 'no space'):
+            self.initialize()
+        with PrivateStore(self.f.store_root) as store:
+            (item,) = store.inventory()['game_prefixes']
+        self.assertEqual((item['status'], item['phase']), ('failed', 'prefix-create'))
+        shutil.rmtree(self.game_compat)
+        shutil.rmtree(self.home / '.local/share/droiddeck-preparation-work/42')
+        with patch.object(game, 'read_prefix_marker', return_value=None):
+            record, _ = self.initialize()
+        self.assertEqual(record['status'], 'failed', record)
+        self.assertNotIn('wineprefix_identity', record)
+
     def test_plan_is_read_only_binds_profile_and_refuses_an_existing_prefix(self):
         before = self.protected()
         with patch('subprocess.Popen', side_effect=AssertionError('plan never executes')):

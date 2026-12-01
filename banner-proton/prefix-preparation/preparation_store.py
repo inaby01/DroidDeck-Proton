@@ -339,6 +339,15 @@ class PrivateStore:
                     pass
         return hashlib.sha256(raw).hexdigest()
 
+    def record_hash(self, parts, name):
+        """The SHA-256 of one record's bytes without interpreting them, or None when absent."""
+        try:
+            with self.directory(parts) as fd:
+                raw = self._read(fd, name, missing=True)
+        except FileNotFoundError:
+            return None
+        return None if raw is None else hashlib.sha256(raw).hexdigest()
+
     def retire_record(self, directory, name, destination):
         """Move one record to retired/<destination>/<directory>/ (1.0.0 redo). Never deletes or replaces;
         readers of ``directory`` no longer see it."""

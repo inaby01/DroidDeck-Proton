@@ -95,7 +95,9 @@ def validate_trial_record(record, scope, id_prefix):
                     "exit_code", "prefix_version_sha256", "runtime_execution_verified", "device_namespace_verified",
                     "preparation_complete"),
            ("error", "stop_observation", "settings_identity_unchanged", "profile", "prefix_identity",
-            "wineprefix_identity", "vc_runtime_fingerprint"))
+            "wineprefix_identity", "vc_runtime_fingerprint", "prefix_marker"))
+    require(record.get("prefix_marker", True) is True and ("prefix_marker" not in record or "prefix_identity" in record),
+            "game prefix marker inconsistent")
     if "vc_runtime_fingerprint" in record:
         from preparation_vc_record import validate_initial
         validate_initial(record["vc_runtime_fingerprint"])

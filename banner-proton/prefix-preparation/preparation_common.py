@@ -64,6 +64,25 @@ def app_id(value):
     return str(value & 0xFFFFFFFF)
 
 
+def folder_pin(path):
+    """Identity and change times of what is at ``path`` (links not followed), or None when absent.
+
+    Compared between a confirmation and the first change: a folder deleted and made again can get
+    the same inode, so its times are part of the pin (design: lifecycle 13.2)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return {"device": info.st_dev, "inode": info.st_ino, "ctime_ns": info.st_ctime_ns, "mtime_ns": info.st_mtime_ns}
+
+
+def same_folder(pin, path):
+    """Whether ``path`` is the folder ``pin`` names by identity (its times may differ)."""
+    found = folder_pin(path)
+    return found is not None and pin is not None and \
+        (found["device"], found["inode"]) == (pin["device"], pin["inode"])
+
+
 def safe_path(value, root=None):
     path = Path(string(str(value)))
     require(path.is_absolute() and ".." not in path.parts, "absolute path without '..' required")

@@ -7,6 +7,7 @@ profile is bound to the record; dependencies and binding are separate steps.
 
 import hashlib
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from preparation_assets import (
 from preparation_common import (
     SHA256,
     VERSION,
+    Invalid,
     fields,
     identifier,
     regular_open,
@@ -42,6 +44,7 @@ RECORDS = "game-prefixes"
 # may be any identifier, including this text.
 PROCESS_BLOCKER = "process:target-process-view-not-clear"
 ID_PREFIX = "gprefix-"
+PREFIX_MARKER = ".prefix-preparation-id"
 HANDLERS = ("softdenchi-interactive", "mfc-local", "game-folder-file", "prefix-dll")
 # Handlers whose recipes may be declared ready: the guarded SoftDenchi installer, a read-only
 # check of a file already in the registered game's folder (nothing is copied or installed), and
@@ -78,6 +81,41 @@ def require_initialized_directories(compatdata, record):
     """Directory swaps only: restoring files inside the same directories is not detected."""
     require(prefix_identity(compatdata) == record["prefix_identity"], "game prefix replaced since initialization")
     require(wineprefix_identity(compatdata) == record["wineprefix_identity"], "game Wine prefix replaced since initialization")
+    # A folder made again can get the same inode; from 1.2.0 the tool's marker tells it apart.
+    require(not record.get("prefix_marker") or read_prefix_marker(compatdata) == record["trial_id"],
+            "game prefix replaced since initialization")
+
+
+def write_prefix_marker(compatdata, trial_id):
+    """Name the initialization inside the prefix folder it just created (design: lifecycle 13.1).
+
+    Proton keeps only its own files and ``pfx`` there. A new file only, never replaced."""
+    fd = os.open(safe_path(compatdata), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        descriptor = os.open(PREFIX_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write((trial_id + "\n").encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_prefix_marker(compatdata):
+    """The initialization the prefix's marker names, or None when there is no usable marker."""
+    try:
+        descriptor = os.open(safe_path(compatdata) / PREFIX_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1):
+                return None
+            raw = stream.read(129)
+    except (OSError, Invalid):
+        return None
+    if len(raw) > 128 or not raw.endswith(b"\n") or not raw[:-1].isascii():
+        return None
+    return raw[:-1].decode("ascii")
 
 
 def registration_identity(exe, title):
@@ -322,9 +360,12 @@ class GamePrefixSession(trial.TrialSession):
 
     def _prefix_created(self):
         # Saved before spawn: later steps accept only this directory, never a replacement at the same path.
-        self.record["prefix_identity"] = prefix_identity(self.plan.compatdata)
+        # The marker first: a failure here still saves a record without the identity (its phase needs none).
+        write_prefix_marker(self.plan.compatdata, self.record["trial_id"])
+        self.record.update(prefix_identity=prefix_identity(self.plan.compatdata), prefix_marker=True)
 
     def _initialized(self):
+        require(read_prefix_marker(self.plan.compatdata) == self.record["trial_id"], "game prefix marker lost")
         # The WINEPREFIX exists only after the fixed initialization; bind later steps to it as well.
         self.record["wineprefix_identity"] = wineprefix_identity(self.plan.compatdata)
 
