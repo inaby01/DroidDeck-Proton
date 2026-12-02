@@ -158,6 +158,12 @@ def _notice(screen, chosen, files, destination):
     print("操作が終わるまで、ゲームを起動せず、DroidDeckの画面でProtonを変えないでください。", file=output)
 
 
+def _cleanup_note(blockers, output):
+    from preparation_slot_removal import BLOCKER, UNFINISHED_TEXT
+    if BLOCKER in blockers:
+        print(UNFINISHED_TEXT, file=output)
+
+
 def _to_bundle(screen, chosen, placed):
     """The destination this bundle's slot: the plan of a move, its dependencies required."""
     from preparation_game_prefix import apply_game_binding
@@ -193,6 +199,7 @@ def _to_bundle(screen, chosen, placed):
     if blockers:
         for blocker in blockers:
             print("停止理由: " + text(blocker), file=output)
+        _cleanup_note(blockers, output)
         print("そろえ直しません。変更せずに結果を保存します。", file=output)
         return result
     files = plan.binding.before
@@ -249,6 +256,7 @@ def _to_other(screen, chosen, target_dir, saved, placed_record, previous_slots):
     if found.blockers:
         for blocker in found.blockers:
             print("停止理由: " + text(blocker), file=output)
+        _cleanup_note(found.blockers, output)
         print("そろえ直しません。変更せずに結果を保存します。", file=output)
         return result
     files = found.plan.before

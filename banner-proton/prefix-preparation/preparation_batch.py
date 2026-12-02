@@ -345,8 +345,9 @@ def show(ctx, listing):
         error = slot.get("error") or {}
         print("置いてある準備用Protonが配布物と一致しません（" + _text(str(error.get("reason") or error.get("error_class"))) +
               "）。", file=output)
-        print("配布物は照合できました。同じ名前で置いてある準備用Protonの中身が違います。ツールは置いてあるProtonを書き換えないため、"
-              "このバンドルでは準備も移すこともしません。違いはstatus.shで確かめられます。", file=output)
+        print("配布物は照合できました。同じ名前で置いてある準備用Protonの中身が違います。このバンドルでは"
+              "準備も移すこともしません。違いはstatus.shで確かめられます。recovery.shの10で、新しいProtonを置き直せます"
+              "（今のProtonは脇に残ります）。", file=output)
         return False
     print(file=output)
     items = listing["items"]

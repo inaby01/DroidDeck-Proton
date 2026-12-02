@@ -13,6 +13,7 @@ never from the record's state alone. Nothing here follows a link into a folder i
 """
 
 import contextlib
+import errno
 import hashlib
 import os
 import secrets
@@ -330,7 +331,11 @@ def probe_exchange(tools):
     try:
         tools_fd = os.open(tools, flags)
         try:
+            inside, outside = os.stat(staging / "tree").st_ino, os.stat(named).st_ino
             rename_exchange(rename, stage_fd, "tree", tools_fd, named.name)
+            # A call that ignores the exchange flag would not fail on empty folders but would on the real ones.
+            if (os.stat(staging / "tree").st_ino, os.stat(named).st_ino) != (outside, inside):
+                raise OSError(errno.ENOTSUP, "the folders were not exchanged")
         finally:
             os.close(tools_fd)
     finally:
@@ -545,7 +550,7 @@ OUTCOME_TEXT = {"done": "完了しました", "stopped": "中止しました", "
 STOPPED_TEXT = {"not-exchanged": "入れ替える前で止まっていたため中止しました（古いProtonはそのままです）",
                 "nothing-moved": "何も移していなかったので中止しました",
                 "hidden-folder-differs": "記録と違うフォルダーがあるため、触れずに中止しました",
-                "published-tree-differs": "置き直したProtonの中身が違うため中止しました（古いProtonは脇に残っています）"}
+                "published-tree-differs": "置き直したProtonの中身が違うため中止しました（置き直しはもう一度選べます）"}
 
 
 def _earlier(ctx, stream, output, text, proc_root):
@@ -571,7 +576,17 @@ def _earlier(ctx, stream, output, text, proc_root):
             if item["status"] == "stopped":
                 reason = STOPPED_TEXT.get(with_store, with_store)
             print(head + (reason or OUTCOME_TEXT[item["status"]]) + "。", file=output)
+            if item["status"] == "done":
+                _manifest_note(with_store, output)
     return found
+
+
+def _manifest_note(state_or_reason, output):
+    """What the slot data of a finished replacement is, when it could not be saved as new (design: lifecycle 8.3)."""
+    from preparation_static_placement import MANIFEST_TEXT
+    state = (state_or_reason or "").removeprefix("slot-data-")
+    if state not in ("", "created", "same") and state in MANIFEST_TEXT:
+        print(MANIFEST_TEXT[state], file=output)
 
 
 def _record_reason(ctx, removal_id):
@@ -780,6 +795,7 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
                 return closed("取り消しました。")
             report.update(result)
             print("置き直しました。status.sh で確かめてください。", file=output)
+            _manifest_note(result.get("slot_manifest"), output)
         else:
             for name, _ in left:
                 print("  " + text(str(_tools(ctx) / name)), file=output)

@@ -173,6 +173,18 @@ class RepairToBundleTests(BindingRecords, BATCH['NewGameBatchTests']):
         with PrivateStore(self.f.store_root) as store:
             self.assertEqual(update.history_state(update.history(store, '42')[0]), (True, None))
 
+    def test_a_slot_with_an_unfinished_cleanup_is_refused_before_the_confirmation(self):
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        self.set_binding(status='binding-failed', completed_files=['games'])
+        UPDATE['write_unfinished_removal'](self.f.store_root, self.bundle)
+        before = self.protected()
+        _, report, output = self.repair('1\n1\n')
+        self.assertIn('slot-cleanup-unfinished', report['blockers'], output)
+        self.assertIn('整理（recovery.sh の10）が途中で止まっています', output)
+        self.assertNotIn('検査停止', output)
+        self.assertEqual(before, self.protected())
+
     def test_a_stopped_repair_is_finished_by_running_it_again(self):
         self.set_binding(status='binding-running', completed_files=[])
         entry, output = self.entry()
@@ -247,6 +259,26 @@ class RepairToOtherSlotTests(BindingRecords, UPDATE['RevertTests']):
         # As after a revert: the batch run leaves it where it is.
         self.assertEqual((self.selection()['kind'], self.selection()['reason'], self.selection()['batch']),
                          ('move', 'returned-from-this-slot', False))
+
+    def test_a_game_without_records_is_offered_no_earlier_slot(self):
+        self.forget_bindings()
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        _, _, output = self.repair('1\n')
+        self.assertIn('1. ' + self.bundle, output)
+        self.assertNotIn(self.old, output)
+        self.assertNotIn('そろえる先にできないProton', output)
+
+    def test_an_earlier_slot_with_an_unfinished_cleanup_is_refused_before_the_confirmation(self):
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        UPDATE['write_unfinished_removal'](self.f.store_root, self.old)
+        before = self.protected()
+        _, report, output = self.repair('1\n2\n')
+        self.assertIn('slot-cleanup-unfinished', report['blockers'], output)
+        self.assertIn('整理（recovery.sh の10）が途中で止まっています', output)
+        self.assertNotIn('検査停止', output)
+        self.assertEqual(before, self.protected())
 
     def test_a_stop_while_moving_the_caches_is_shown_and_8_finishes_it(self):
         self.add_cache(self.old)

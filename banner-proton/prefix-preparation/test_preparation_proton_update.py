@@ -137,6 +137,16 @@ class ProtonUpdateUnitTests(unittest.TestCase):
         self.assertEqual(update.history_state([empty_failure]), (False, 'no-verified-binding'))
 
 
+def write_unfinished_removal(store_root, name):
+    """A slot removal of ``name`` that did not end (the stop that 10 would continue)."""
+    import preparation_slot_removal as removal
+    record = {'schema_version': 1, 'kind': 'slot-removal', 'tool_version': '1.2.0', 'removal_id': 'removal-' + 'a' * 32,
+              'operation': 'delete', 'name': name, 'status': 'running', 'created_ns': 1,
+              'target': {'device': 1, 'inode': 2}, 'installations': []}
+    with PrivateStore(store_root) as store, store.locked('f' * 64):
+        store.write_record(removal.RECORDS, record['removal_id'] + '.json', record)
+
+
 class MoveFixture:
     """A game prepared on an older slot this tool placed (mixed into a one-pass fixture)."""
 
@@ -224,6 +234,15 @@ class MoveFixture:
 @unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
 class MoveTests(MoveFixture, ONE['OnePassTests']):
     """A game prepared on an older slot this tool placed is moved to the bundle slot."""
+
+    def test_a_slot_with_an_unfinished_cleanup_is_refused_before_the_confirmation(self):
+        write_unfinished_removal(self.f.store_root, self.bundle)
+        before = self.games_config.read_bytes()
+        _, report, output = self.move_menu('1\n1\n')
+        self.assertIn('slot-cleanup-unfinished', report['blockers'], output)
+        self.assertIn('整理（recovery.sh の10）が途中で止まっています', output)
+        self.assertNotIn('検査停止', output)
+        self.assertEqual((report['binding_written'], before), (False, self.games_config.read_bytes()))
 
     def test_a_move_shows_differences_and_stops_when_they_change_after_the_confirmation(self):
         path = self.f.root / 'usr/local/bin/droiddeck-proton-run'
@@ -637,6 +656,15 @@ class RevertTests(MoveFixture, ONE['OnePassTests']):
         (self.tools / self.old / 'files' / 'extra.txt').write_text('changed')
         _, report, _ = self.revert_menu('1\n')
         self.assertEqual(report['refused_targets'], {self.old: 'slot-differs-from-saved-data'})
+
+    def test_a_slot_with_an_unfinished_cleanup_is_refused_before_the_confirmation(self):
+        write_unfinished_removal(self.f.store_root, self.old)
+        before = self.games_config.read_bytes()
+        _, report, output = self.revert_menu('1\n1\n')
+        self.assertIn('slot-cleanup-unfinished', report['blockers'], output)
+        self.assertIn('整理（recovery.sh の10）が途中で止まっています', output)
+        self.assertNotIn('検査停止', output)
+        self.assertEqual(before, self.games_config.read_bytes())
 
     def test_different_prefix_version_stops(self):
         before = self.games_config.read_bytes()

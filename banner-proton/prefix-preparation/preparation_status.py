@@ -652,7 +652,7 @@ def _print_bundle_slot(slot, output, text):
               "DroidDeckを更新したあとなら、diagnose.sh を実行して、その結果を置いてください。", file=output)
     elif slot["slot"] != "verified":
         print("このバンドルの準備用Protonを照合できません（" + text(str(slot["error"]["reason"] or slot["error"]["error_class"])) +
-              "）。", file=output)
+              "）。配布物と中身が違う場合は、recovery.shの10で置き直せます。", file=output)
     else:
         print("準備用Proton: " + text(slot["directory"]) + "（配布物と一致）", file=output)
 

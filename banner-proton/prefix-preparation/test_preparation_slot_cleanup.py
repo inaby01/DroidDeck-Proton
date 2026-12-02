@@ -21,6 +21,7 @@ import preparation_redo as redo
 import preparation_slot_cleanup as cleanup
 import preparation_slot_manifest as manifest
 import preparation_slot_removal as removal
+import preparation_store as storage
 from preparation_common import Invalid
 from preparation_store import PrivateStore
 
@@ -269,6 +270,7 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
     def test_the_slot_is_exchanged_and_the_game_is_ready_again(self):
         _, _, listed = self.first_screen('q\n')
         self.assertIn('配布物と一致しません', listed)
+        self.assertIn('recovery.shの10で、新しいProtonを置き直せます', listed)
         before = self.protected()
         _, report, output = self.replace('n')
         self.assertIsNone(report, output)
@@ -320,6 +322,79 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
         self.unchanged_old()
         self.assertEqual((self.removals(), self.installations(self.bundle)), ([], before))
         self.assertEqual(self.hidden(removal.PROBE) + self.hidden(removal.STAGING), [])
+
+    def test_an_exchange_that_changes_nothing_is_not_trusted(self):
+        before = self.installations(self.bundle)
+        with unittest.mock.patch.object(publication, 'rename_exchange', side_effect=lambda *args: None):
+            _, report, output = self.replace()
+        self.assertEqual(report['status'], 'stopped', output)
+        self.unchanged_old()
+        self.assertEqual((self.removals(), self.installations(self.bundle)), ([], before))
+        self.assertEqual(self.hidden(removal.PROBE) + self.hidden(removal.STAGING), [])
+
+    def test_slot_data_that_could_not_be_saved_is_said_when_the_replacement_ends(self):
+        with unittest.mock.patch.object(manifest, 'save', return_value='broken'):
+            _, report, output = self.replace()
+        self.assertEqual((report['status'], report['slot_manifest']), ('done', 'broken'), output)
+        self.assertIn('保存済みの照合情報が読めないため', output)
+        self.assertEqual([record['reason'] for record in self.removals()], ['slot-data-broken'])
+
+    def test_slot_data_that_could_not_be_saved_is_said_when_a_stop_is_finished(self):
+        with unittest.mock.patch.object(cleanup._Replacement, 'set_aside', side_effect=OSError(5, 'power')):
+            self.replace()
+        with unittest.mock.patch.object(manifest, 'save', return_value='mismatch'):
+            _, _, output = self.tidy('q\n')
+        self.assertIn('前の整理（' + self.bundle + '）: 完了しました', output)
+        self.assertIn('保存済みの照合情報が今の中身と違うため', output)
+
+    def test_declining_the_continuation_changes_neither_the_marker_nor_the_records(self):
+        with unittest.mock.patch.object(cleanup._Replacement, 'set_aside', side_effect=OSError(5, 'power')):
+            self.replace()
+        marker = self.f.store_root / 'store.json'
+        marker.write_text(json.dumps(storage.MARKER))  # A store no 1.1+ tool has written to.
+        files = self.store_files()
+        _, _, output = self.tidy('n\nq\n')
+        self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
+        self.assertIn('途中で止まった整理の続きを行いますか？', output)
+        self.assertEqual(files, self.store_files())
+        self.assertEqual([record['status'] for record in self.removals()], ['running'])
+
+    def store_files(self, *directories):
+        root = self.f.store_root
+        return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob('*'))
+                if path.is_file() and (not directories or path.relative_to(root).parts[0] in directories)}
+
+    def test_a_failed_sync_leaves_the_records_of_a_stopped_replacement_where_they_are(self):
+        with unittest.mock.patch.object(cleanup._Replacement, 'set_aside', side_effect=OSError(5, 'power')):
+            self.replace()
+        kept = ('installations', 'slot-manifests', 'retired', 'slot-removal-data')
+        files = self.store_files(*kept)
+        with unittest.mock.patch.object(cleanup, '_fsync', side_effect=OSError(5, 'sync')):
+            _, _, output = self.tidy('q\n')
+        self.assertIn('続きを行えません', output)
+        self.assertEqual(files, self.store_files(*kept))
+        _, _, output = self.tidy('q\n')
+        self.assertIn('前の整理（' + self.bundle + '）: 完了しました', output)
+        self.assertEqual(self.installations(self.bundle), [('installed-tree-verified', 'post-verified', True)])
+
+    def test_a_failed_sync_before_the_old_records_move_keeps_them(self):
+        with unittest.mock.patch.object(cleanup, '_complete_replacement', side_effect=OSError(5, 'power')):
+            self.replace()
+        kept = ('retired', 'slot-manifests')
+        files = self.store_files(*kept)
+        real = cleanup._fsync
+
+        def fails_for_the_tools_folder(path):
+            if Path(path).name == 'compatibilitytools.d':
+                raise OSError(5, 'sync')
+            return real(path)
+        with unittest.mock.patch.object(cleanup, '_fsync', side_effect=fails_for_the_tools_folder):
+            _, _, output = self.tidy('q\n')
+        self.assertIn('続きを行えません', output)
+        self.assertEqual(files, self.store_files(*kept))
+        _, _, output = self.tidy('q\n')
+        self.assertIn('前の整理（' + self.bundle + '）: 完了しました', output)
+        self.assertNotEqual(files, self.store_files(*kept))
 
     def test_a_refused_exchange_leaves_the_old_proton_and_is_closed(self):
         real, calls = publication.rename_exchange, []

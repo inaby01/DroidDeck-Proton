@@ -99,6 +99,16 @@ def require_finished(store, directory):
         raise error
 
 
+BLOCKER = "slot-cleanup-unfinished"
+
+
+def add_blocker(blockers, home, directory):
+    """Add the blocker to ``blockers`` when ``directory`` has an unfinished removal or replacement, so a
+    screen says so before its confirmation instead of failing after it."""
+    if waits_for_removal(home / ".local/state/droiddeck-prefix-preparation/tool-store", directory):
+        blockers.append(BLOCKER)
+
+
 def waits_for_removal(management, directory):
     """Whether ``directory`` has an unfinished removal or replacement (read-only)."""
     if not os.path.lexists(management):

@@ -313,6 +313,7 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertEqual((report['global']['payload'], report['global']['slot']), ('verified', 'unverified'))
         self.assertIsNotNone(report['global']['directory'])
         self.assertIn('このバンドルの準備用Protonを照合できません（existing installation differs', output)
+        self.assertIn('recovery.shの10で置き直せます', output)
         self.assertNotIn('配布物を照合できません', output)
         entry = self.entry(report)
         self.assertEqual(entry['assignment']['kind'], 'undetermined')

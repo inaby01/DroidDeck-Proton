@@ -515,6 +515,8 @@ def plan_move(*, record, digest, decision, roots, config, directory, renderer, s
     if not prefix_version_matches(plan.base.inventory.captured.get("proton"),
                                   version_file.read_bytes() if version_file.is_file() else None):
         blockers.append("prefix-version-differs")
+    from preparation_slot_removal import add_blocker
+    add_blocker(blockers, home, plan.base.customization.directory)
     return plan, refresh, blockers
 
 
@@ -613,6 +615,9 @@ def interactive_move(directory, renderer, config, *, input_stream=None, output_s
                     print("停止理由: " + selection._text(blocker), file=output)
                 if "prefix-version-differs" in blockers:
                     print("このProtonはprefixの版を変えます。今の版では移せません。", file=output)
+                from preparation_slot_removal import BLOCKER, UNFINISHED_TEXT
+                if BLOCKER in blockers:
+                    print(UNFINISHED_TEXT, file=output)
                 print("移しません。変更せずに結果を保存します。", file=output)
                 report["writes"] = []
             else:
@@ -859,6 +864,8 @@ def check_return(*, record, record_sha256, config, source, games, steam, setting
     users = observe_slot_users(target_root, proc_root)
     if not users["clear"]:
         blockers.append("target-slot-in-use")
+    from preparation_slot_removal import add_blocker
+    add_blocker(blockers, home, target_dir)
     verified = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
     caches = list_caches(target_root, verified)
     plan = plan_binding(steam, settings, key, target_dir)
@@ -1040,6 +1047,9 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
                     print("停止理由: " + selection._text(blocker), file=output)
                 if "prefix-version-differs" in blockers:
                     print("戻す先のProtonはprefixの版が違います。戻せません。", file=output)
+                from preparation_slot_removal import BLOCKER, UNFINISHED_TEXT
+                if BLOCKER in blockers:
+                    print(UNFINISHED_TEXT, file=output)
                 print("戻しません。変更せずに結果を保存します。", file=output)
                 report["writes"] = []
             else:
