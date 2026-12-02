@@ -175,6 +175,21 @@ class RedoTests(BATCH['NewGameBatchTests']):
         _, report, output = self.redo('1\n42\n')
         self.assertEqual((report['status'], report['strong']), ('done', True), output)
 
+    def test_a_default_tool_of_softdenchi_protects_a_game_without_an_entry_of_its_own(self):
+        self.initialize()
+        (self.game_compat / 'pfx/drive_c/Program Files (x86)/SoftDenchi').mkdir(parents=True)
+        self.installer_record('exited')
+        _, _, output = self.redo('q\n')
+        self.assertIn('1. Example [ID 42]\n', output)  # Explained by the installer run and the marker.
+        config = self.f.steam / 'config/config.vdf'
+        raw = config.read_bytes()
+        self.assertEqual(raw.count(b'"default-tool"'), 1)
+        config.write_bytes(raw.replace(b'"default-tool"', b'"SoftDenchi-Proton-default"'))  # 42 has no entry of its own.
+        _, _, output = self.redo('q\n')
+        self.assertIn('[ID 42]（ソフト電池用のProtonが選ばれています', output)
+        self.assertNotIn('1. Example [ID 42]', output)
+        self.assertTrue(self.game_compat.is_dir())
+
     def test_an_installer_record_does_not_explain_a_prefix_made_again(self):
         self.initialize()
         self.installer_record('exited', 'ran')

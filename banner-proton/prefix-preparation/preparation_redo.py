@@ -158,9 +158,10 @@ def waits_for_redo(management, key):
 def _slot_choice(files, key, wanted):
     """The first tool name any of DroidDeck's three files sets the registration to that ``wanted``
     accepts, or None."""
-    from preparation_proton_update import current_selection
+    from preparation_proton_update import current_selection, mapped_tool
     selection = current_selection(files, key)
-    names = [selection["config"]] + [choice.get(field) for choice in (selection["games"], selection["applied"])
+    # A game without an entry of its own starts with the default of every game.
+    names = [selection["config"] or mapped_tool(files, "0")] + [choice.get(field) for choice in (selection["games"], selection["applied"])
                                      if type(choice) is dict and choice.get("valve") is False for field in ("dir", "name")]
     return next((name for name in names if type(name) is str and wanted(name)), None)
 

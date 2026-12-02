@@ -74,9 +74,11 @@ class DeleteSlotTests(CleanupFixture, UPDATE['RevertTests']):
         self.link_to(self.bundle)
 
     def link_to(self, name):
-        if os.path.lexists(self.kernel):
-            self.kernel.unlink()
-        self.kernel.symlink_to(self.tools_dir() / name / 'files/lib/wine/i386-windows/cmd.exe')
+        """Every builtin link the prefix has (kernel32 and the fixture's cmd.exe) leads into ``name``."""
+        for link in (self.kernel, self.kernel.parent / 'cmd.exe'):
+            if os.path.lexists(link):
+                link.unlink()
+            link.symlink_to(self.tools_dir() / name / 'files/lib/wine/i386-windows/cmd.exe')
 
     def listing(self):
         _status, report, output = self.tidy('')
@@ -141,6 +143,26 @@ class DeleteSlotTests(CleanupFixture, UPDATE['RevertTests']):
         _, output = self.listing()
         self.assertIn(self.old + ': 中に登録されたゲームの実行ファイルがあります（Inside [ID 4300]）', output)
         self.assertTrue((self.tools_dir() / self.old).is_dir())
+
+    def test_another_builtin_link_left_behind_keeps_the_slot(self):
+        # A launch that stopped while the links were replaced one by one: kernel32 already new.
+        self.link_to(self.bundle)
+        windows = self.game_compat / 'pfx/drive_c/windows'
+        earlier = self.tools_dir() / self.old / 'files/lib/wine/i386-windows/cmd.exe'
+        slot = self.tools_dir() / self.old
+        self.assertEqual(cleanup.prefix_links(self.f.steam, slot), ([], []))
+        for folder in ('syswow64', 'system32'):
+            with self.subTest(folder=folder):
+                link = windows / folder / 'ole32.dll'
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(slot / 'files/lib/wine/gone.dll')  # A link whose target is gone names nothing.
+                self.assertEqual(cleanup.prefix_links(self.f.steam, slot), ([], []))
+                link.unlink()
+                link.symlink_to(earlier)
+                self.assertEqual(cleanup.prefix_links(self.f.steam, slot), (['42'], []))
+                link.unlink()
+        _, output = self.listing()
+        self.assertNotIn(self.old + ': このProtonへリンクしているprefix', output)
 
     def test_unrelated_prefixes_that_name_nothing_do_not_keep_the_slot(self):
         base = self.game_compat.parent

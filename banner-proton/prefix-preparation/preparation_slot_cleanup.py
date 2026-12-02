@@ -47,6 +47,7 @@ from preparation_slot_removal import (
 
 MODE = "slot-cleanup-result"
 LINK = ("pfx", "drive_c", "windows", "syswow64", "kernel32.dll")
+FOLDERS = (("pfx", "drive_c", "windows", "syswow64"), ("pfx", "drive_c", "windows", "system32"))
 REFUSED_TEXT = {
     "not-placed-by-this-tool": "ツールが置いた記録がありません",
     "bundle-slot-verified": "このバンドルのProtonは配布物と一致しています（消しません）",
@@ -88,10 +89,31 @@ def _inside(ctx, folders):
     return registered_inside(_games(ctx), folders)
 
 
+def _links_into(folder, root_real):
+    """Whether a link directly in ``folder`` leads into the folder ``root_real``. A missing folder,
+    and a link whose target is gone, name nothing; other failures raise OSError."""
+    try:
+        entries = os.scandir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    with entries:
+        for entry in entries:
+            if not entry.is_symlink():
+                continue
+            try:
+                os.stat(entry.path)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if os.path.realpath(entry.path).startswith(root_real + os.sep):
+                return True
+    return False
+
+
 def prefix_links(steam, root):
-    """(prefix IDs whose x86 reference builtin links into the Proton at ``root``, unreadable IDs).
+    """(prefix IDs with builtin links into the Proton at ``root``, unreadable IDs).
 
     A prefix whose game has not started since it was moved still links into the earlier Proton.
+    ``syswow64/kernel32.dll`` is looked at first, then every link in ``syswow64`` and ``system32``.
     No file, a regular file or a dangling link names nothing; the folders a redo is removing are
     skipped (design: lifecycle 8.2)."""
     from preparation_redo import REMOVING as REDO_REMOVING
@@ -111,18 +133,23 @@ def prefix_links(steam, root):
             continue
         path = base.joinpath(name, *LINK)
         try:
-            if not stat.S_ISLNK(os.lstat(path).st_mode):
-                continue
-            found = os.stat(path)
+            kernel = False
+            if stat.S_ISLNK(os.lstat(path).st_mode):
+                found = os.stat(path)
+                kernel = os.path.realpath(path).startswith(root_real + os.sep) or \
+                    (own is not None and (found.st_dev, found.st_ino) == (own.st_dev, own.st_ino))
         except (FileNotFoundError, NotADirectoryError):
-            continue
+            kernel = False
         except OSError:
             unreadable.append(name)
             continue
-        target = os.path.realpath(path)
-        if target.startswith(root_real + os.sep) or \
-                (own is not None and (found.st_dev, found.st_ino) == (own.st_dev, own.st_ino)):
-            linked.append(name)
+        try:
+            # A launch that stopped while it replaced the links may have left others behind (proton
+            # update_builtin_libs replaces them one at a time).
+            if kernel or any(_links_into(base.joinpath(name, *folder), root_real) for folder in FOLDERS):
+                linked.append(name)
+        except OSError:
+            unreadable.append(name)
     return linked, unreadable
 
 

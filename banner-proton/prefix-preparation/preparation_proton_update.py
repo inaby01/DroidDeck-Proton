@@ -63,13 +63,19 @@ def current_selection(before, key):
     applied = applied.get(key) if type(applied) is dict else None
     _choice(games)
     _choice(applied)
+    return {"games": games, "applied": applied, "config": mapped_tool(before, key)}
+
+
+def mapped_tool(before, key):
+    """The tool name ``CompatToolMapping`` gives ``key`` ("0" is the default of every game without
+    an entry of its own), or None."""
     require(before["config"] is not None, "existing config required")
     node = Document(before["config"], value_limit=MAX_JSON).node(STEAM_PATH).value
     require(type(node) is dict, "invalid Steam block")
     mapping = node.get("CompatToolMapping")
     entry = mapping.value.get(key) if mapping is not None and type(mapping.value) is dict else None
     name = entry.value.get("name") if entry is not None and type(entry.value) is dict else None
-    return {"games": games, "applied": applied, "config": None if name is None else str(name.value)}
+    return None if name is None else str(name.value)
 
 
 def current_files(steam, settings):
