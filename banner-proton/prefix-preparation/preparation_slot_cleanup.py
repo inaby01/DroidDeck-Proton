@@ -284,6 +284,8 @@ def _remove_hidden(saved, path):
 def delete_slot(ctx, store, name, pin, bundle, judged, proc_root):
     """Under the held locks: check again, record, rename the folder out of view, retire its records
     and remove it. Returns the removal record."""
+    if name == bundle:
+        judged = _bundle_judgement(ctx)  # Not the answer before the confirmation: the slot may match again.
     refusal = delete_refusal(ctx, store, name, bundle, judged, proc_root)
     if refusal is not None:
         raise Invalid("slot can no longer be removed: " + refusal[0])

@@ -345,6 +345,37 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
         self.assertEqual((self.removals(), self.installations(self.bundle)), ([], before))
         self.assertEqual(self.hidden(removal.PROBE) + self.hidden(removal.STAGING), [])
 
+    def unassign(self):
+        """No setting names the bundle slot (the game is set to another tool and has no choice of its own)."""
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        for name in ('games.json', 'state.json'):
+            path = self.f.settings / name
+            document = json.loads(path.read_text())
+            for key in ('games', 'games_applied'):
+                if isinstance(document.get(key), dict):
+                    document[key].pop('42', None)
+            path.write_text(json.dumps(document))
+        for folder in ('syswow64', 'system32'):  # ... and no prefix links into it.
+            for link in (self.game_compat / 'pfx/drive_c/windows' / folder).glob('*'):
+                if link.is_symlink():
+                    link.unlink()
+
+    def test_a_bundle_slot_restored_during_the_confirmation_is_not_deleted(self):
+        import preparation_batch as batch_module
+        self.unassign()
+        real = batch_module.confirm
+
+        def restores(*args):
+            (self.slot / 'proton').write_bytes(self.proton)  # What the file was before it was swapped.
+            return real(*args)
+        with unittest.mock.patch.object(batch_module, 'confirm', side_effect=restores):
+            _, report, output = self.tidy('1\n1\ny\n')
+        self.assertEqual(report['status'], 'stopped', output)
+        self.assertIn('bundle-slot-verified', output)
+        self.assertEqual((self.slot / 'proton').read_bytes(), self.proton)
+        self.assertEqual(self.removals(), [])
+
     def test_an_exchange_that_changes_nothing_is_not_trusted(self):
         before = self.installations(self.bundle)
         with unittest.mock.patch.object(publication, 'rename_exchange', side_effect=lambda *args: None):
