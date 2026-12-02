@@ -31,7 +31,7 @@ from preparation_target import registrations
 
 # 1.0.x cannot open a store a later tool wrote; 1.1.0 and later only read it, and cannot read every
 # record a newer one writes.
-UPGRADE_NOTE = "このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります。状態の表示も正しくないことがあります。"
+UPGRADE_NOTE = "このあと1.0の版は使えなくなり、1.1・1.2の版は書き込めなくなります。状態の表示も正しくないことがあります。"
 OLDER_NOTE = "このあと{0}の版は書き込めなくなり、状態の表示も正しくないことがあります。"
 DRIFT_NOTE = "このツールを作ったときとDroidDeckの中の環境が違います。確認していない状態で書き込みます。"
 _IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4.3), added to each result.
@@ -44,12 +44,21 @@ def print_upgrade_note(management, output):
         print(UPGRADE_NOTE if older == "1.0" else OLDER_NOTE.format(older), file=output)
 
 
+def drift_text(item):
+    """One difference from the bundle's reference; a library also names the bundle's library when the name
+    differs (design: app update 3)."""
+    text = item["item"] + ": " + item["name"]
+    if item["item"] == "library" and item.get("reference_name") != item["name"]:
+        text += "（束: " + (item.get("reference_name") or "なし") + "）"
+    return _text(text)
+
+
 def print_drift(drift, output):
     """Before a confirmation that writes: what differs from the bundle's reference (design: lifecycle 3.4)."""
     if drift:
         print(DRIFT_NOTE, file=output)
         for item in drift:
-            print("  違い: " + _text(item["item"] + ": " + item["name"]), file=output)
+            print("  違い: " + drift_text(item), file=output)
 
 
 def bundle_identity(config):
@@ -157,8 +166,19 @@ def validate_selection_config(config):
     return config
 
 
+# Where DroidDeck names the added-games list: 0.7.11 renamed the variable (design: app update 2.3).
+CATALOG_NAMES = ("DD_ADDED_GAMES", "BL_ADDED_GAMES")
+
+
+def catalog_path(environment):
+    """The added-games list one or both names give; two different values are not chosen between."""
+    values = {environment.get(name) for name in CATALOG_NAMES if environment.get(name)}
+    require(len(values) <= 1, "added games list named twice with different values")
+    return safe_path(string(next(iter(values), None)))
+
+
 def registration_catalog(environment):
-    source = safe_path(string(environment.get("BL_ADDED_GAMES")))
+    source = catalog_path(environment)
     document, digest = load_json(source)
     games = registrations(document)
     require(games, "no added games")
@@ -319,7 +339,7 @@ def selection_script(config, entry="prepare"):
              "preparation_tool_writer", "preparation_store", "preparation_identity", "preparation_slot_manifest", "preparation_slot_removal", "preparation_static_placement", "preparation_trial", "preparation_recheck", "preparation_softdenchi_recipe",
              "preparation_dependency_state", "preparation_vc_record", "preparation_installer_log", "preparation_dependency_install", "preparation_prefix_dll", "preparation_game_prefix",
              "preparation_one_pass", "preparation_proton_update", "preparation_repair", "preparation_slots", "preparation_status", "preparation_batch",
-             "preparation_diagnose", "preparation_redo", "preparation_slot_cleanup", "preparation_selection")
+             "preparation_update_check", "preparation_diagnose", "preparation_redo", "preparation_slot_cleanup", "preparation_selection")
     sources = {name: read_bytes(parent / (name + ".py")).decode("utf-8") for name in names}
     installer = parent.parent / "install-softdenchi.py"
     if not installer.exists():

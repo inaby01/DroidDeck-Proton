@@ -505,6 +505,10 @@ class EntryTests(StatusMixin, ONE['OnePassTests']):
                 self.assertIn(expected, result.stdout)
                 self.assertNotIn(absent, result.stdout)
                 self.assertNotIn('詳細メニュー', result.stdout)
+                if entry == 'diagnose':
+                    # The check before a DroidDeck update is embedded too (preparation_update_check).
+                    self.assertIn('本体を更新する前の確認', result.stdout)
+                    self.assertNotIn('Traceback', result.stderr)
                 script.unlink()
         with self.assertRaises(selection.require.__globals__['Invalid']):
             selection.selection_script(self.config, 'detailed')
@@ -724,9 +728,9 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.script('status', '')
         digest = self.config['payload']['sha512'][:12]
         first = output.split('\n', 1)[0]
-        self.assertIn('ツール 1.2.0 / 束: ' + self.config['payload']['archive'], first)
+        self.assertIn('ツール 1.3.0 / 束: ' + self.config['payload']['archive'], first)
         self.assertIn(digest, first)
-        self.assertEqual(report['bundle_identity'], {'tool_version': '1.2.0', 'archive': self.config['payload']['archive'],
+        self.assertEqual(report['bundle_identity'], {'tool_version': '1.3.0', 'archive': self.config['payload']['archive'],
                                                      'sha512_prefix': digest})
 
     def test_a_droiddeck_update_is_shown_and_a_prepared_game_stays_ready(self):
@@ -749,7 +753,7 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         helper = self.f.root / 'usr/local/bin/steam-compatibility'
         label = self.f.root / 'etc/steam-compatibility-label'
         original = helper.read_bytes()
-        cases = (('runtime setup parts differ', lambda: helper.write_bytes(original + b"\nBL_NEW_SETUP = 'x'\n")),
+        cases = (('runtime template not assigned exactly once', lambda: helper.write_bytes(original + b"\nBL_STORE_SETUP += 'x'\n")),
                  ('unsupported runtime label control character', lambda: label.write_bytes(b'a\x01b')))
         for reason, change in cases:
             with self.subTest(reason=reason):

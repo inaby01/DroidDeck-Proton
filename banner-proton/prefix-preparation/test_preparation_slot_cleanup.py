@@ -407,7 +407,7 @@ class ReplaceSlotTests(CleanupFixture, BATCH['NewGameBatchTests']):
         marker.write_text(json.dumps(storage.MARKER))  # A store no 1.1+ tool has written to.
         files = self.store_files()
         _, _, output = self.tidy('n\nq\n')
-        self.assertIn('このあと1.0の版は使えなくなり、1.1の版は書き込めなくなります', output)
+        self.assertIn('このあと1.0の版は使えなくなり、1.1・1.2の版は書き込めなくなります', output)
         self.assertIn('途中で止まった整理の続きを行いますか？', output)
         self.assertEqual(files, self.store_files())
         self.assertEqual([record['status'] for record in self.removals()], ['running'])

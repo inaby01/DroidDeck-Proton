@@ -9,19 +9,19 @@ from preparation_assets import digest_json
 from preparation_binding import check_registration_documents
 from preparation_common import Invalid, read_bytes, require
 from preparation_payload import PayloadInventory
+from preparation_runtime import binding_counts, helper_strings, helper_tree
 from preparation_vdf import Document
 
-SETUPS = ("BL_DRIVER_QUERY_SKIP", "BL_DESKTOP_GPU_SETUP", "BL_DIRECTAUDIO_SETUP", "BL_GAME_CPUS_SETUP",
-          "BL_IDTECH3_SETUP", "BL_VACDIAG_SETUP", "BL_COMPONENTS_SETUP", "BL_LIBPATH_SETUP", "BL_STORE_SETUP")
+TEMPLATES = ("EXTRA_WRAPPER", "EXTRA_WRAPPER_SH", "EXTRA_COMPAT_TOOL_VDF", "EXTRA_MANIFEST_VDF")
 
 
 def render_templates(raw, tool_id, display):
     """The three files DroidDeck generates for a tool, from its helper source (``raw``). Raises when
     the helper does not have the shape they can be taken from."""
-    templates = _templates(raw)
+    templates, parts = _templates(raw)
     wrapper = _filled(templates["EXTRA_WRAPPER_SH"], "proton")
     require(wrapper.count(WRAPPER_SLOT) == 1, "wrapper insertion point not found exactly once")
-    wrapper = wrapper.replace(WRAPPER_SLOT, WRAPPER_SLOT + "\n" + "".join(templates[name] for name in SETUPS), 1)
+    wrapper = wrapper.replace(WRAPPER_SLOT, WRAPPER_SLOT + "\n" + "".join(templates[name] for name in parts), 1)
     files = {"droiddeck-proton-wrap": wrapper.encode("utf-8"),
              "toolmanifest.vdf": _filled(templates["EXTRA_MANIFEST_VDF"], templates["EXTRA_WRAPPER"]).encode("utf-8"),
              "compatibilitytool.vdf": _filled(templates["EXTRA_COMPAT_TOOL_VDF"], (tool_id, display)).encode("utf-8")}
@@ -52,44 +52,47 @@ def _captured(inventory, name, optional=False):
 WRAPPER_SLOT = 'here=$(dirname "$0")'  # Where the setup parts are inserted into the wrapper.
 
 
-def _assigned_names(node):
-    """Names a module-level statement assigns, in any form (also tuple targets)."""
-    targets = node.targets if isinstance(node, ast.Assign) else \
-        [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign)) else []
-    return {item.id for target in targets for item in ast.walk(target) if isinstance(item, ast.Name)}
+def _composition(tree):
+    """The names of the setup parts DroidDeck's ``extra_wrapper_sh`` inserts after the slot, in order. Only
+    ``(EXTRA_WRAPPER_SH % entry).replace(SLOT, SLOT + "\\n" + A + B + ..., 1)`` is accepted (design: app
+    update 2.1)."""
+    require(binding_counts(tree, ("extra_wrapper_sh",))["extra_wrapper_sh"] == 1, "wrapper composition not found exactly once")
+    found = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "extra_wrapper_sh"]
+    require(len(found) == 1, "wrapper composition not found exactly once")
+    function, arguments = found[0], found[0].args
+    require(not function.decorator_list and not function.returns and not getattr(function, "type_params", None) and
+            len(arguments.args) == 1 and not (arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or
+            arguments.kwarg or arguments.defaults or arguments.kw_defaults) and len(function.body) == 1 and
+            isinstance(function.body[0], ast.Return), "unsupported wrapper composition")
+    call = function.body[0].value
+    require(isinstance(call, ast.Call) and not call.keywords and len(call.args) == 3 and
+            isinstance(call.func, ast.Attribute) and call.func.attr == "replace", "unsupported wrapper composition")
+    base = call.func.value
+    require(isinstance(base, ast.BinOp) and isinstance(base.op, ast.Mod) and isinstance(base.left, ast.Name) and
+            base.left.id == "EXTRA_WRAPPER_SH" and isinstance(base.right, ast.Name) and
+            base.right.id == arguments.args[0].arg, "unsupported wrapper composition")
+    old, new, count = call.args
+    require(isinstance(old, ast.Constant) and type(old.value) is str and old.value == WRAPPER_SLOT and
+            isinstance(count, ast.Constant) and type(count.value) is int and count.value == 1,
+            "unsupported wrapper insertion")
+    parts = []
+    while isinstance(new, ast.BinOp) and isinstance(new.op, ast.Add) and isinstance(new.right, ast.Name):
+        parts.insert(0, new.right.id)
+        new = new.left
+    require(isinstance(new, ast.Constant) and type(new.value) is str and new.value == WRAPPER_SLOT + "\n",
+            "unsupported wrapper insertion")
+    require(parts and len(set(parts)) == len(parts) and not set(parts) & set(TEMPLATES), "unsupported wrapper parts")
+    return parts
 
 
 def _templates(raw):
-    """The wrapper templates of DroidDeck's helper, judged by their shape and not by the file's hash
-    (design: lifecycle 3.2). The source is parsed, never executed."""
-    wanted = set(SETUPS) | {"EXTRA_WRAPPER", "EXTRA_WRAPPER_SH", "EXTRA_COMPAT_TOOL_VDF", "EXTRA_MANIFEST_VDF"}
-    values, setups = {}, set()
-    try:
-        body = ast.parse(raw).body
-    except (SyntaxError, ValueError, RecursionError) as error:
-        raise Invalid("unreadable runtime helper source") from error
-    for node in body:
-        setups.update(name for name in _assigned_names(node) if name.startswith("BL_") and name.endswith("_SETUP"))
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
-            continue
-        name = node.targets[0].id
-        if name not in wanted:
-            continue
-        require(name not in values, "duplicate runtime template")
-        value = node.value
-        if name == "EXTRA_MANIFEST_VDF":
-            require(isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mod) and
-                    isinstance(value.right, ast.Name) and value.right.id == "EXTRA_WRAPPER", "unsupported manifest template")
-            value = value.left
-        try:
-            literal = ast.literal_eval(value)
-        except (ValueError, TypeError, RecursionError) as error:
-            raise Invalid("runtime template must be literal") from error
-        require(type(literal) is str, "runtime template must be literal")
-        values[name] = literal
-    require(values.keys() == wanted and values["EXTRA_WRAPPER"] == "droiddeck-proton-wrap", "runtime templates missing")
-    require(setups == {name for name in SETUPS if name.endswith("_SETUP")}, "runtime setup parts differ")
-    return values
+    """The wrapper templates of DroidDeck's helper and the parts its composition inserts, judged by their
+    shape and not by the file's hash (design: lifecycle 3.2, app update 2.1). Parsed, never executed."""
+    tree = helper_tree(raw)
+    parts = _composition(tree)
+    values = helper_strings(tree, TEMPLATES + tuple(parts), formatted={"EXTRA_MANIFEST_VDF": "EXTRA_WRAPPER"})
+    require(values["EXTRA_WRAPPER"] == "droiddeck-proton-wrap", "runtime templates missing")
+    return values, parts
 
 
 def _filled(template, value):

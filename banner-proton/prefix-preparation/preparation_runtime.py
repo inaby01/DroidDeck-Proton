@@ -1,5 +1,6 @@
 """Read-only runtime inventory. No connection, helper import or launch occurs."""
 
+import ast
 import hashlib
 import os
 import platform
@@ -23,8 +24,86 @@ SOURCES = (
     "usr/local/bin/droiddeck-proton-run",
     "usr/local/bin/droiddeck-game-env",
 )
-LIBRARIES = ("usr/local/lib/libfakeinput.so", "usr/local/lib/libblsession.so", "usr/local/lib/libblaudit.so")
+HELPER = SOURCES[0]  # The wrapper template that names the hook libraries (design: app update 2.2).
+# The roles of the hook libraries the wrapper loads, in the order its two lines name them.
+ROLES = ("input", "session", "audit")
+_LIBRARY = r"/usr/local/lib/([A-Za-z0-9_-]+\.so)"
+_PRELOAD_LINE = re.compile("for fake in " + _LIBRARY + " " + _LIBRARY + "; do", re.ASCII)
+_AUDIT_LINE = re.compile("audit=" + _LIBRARY, re.ASCII)
 ENV_NAMES = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "PROOT_FP_KEY", "LD_PRELOAD", "LD_AUDIT")
+
+
+def binding_counts(tree, names):
+    """How often each of ``names`` is bound anywhere in the module (any scope, any form), and whether one
+    is declared global or a star import could bind it."""
+    counts = dict.fromkeys(names, 0)
+    for node in ast.walk(tree):
+        found = []
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            found = [node.id]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found = [node.name]
+        elif isinstance(node, ast.alias):
+            require(node.name != "*", "runtime helper star import")
+            found = [node.asname or node.name.split(".")[0]]
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            found = [node.name]
+        elif isinstance(node, ast.MatchMapping):
+            found = [node.rest]
+        elif isinstance(node, ast.arg):
+            found = [node.arg]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            require(not set(node.names) & set(names), "runtime helper name declared global")
+        for name in found:
+            if name in counts:
+                counts[name] += 1
+    return counts
+
+
+def helper_tree(raw):
+    """DroidDeck's helper source as a syntax tree; it is parsed, never executed."""
+    try:
+        return ast.parse(raw)
+    except (SyntaxError, ValueError, RecursionError) as error:
+        raise Invalid("unreadable runtime helper source") from error
+
+
+def helper_strings(tree, names, formatted=None):
+    """{name: text} of module-level string constants, each bound exactly once in the whole module by a
+    plain assignment of a literal (design: app update 2.1). ``formatted`` maps a name whose value is
+    ``"literal" % OTHER`` to OTHER; its literal is returned unfilled."""
+    formatted = formatted or {}
+    counts = binding_counts(tree, names)
+    require(all(count == 1 for count in counts.values()), "runtime template not assigned exactly once")
+    values = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name) \
+                or node.targets[0].id not in counts:
+            continue
+        name, value = node.targets[0].id, node.value
+        if name in formatted:
+            require(isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mod) and
+                    isinstance(value.right, ast.Name) and value.right.id == formatted[name], "unsupported formatted template")
+            value = value.left
+        require(isinstance(value, ast.Constant) and type(value.value) is str, "runtime template must be literal")
+        values[name] = value.value
+    require(values.keys() == set(names), "runtime templates missing")
+    return values
+
+
+def library_names(tree):
+    """{role: path below the runtime root} of the hook libraries, from the two lines of the wrapper
+    template that name them (design: app update 2.2). Raises when they cannot be read."""
+    wrapper = helper_strings(tree, ("EXTRA_WRAPPER_SH",))["EXTRA_WRAPPER_SH"]
+    lines = [line.strip() for line in wrapper.splitlines()]
+    preload = [line for line in lines if line.startswith("for fake in")]
+    audit = [line for line in lines if line.startswith("audit=")]
+    require(len(preload) == 1 and len(audit) == 1, "runtime hook library lines not found exactly once")
+    first, second = _PRELOAD_LINE.fullmatch(preload[0]), _AUDIT_LINE.fullmatch(audit[0])
+    require(first is not None and second is not None, "unsupported runtime hook library line")
+    names = (first[1], first[2], second[1])
+    require(len(set(names)) == len(ROLES), "runtime hook library names repeat")
+    return {role: "usr/local/lib/" + name for role, name in zip(ROLES, names)}
 
 
 def _socket(root, relative):
@@ -62,7 +141,7 @@ def inspect_runtime(root, environment=None):
     root = safe_path(root)
     require(root.is_dir(), "runtime root absent")
     env = os.environ if environment is None else environment
-    source_results = {}
+    source_results, names = {}, {"status": "source-unavailable"}
     for name in SOURCES:
         try:
             raw = read_bytes(root / name)
@@ -70,10 +149,18 @@ def inspect_runtime(root, environment=None):
                                     "executable": os.access(root / name, os.X_OK)}
         except FileNotFoundError:
             source_results[name] = {"status": "missing"}
+            continue
         except (OSError, ValueError):
             source_results[name] = {"status": "unreadable-or-linked"}
+            continue
+        if name == HELPER:
+            # The names come from the same bytes as the hash above.
+            try:
+                names = {"status": "read", "roles": library_names(helper_tree(raw))}
+            except Invalid as error:
+                names = {"status": "unreadable", "reason": str(error)}
     libraries = {}
-    for name in LIBRARIES:
+    for role, name in names.get("roles", {}).items():
         try:
             with regular_open(root / name, 32*1024*1024) as stream:
                 before = os.fstat(stream.fileno())
@@ -87,11 +174,11 @@ def inspect_runtime(root, environment=None):
                 unchanged(before, os.fstat(stream.fileno()))
                 require(total == before.st_size, "runtime library truncated")
                 libraries[name] = {"status": "measured", "sha256": digest.hexdigest(), "elf_arm64": arm64,
-                                   "basis": "local-measurement"}
+                                   "basis": "local-measurement", "role": role}
         except FileNotFoundError:
-            libraries[name] = {"status": "missing"}
+            libraries[name] = {"status": "missing", "role": role}
         except (OSError, ValueError):
-            libraries[name] = {"status": "unreadable-or-linked"}
+            libraries[name] = {"status": "unreadable-or-linked", "role": role}
     release = {}
     try:
         release_path = root / "etc/os-release"
@@ -124,6 +211,7 @@ def inspect_runtime(root, environment=None):
     return {"mode":"inspect-runtime", "view":"current-root" if root == Path("/") else "root-snapshot",
             "auditor_python":platform.python_version(), "auditor_architecture":platform.machine(), "os_release":release,
             "runtime_sources":source_results,"libraries":libraries,
+            "library_names":{key: value for key, value in names.items() if key != "roles"},
             "label":label,"process_observation_basis":process_basis,"environment_presence":{name:bool(env.get(name)) for name in ENV_NAMES},
             "display_socket":display_socket,"connections_attempted":False,"helpers_executed":False,
             "blockers":blockers,"preparation_complete":False,"writes":[]}

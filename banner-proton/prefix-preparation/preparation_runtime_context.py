@@ -10,12 +10,13 @@ bytes stay private in memory, not public summaries.
 import copy
 import hashlib
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from preparation_assets import digest_json
 from preparation_common import read_bytes, require, safe_path
-from preparation_runtime import LIBRARIES, SOURCES, inspect_runtime
+from preparation_runtime import ROLES, SOURCES, inspect_runtime
 
 PARENT_KEYS = frozenset(("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS",
                          "XAUTHORITY", "LANG", "LC_ALL", "TZ", "FEX_ROOTFS", "FEX_APP_CONFIG_LOCATION", "PROOT_FP_KEY"))
@@ -44,7 +45,36 @@ def _entry(report, group, name):
     return value if type(value) is dict else {}
 
 
-def _compared(report):
+# The bundle's reference names its libraries by path; their role follows from the name (design: app
+# update 3). A name with no role here is one the bundle does not have.
+_REFERENCE_ROLES = {"input": re.compile(r"usr/local/lib/libfakeinput\.so"),
+                    "session": re.compile(r"usr/local/lib/lib(?:bl|dd)session\.so"),
+                    "audit": re.compile(r"usr/local/lib/lib(?:bl|dd)audit\.so")}
+
+
+def reference_libraries(reference):
+    """{role: (name, entry)} of the bundle's reference; two names for one role are a broken bundle."""
+    libraries = reference.get("libraries") if type(reference.get("libraries")) is dict else {}
+    found = {}
+    for name, entry in libraries.items():
+        roles = [role for role, pattern in _REFERENCE_ROLES.items() if type(name) is str and pattern.fullmatch(name)]
+        if roles:
+            require(roles[0] not in found, "bundle runtime reference names two libraries for one role")
+            found[roles[0]] = (name, entry if type(entry) is dict else {})
+    return found
+
+
+def measured_libraries(report):
+    """{role: (name, entry)} of a measurement; the role is the one the wrapper template gave the name."""
+    libraries = report.get("libraries") if type(report.get("libraries")) is dict else {}
+    found = {}
+    for name, entry in libraries.items():
+        if type(entry) is dict and entry.get("role") in ROLES and entry["role"] not in found:
+            found[entry["role"]] = (name, entry)
+    return found
+
+
+def _compared(report, reference=False):
     """The compared values of an audit, as {(item, name): public value}; hashes, OS fields and flags."""
     release = report.get("os_release") if type(report.get("os_release")) is dict else {}
     found = {("os", "os_release"): {key: release.get(key) for key in ("ID", "VERSION_ID")}}
@@ -52,8 +82,8 @@ def _compared(report):
         source = _entry(report, "runtime_sources", name)
         digest = source.get("sha256")
         found["script", name] = {"sha256": digest, "executable": source.get("executable") if digest else None}
-    for name in LIBRARIES:
-        found["library", name] = {"sha256": _entry(report, "libraries", name).get("sha256")}
+    for role, (_, entry) in (reference_libraries if reference else measured_libraries)(report).items():
+        found["library", role] = {"sha256": entry.get("sha256")}
     label = report.get("label") if type(report.get("label")) is dict else {}
     # An unreadable label counts as none (design: lifecycle 3.1).
     found["label", "etc/steam-compatibility-label"] = {"sha256": label.get("sha256")}
@@ -64,10 +94,23 @@ def _compared(report):
 
 
 def differences(reference, fresh):
-    """What differs from the bundle's reference: [{"item", "name", "reference", "measured"}]."""
-    expected, measured = _compared(reference), _compared(fresh)
-    return tuple({"item": item, "name": name, "reference": expected[item, name], "measured": value}
-                 for (item, name), value in measured.items() if expected[item, name] != value)
+    """What differs from the bundle's reference: [{"item", "name", "reference", "measured"}]. A library
+    is compared by its role and also names the reference's library ("reference_name", None when the
+    bundle has none for the role) and the role (design: app update 3)."""
+    expected, measured = _compared(reference, reference=True), _compared(fresh)
+    names = {role: name for role, (name, _) in measured_libraries(fresh).items()}
+    reference_names = {role: name for role, (name, _) in reference_libraries(reference).items()}
+    found = []
+    for (item, name), value in measured.items():
+        want = expected.get((item, name), {"sha256": None} if item == "library" else None)
+        if want == value:
+            continue
+        if item == "library":
+            found.append({"item": item, "name": names[name], "reference": want, "measured": value, "role": name,
+                          "reference_name": reference_names.get(name)})
+        else:
+            found.append({"item": item, "name": name, "reference": want, "measured": value})
+    return tuple(found)
 
 
 def category(report, item, name):
@@ -124,14 +167,21 @@ def require_usable(report):
     """What a write really needs from the measured runtime, whatever the reference says."""
     require(_entry(report, "runtime_sources", TEMPLATE_SOURCE).get("status") == "measured",
             "runtime helper source unavailable")
-    libraries = report["libraries"]
-    require(libraries.keys() == set(LIBRARIES) and all(libraries[name]["status"] == "measured" and
-            libraries[name]["elf_arm64"] is True for name in LIBRARIES), "runtime hook library unavailable")
+    names = report["library_names"]
+    reason = names.get("reason")
+    # The reason is one of the fixed messages of the helper parser (design: app update 2.2).
+    require(names["status"] == "read", "runtime hook library names unreadable" +
+            (" (" + reason + ")" if type(reason) is str and re.fullmatch(r"[a-z ]{1,80}", reason) else ""))
+    libraries = measured_libraries(report)
+    require(libraries.keys() == set(ROLES) and
+            all(entry["status"] == "measured" and entry["elf_arm64"] is True for _, entry in libraries.values()),
+            "runtime hook library unavailable")
 
 
 def _identity(report):
     return {"os_release": report["os_release"], "sources": {name: report["runtime_sources"][name] for name in SOURCES},
-            "libraries": {name: report["libraries"][name]["sha256"] for name in LIBRARIES}, "label": report["label"],
+            "libraries": {role: [name, entry["sha256"]] for role, (name, entry) in measured_libraries(report).items()},
+            "label": report["label"],
             "presence": {name: bool(report["environment_presence"].get(name)) for name in PRESENCE_NAMES}}
 
 
@@ -175,9 +225,8 @@ def plan_runtime_environment(root, audited_report, parent_environment=None):
     selected = {key:parent[key] for key in PARENT_KEYS if parent.get(key)}
     require(all(type(value) is str and len(value.encode()) <= 4096 and not any(c in value for c in "\0\r\n")
                 for value in selected.values()), "invalid selected runtime value")
-    input_library = str(root / LIBRARIES[0])
-    session_library = str(root / LIBRARIES[1])
-    audit_library = str(root / LIBRARIES[2])
+    libraries = measured_libraries(fresh)
+    input_library, session_library, audit_library = (str(root / libraries[role][0]) for role in ROLES)
     inherited = parent.get("LD_PRELOAD","")
     require(type(inherited) is str and (not inherited or set(inherited.split(":")) <= {input_library,session_library}),
             "unknown inherited preload")

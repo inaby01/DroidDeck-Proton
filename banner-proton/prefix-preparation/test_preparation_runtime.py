@@ -28,6 +28,46 @@ def elf(kind=3, machine=183, phoff=64, entsize=56, count=1, segment=1, offset=0,
     return bytes(raw)
 
 
+# Synthetic DroidDeck helpers in the shapes of 0.7.1 and 0.7.11 (design: app update 2): the setup
+# parts its extra_wrapper_sh inserts and the hook libraries its wrapper template names, in role order.
+FORMS = {
+    "0.7.1": (("BL_DRIVER_QUERY_SKIP", "BL_DESKTOP_GPU_SETUP", "BL_DIRECTAUDIO_SETUP", "BL_GAME_CPUS_SETUP",
+               "BL_IDTECH3_SETUP", "BL_VACDIAG_SETUP", "BL_COMPONENTS_SETUP", "BL_LIBPATH_SETUP", "BL_STORE_SETUP"),
+              ("libfakeinput.so", "libblsession.so", "libblaudit.so")),
+    "0.7.11": (("DD_BIONIC_PROOT_FALLBACK", "DD_DRIVER_QUERY_SKIP", "DD_DESKTOP_GPU_SETUP", "DD_DIRECTAUDIO_SETUP",
+                "DD_GAME_CPUS_SETUP", "DD_IDTECH3_SETUP", "DD_VACDIAG_SETUP", "DD_COMPONENTS_SETUP", "DD_LIBPATH_SETUP",
+                "DD_STORE_SETUP"),
+               ("libfakeinput.so", "libddsession.so", "libddaudit.so")),
+}
+SLOT = 'here=$(dirname "$0")'
+
+
+def library_paths(form="0.7.1"):
+    return tuple("usr/local/lib/" + name for name in FORMS[form][1])
+
+
+LIBRARIES = library_paths()
+
+
+def wrapper_template(form="0.7.1"):
+    first, second, audit = FORMS[form][1]
+    return ("#!/bin/bash\nverb=$1; shift\n" + SLOT + "\nfor fake in /usr/local/lib/" + first + " /usr/local/lib/" + second +
+            "; do\n  :\ndone\naudit=/usr/local/lib/" + audit + "\nif [ -n \"$audit\" ]; then :; fi\nentry=%s\n")
+
+
+def helper_source(form="0.7.1"):
+    """A synthetic DroidDeck helper with the template shape the tool takes; running it raises."""
+    parts = FORMS[form][0]
+    values = {name: "\n" + name + "\n" for name in parts}
+    values.update(EXTRA_WRAPPER="droiddeck-proton-wrap", EXTRA_WRAPPER_SH=wrapper_template(form),
+                  EXTRA_COMPAT_TOOL_VDF='"compatibilitytools" {"compat_tools" {"%s" {"install_path" "." "display_name" "%s" "from_oslist" "windows" "to_oslist" "linux"}}}')
+    source = "\n".join(name + " = " + repr(value) for name, value in values.items())
+    source += "\nEXTRA_MANIFEST_VDF = " + repr('"manifest" {"commandline" "/%s %%verb%%"}') + " % EXTRA_WRAPPER\n"
+    source += ("\n\ndef extra_wrapper_sh(entry_point):\n    return (EXTRA_WRAPPER_SH % entry_point).replace(\n        " +
+               repr(SLOT) + ",\n        " + repr(SLOT + "\n") + " + " + " + ".join(parts) + ", 1)\n\n\n")
+    return source + 'raise RuntimeError("source must never execute")\n'
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir="/private/tmp" if Path("/private/tmp").exists() else "/tmp")
@@ -39,12 +79,13 @@ class RuntimeTests(unittest.TestCase):
         for index,name in enumerate(runtime.SOURCES):
             path = self.root / name
             path.parent.mkdir(parents=True,exist_ok=True)
-            raw = ("raise RuntimeError('never execute runtime fixture "+str(index)+"')\n").encode()
+            raw = (helper_source() if name == runtime.HELPER else
+                   "raise RuntimeError('never execute runtime fixture "+str(index)+"')\n").encode()
             path.write_bytes(raw)
             path.chmod(0o755)
             self.hashes[name] = hashlib.sha256(raw).hexdigest()
         header = elf()
-        for name in runtime.LIBRARIES:
+        for name in LIBRARIES:
             path = self.root / name
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(header)
@@ -53,7 +94,7 @@ class RuntimeTests(unittest.TestCase):
         return runtime.inspect_runtime(self.root,{} if env is None else env)
 
     def test_only_a_whole_arm64_shared_object_counts_as_a_hook_library(self):
-        path = self.root / runtime.LIBRARIES[0]
+        path = self.root / LIBRARIES[0]
         refused = {"magic only": elf()[:20], "header only": elf()[:64], "cut segment": elf()[:119],
                    "executable": elf(kind=2), "other machine": elf(machine=62), "table outside": elf(phoff=100),
                    "table far outside": elf(phoff=2**64 - 8),
@@ -62,10 +103,10 @@ class RuntimeTests(unittest.TestCase):
         for label, raw in refused.items():
             with self.subTest(label=label):
                 path.write_bytes(raw)
-                found = self.inspect()["libraries"][runtime.LIBRARIES[0]]
+                found = self.inspect()["libraries"][LIBRARIES[0]]
                 self.assertEqual((found["status"], found["elf_arm64"]), ("measured", False))
         path.write_bytes(elf() + b"section data")
-        self.assertTrue(self.inspect()["libraries"][runtime.LIBRARIES[0]]["elf_arm64"])
+        self.assertTrue(self.inspect()["libraries"][LIBRARIES[0]]["elf_arm64"])
 
     def snapshot(self):
         return {str(p.relative_to(self.root)):p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
@@ -108,12 +149,56 @@ class RuntimeTests(unittest.TestCase):
         result = self.inspect()
         self.assertTrue(all(v["elf_arm64"] for v in result["libraries"].values()))
         self.assertTrue(all(v["basis"]=="local-measurement" for v in result["libraries"].values()))
-        (self.root / runtime.LIBRARIES[0]).write_bytes(b"not-ELF")
-        self.assertFalse(self.inspect()["libraries"][runtime.LIBRARIES[0]]["elf_arm64"])
+        (self.root / LIBRARIES[0]).write_bytes(b"not-ELF")
+        self.assertFalse(self.inspect()["libraries"][LIBRARIES[0]]["elf_arm64"])
 
     def test_missing_library_is_reported(self):
-        (self.root / runtime.LIBRARIES[0]).unlink()
-        self.assertEqual(self.inspect()["libraries"][runtime.LIBRARIES[0]]["status"],"missing")
+        (self.root / LIBRARIES[0]).unlink()
+        self.assertEqual(self.inspect()["libraries"][LIBRARIES[0]]["status"],"missing")
+
+    def test_library_names_come_from_the_wrapper_template_of_either_version(self):
+        for form in FORMS:
+            with self.subTest(form=form):
+                (self.root / runtime.HELPER).write_text(helper_source(form))
+                for name in library_paths(form):
+                    (self.root / name).write_bytes(elf())
+                result = self.inspect()
+                self.assertEqual(result["library_names"], {"status": "read"})
+                self.assertEqual({name: value["role"] for name, value in result["libraries"].items()},
+                                 dict(zip(library_paths(form), runtime.ROLES)))
+
+    def test_library_lines_missing_repeated_or_of_another_shape_name_no_library(self):
+        source = helper_source()
+        preload = "for fake in /usr/local/lib/libfakeinput.so /usr/local/lib/libblsession.so; do"
+        audit = "audit=/usr/local/lib/libblaudit.so"
+        changes = {
+            "no preload line": (preload, "for lib in /usr/local/lib/libfakeinput.so /usr/local/lib/libblsession.so; do"),
+            "no audit line": (audit, "auditor=/usr/local/lib/libblaudit.so"),
+            "two preload lines": (preload, preload + "\\n:\\ndone\\n" + preload),
+            "two audit lines": (audit, audit + "\\n" + audit),
+            "one preload library": (preload, "for fake in /usr/local/lib/libfakeinput.so; do"),
+            "three preload libraries": (preload, preload.replace("; do", " /usr/local/lib/libx.so; do")),
+            "a variable": (audit, "audit=/usr/local/lib/$name.so"),
+            "another folder": (audit, "audit=/usr/lib/libblaudit.so"),
+            "not a shared object name": (audit, "audit=/usr/local/lib/libblaudit.so.1"),
+            "a name twice": (audit, "audit=/usr/local/lib/libblsession.so"),
+            "template assigned twice": ("EXTRA_WRAPPER = ", "EXTRA_WRAPPER_SH = 'x'\nEXTRA_WRAPPER = "),
+            "template changed later": ("raise RuntimeError", "EXTRA_WRAPPER_SH += 'x'\nraise RuntimeError"),
+            "template declared global": ("raise RuntimeError", "def f():\n    global EXTRA_WRAPPER_SH\nraise RuntimeError"),
+            "template not literal": ("EXTRA_WRAPPER_SH = ", "EXTRA_WRAPPER_SH = str() + "),
+            "a star import": ("raise RuntimeError", "from os import *\nraise RuntimeError"),
+            "syntax": ("raise RuntimeError", "this is not python (\nraise RuntimeError"),
+        }
+        for reason, (old, new) in changes.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(source.count(old), 1, old)
+                (self.root / runtime.HELPER).write_text(source.replace(old, new))
+                result = self.inspect()
+                self.assertEqual(result["library_names"]["status"], "unreadable")
+                self.assertEqual(result["libraries"], {})
+                self.assertEqual(result["runtime_sources"][runtime.HELPER]["status"], "measured")
+        (self.root / runtime.HELPER).unlink()
+        self.assertEqual(self.inspect()["library_names"], {"status": "source-unavailable"})
 
     def test_environment_values_and_private_root_are_omitted(self):
         result = self.inspect({"PROOT_FP_KEY":"DUMMY_SECRET","LD_PRELOAD":"/private/sensitive-library.so","DISPLAY":":7"})

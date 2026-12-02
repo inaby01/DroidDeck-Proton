@@ -43,6 +43,20 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             selection.registration_catalog({"BL_ADDED_GAMES": self.fixture.game.added.read_text()})
 
+    def test_either_name_of_the_added_games_list_is_read(self):
+        # 0.7.11 renamed it to DD_ADDED_GAMES (design: app update 2.3).
+        added = str(self.fixture.game.added)
+        base = {key: value for key, value in self.environment.items() if key != "BL_ADDED_GAMES"}
+        for names in ({"DD_ADDED_GAMES": added}, {"BL_ADDED_GAMES": added}, {"DD_ADDED_GAMES": added, "BL_ADDED_GAMES": added},
+                      {"DD_ADDED_GAMES": added, "BL_ADDED_GAMES": ""}):
+            with self.subTest(names=sorted(names)):
+                self.assertEqual(selection.registration_catalog({**base, **names})[0], self.fixture.game.added)
+        other = self.fixture.game.added.with_name("other.json")
+        other.write_bytes(self.fixture.game.added.read_bytes())
+        for names in ({"DD_ADDED_GAMES": added, "BL_ADDED_GAMES": str(other)}, {}, {"DD_ADDED_GAMES": ""}):
+            with self.subTest(names=sorted(names)), self.assertRaises(Invalid):
+                selection.registration_catalog({**base, **names})
+
     def test_duplicate_normalized_ids_are_rejected_before_selection(self):
         # -1 and 4294967295 are the same registration: never keep one of them silently.
         self.fixture.game.added.write_text(json.dumps([{"appid": -1, "exe": str(self.fixture.game.exe)},

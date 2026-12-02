@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test_preparation_runtime.py")))
+LIBRARIES = FIXTURES["LIBRARIES"]
 CUSTOM = runpy.run_path(str(Path(__file__).with_name("test_preparation_customization.py")))
 import preparation_runtime as runtime
 from preparation_diagnose import compare, interactive_diagnose
@@ -63,17 +64,22 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(report["tool_check"]["result"], "passed")
 
     def test_a_missing_hook_library_or_template_is_required(self):
-        (self.root / runtime.LIBRARIES[0]).unlink()
+        (self.root / LIBRARIES[0]).unlink()
         _, text, report = self.run_diagnose()
-        self.assertIn("[必須] library: " + runtime.LIBRARIES[0], text)
+        self.assertIn("[必須] library: " + LIBRARIES[0], text)
         self.assertEqual(report["tool_check"]["result"], "stopped")
 
     def test_an_unusable_template_stops_the_tool_check(self):
         (self.root / TEMPLATE_SOURCE).write_bytes(b"#!/usr/bin/python3\n# no templates any more\n")
         _, text, report = self.run_diagnose()
+        # Without the wrapper template the hook libraries cannot be named either (design: app update 2.2).
+        reason = "runtime template not assigned exactly once"
         self.assertEqual(report["tool_check"], {"result": "stopped", "error_class": "Invalid",
-                                                "reason": "runtime templates missing"})
+                                                "reason": "runtime hook library names unreadable (" + reason + ")"})
         self.assertIn("[必須] script: " + TEMPLATE_SOURCE, text)
+        self.assertIn("[必須] library: names", text)
+        (item,) = [item for item in report["items"] if item["name"] == "names"]
+        self.assertEqual((item["measured"], item["reason"], item["category"]), ("unreadable", reason, "required"))
 
     def test_a_label_that_cannot_name_a_tool_is_required(self):
         name = "etc/steam-compatibility-label"
@@ -138,6 +144,67 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual((status, saved), (1, None))
         self.assertIn("ホームのフォルダーを確かめられないため", output.getvalue())
         self.assertEqual(list((self.work / "share").iterdir()), [])
+
+    def test_the_check_before_an_update_is_saved_and_shown(self):
+        (self.root / ".version").write_bytes(b"2026.11.20")
+        status, text, report = self.run_diagnose()
+        self.assertEqual(status, 2)
+        found = report["update_check"]
+        self.assertEqual(found["runtime_version"], {"status": "read", "version": "2026.11.20"})
+        # No added-games list and no session folder named in this environment: not decided.
+        self.assertEqual(found["stop_reasons"], ["queued-component-swap-unknown", "registrations-unreadable"])
+        self.assertIn("ランタイムの版: 2026.11.20", text)
+        self.assertIn("本体を更新しないでください。理由:\n    queued-component-swap-unknown\n    registrations-unreadable\n", text)
+        self.assertEqual(found["machine_id"], "fallback")  # No etc/machine-id in this runtime.
+        self.assertIn("（machine-idを読めないため、本体と同じ既定の値）", text)
+        self.assertNotIn(str(self.root), json.dumps(report))
+
+    def test_a_failing_check_before_an_update_still_saves_the_comparison(self):
+        with patch("preparation_update_check.inspect_update_readiness", side_effect=OSError("gone")):
+            status, text, report = self.run_diagnose()
+        self.assertEqual(status, 2)
+        self.assertEqual(report["update_check"], {"status": "stopped", "error_class": "OSError"})
+        self.assertEqual(report["status"], "reported")
+        self.assertIn("確認できませんでした（OSError）", text)
+
+    def test_renamed_libraries_show_both_names(self):
+        (self.root / TEMPLATE_SOURCE).write_text(FIXTURES["helper_source"]("0.7.11"))
+        for old, new in zip(LIBRARIES, FIXTURES["library_paths"]("0.7.11")):
+            raw = (self.root / old).read_bytes()
+            (self.root / old).unlink()
+            (self.root / new).write_bytes(raw + (b"new" if old != new else b""))
+        _, text, report = self.run_diagnose()
+        self.assertEqual(report["tool_check"], {"result": "passed"})
+        self.assertIn("[違い] library: usr/local/lib/libddsession.so（束: usr/local/lib/libblsession.so）", text)
+        self.assertIn("[違い] library: usr/local/lib/libddaudit.so（束: usr/local/lib/libblaudit.so）", text)
+        libraries = [item for item in report["items"] if item["group"] == "library"]
+        self.assertEqual([(item["role"], item["reference_name"], item["same"]) for item in libraries],
+                         [("input", LIBRARIES[0], True), ("session", LIBRARIES[1], False), ("audit", LIBRARIES[2], False)])
+        self.reference["libraries"]["usr/local/lib/libddsession.so"] = self.reference["libraries"][LIBRARIES[1]]
+        _, text, report = self.run_diagnose()
+        self.assertIn("[必須] library: reference", text)
+        self.assertEqual(report["tool_check"]["result"], "stopped")
+        # With the bundle's libraries undecided, the measured ones are listed but not called different.
+        self.assertNotIn("[違い] library:", text)
+        libraries = [item for item in report["items"] if item["group"] == "library" and "role" in item]
+        self.assertEqual([item["same"] for item in libraries], [None, None, None])
+        self.assertEqual(report["different"], 2)  # The helper script and the bundle's reference.
+
+    def test_each_registered_prefix_gets_a_line(self):
+        steam = self.work / "home/.local/share/Steam"
+        prefix = steam / "steamapps/compatdata/7"
+        (prefix / "pfx/drive_c/ProgramData").mkdir(parents=True)
+        (prefix / "pfx/drive_c/windows/system32").mkdir(parents=True)
+        (prefix / "pfx/drive_c/windows/system32/x.dll.foreign-arch").write_bytes(b"MZ")
+        added = self.work / "added.json"
+        added.write_text(json.dumps([{"appid": 7, "name": "Seven", "exe": str(self.work / "game/seven.exe")},
+                                     {"appid": 8, "name": "Eight", "exe": str(self.work / "game/eight.exe")}]))
+        (self.root / "etc/machine-id").write_text("0123456789abcdef0123456789abcdef\n")
+        _, text, report = self.run_diagnose(dict(self.environment, BL_ADDED_GAMES=str(added)))
+        self.assertIn("  ID 7: ProgramDataの記述子のうち本体が消すもの 0件・判定できないもの 0件。脇へ移したDLL: system32 1件\n", text)
+        self.assertIn("  ID 8: prefixなし\n", text)
+        self.assertEqual(report["update_check"]["machine_id"], "read")
+        self.assertNotIn("Seven", json.dumps(report))
 
     def test_compare_live_adds_architecture_and_umask(self):
         fresh = copy.deepcopy(self.reference)

@@ -25,15 +25,9 @@ ARCHIVE_NAME = "DroidDeck-Proton-"+VERSION+"-aarch64.tar.gz"
 ROOT = "DroidDeck-Proton "+VERSION
 
 
-def helper_source():
-    """A synthetic DroidDeck helper with the template shape the tool takes; running it raises."""
-    values = {name:"\n"+name+"\n" for name in customization.SETUPS}
-    values.update(EXTRA_WRAPPER="droiddeck-proton-wrap",
-                  EXTRA_WRAPPER_SH='#!/bin/bash\nhere=$(dirname "$0")\nentry=%s\n',
-                  EXTRA_COMPAT_TOOL_VDF='"compatibilitytools" {"compat_tools" {"%s" {"install_path" "." "display_name" "%s" "from_oslist" "windows" "to_oslist" "linux"}}}')
-    source = "\n".join(name+" = "+repr(value) for name,value in values.items())
-    source += '\nEXTRA_MANIFEST_VDF = '+repr('"manifest" {"commandline" "/%s %%verb%%"}')+' % EXTRA_WRAPPER\n'
-    return source + 'raise RuntimeError("source must never execute")\n'
+RUNTIME = runpy.run_path(str(Path(__file__).with_name("test_preparation_runtime.py")))
+helper_source = RUNTIME["helper_source"]
+PARTS = RUNTIME["FORMS"]["0.7.1"][0]
 
 
 class CustomizationTests(unittest.TestCase):
@@ -118,7 +112,7 @@ class CustomizationTests(unittest.TestCase):
     def test_wrapper_template_insertion_order_and_manifest_are_fixed(self):
         plan = self.plan()
         wrapper = plan.files["droiddeck-proton-wrap"].decode()
-        positions = [wrapper.index(name) for name in customization.SETUPS]
+        positions = [wrapper.index(name) for name in PARTS]
         self.assertEqual(positions,sorted(positions))
         self.assertIn("entry=proton",wrapper)
         command = Document(plan.files["toolmanifest.vdf"]).node(("manifest","commandline")).value
@@ -152,11 +146,23 @@ class CustomizationTests(unittest.TestCase):
         def replaced(name, value):
             return "\n".join(name+" = "+repr(value) if line.startswith(name+" = ") else line for line in source.split("\n"))
         wrapper = '#!/bin/bash\n' + slot + '\nentry=%s\n'
+        composition = "def extra_wrapper_sh(entry_point):\n"
+        chain = "'here=$(dirname \"$0\")\\n' + BL_DRIVER_QUERY_SKIP"
+        self.assertEqual((source.count(composition), source.count(chain)), (1, 1))
         cases = {
             "missing template": "\n".join(line for line in source.split("\n") if not line.startswith("EXTRA_WRAPPER_SH =")),
-            "missing required constant": "\n".join(line for line in source.split("\n")
-                                                  if not line.startswith("BL_DRIVER_QUERY_SKIP =")),
+            "missing inserted part": "\n".join(line for line in source.split("\n")
+                                               if not line.startswith("BL_DRIVER_QUERY_SKIP =")),
             "duplicate": source + "\nBL_STORE_SETUP = 'again'\n",
+            "duplicate template": source + "\nEXTRA_COMPAT_TOOL_VDF = 'again'\n",
+            "changed later": source + "\nBL_STORE_SETUP += 'again'\n",
+            "declared global": source + "\ndef f():\n    global BL_STORE_SETUP\n",
+            "assigned in a tuple": source + "\nBL_STORE_SETUP, other = ('x', 'y')\n",
+            "assigned by annotation": "\n".join("BL_STORE_SETUP: str = 'x'" if line.startswith("BL_STORE_SETUP = ") else line
+                                                for line in source.split("\n")),
+            "assigned in a block": "\n".join("if True:\n    " + line if line.startswith("BL_STORE_SETUP = ") else line
+                                             for line in source.split("\n")),
+            "a star import": source + "\nfrom os import *\n",
             "not a string": replaced("BL_STORE_SETUP", 7),
             "not literal": source.replace("EXTRA_WRAPPER = 'droiddeck-proton-wrap'",
                                           "EXTRA_WRAPPER = str('droiddeck-proton-wrap')"),
@@ -166,10 +172,32 @@ class CustomizationTests(unittest.TestCase):
             "wrapper placeholders": replaced("EXTRA_WRAPPER_SH", wrapper + "%s\n"),
             "catalog placeholders": replaced("EXTRA_COMPAT_TOOL_VDF", '"%s"'),
             "manifest placeholders": source.replace(" % EXTRA_WRAPPER", " % OTHER"),
-            "unknown setup part": source + "\nBL_NEW_THING_SETUP = 'x'\n",
-            "unknown setup part by annotation": source + "\nBL_NEW_THING_SETUP: str = 'x'\n",
-            "unknown setup part in a tuple": source + "\nBL_NEW_THING_SETUP, other = ('x', 'y')\n",
             "syntax": source + "\nthis is not python (\n",
+            # The composition (design: app update 2.1).
+            "no composition": source.replace(composition, "def other_wrapper_sh(entry_point):\n"),
+            "two compositions": source + "\n" + source[source.index(composition):source.index("raise RuntimeError")],
+            "composition also assigned": source + "\nextra_wrapper_sh = None\n",
+            "decorated": source.replace(composition, "@staticmethod\n" + composition),
+            "two arguments": source.replace(composition, "def extra_wrapper_sh(entry_point, other):\n"),
+            "default argument": source.replace(composition, "def extra_wrapper_sh(entry_point='x'):\n"),
+            "keyword argument": source.replace(composition, "def extra_wrapper_sh(*, entry_point):\n"),
+            "two statements": source.replace(composition, composition + "    pass\n"),
+            "not replace": source.replace(").replace(\n", ").rsplit(\n"),
+            "other base": source.replace("(EXTRA_WRAPPER_SH % entry_point)", "(EXTRA_COMPAT_TOOL_VDF % entry_point)"),
+            "other argument": source.replace("(EXTRA_WRAPPER_SH % entry_point)", "(EXTRA_WRAPPER_SH % 'proton')"),
+            "other argument name": source.replace("(EXTRA_WRAPPER_SH % entry_point)", "(EXTRA_WRAPPER_SH % other)"),
+            "positional-only argument": source.replace(composition, "def extra_wrapper_sh(entry_point, /):\n"),
+            "and a positional-only argument": source.replace(composition, "def extra_wrapper_sh(first, /, entry_point):\n"),
+            "and a keyword-only argument": source.replace(composition, "def extra_wrapper_sh(entry_point, *, other=1):\n"),
+            "and more arguments": source.replace(composition, "def extra_wrapper_sh(entry_point, *rest):\n"),
+            "and keyword arguments": source.replace(composition, "def extra_wrapper_sh(entry_point, **rest):\n"),
+            "other slot": source.replace("        'here=$(dirname \"$0\")',\n", "        'verb=$1',\n"),
+            "two replacements": source.replace("BL_STORE_SETUP, 1)", "BL_STORE_SETUP, 2)"),
+            "no part": source[:source.index(chain)] + "'here=$(dirname \"$0\")\\n', 1)\n\n\n" + source[source.index("raise RuntimeError"):],
+            "a part twice": source.replace("+ BL_STORE_SETUP, 1)", "+ BL_STORE_SETUP + BL_STORE_SETUP, 1)"),
+            "a part not a name": source.replace("+ BL_STORE_SETUP, 1)", "+ BL_STORE_SETUP + 'x', 1)"),
+            "a template as a part": source.replace("+ BL_STORE_SETUP, 1)", "+ BL_STORE_SETUP + EXTRA_WRAPPER, 1)"),
+            "another head": source.replace(chain, "'here=$(dirname \"$0\")\\nx' + BL_DRIVER_QUERY_SKIP"),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -177,9 +205,21 @@ class CustomizationTests(unittest.TestCase):
                 self.helper.write_text(text)
                 with self.assertRaises(Invalid):
                     self.plan()
-        # A new part that is not a setup part is not noticed (accepted weakening, design: lifecycle 3.2).
-        self.helper.write_text(source + "\nBL_NEW_SKIP = 'x'\n")
-        self.plan()
+        # A part the composition does not insert is not used, as DroidDeck does not use it either.
+        for extra in ("\nBL_NEW_THING_SETUP = 'x'\n", "\nBL_NEW_SKIP = 'x'\n"):
+            self.helper.write_text(source + extra)
+            self.plan()
+
+    def test_the_0_7_1_and_0_7_11_shapes_insert_their_parts_in_order(self):
+        for form in RUNTIME["FORMS"]:
+            with self.subTest(form=form):
+                self.helper.write_text(helper_source(form))
+                wrapper = self.plan().files["droiddeck-proton-wrap"].decode()
+                parts = RUNTIME["FORMS"][form][0]
+                positions = [wrapper.index("\n" + name + "\n") for name in parts]
+                self.assertEqual(positions, sorted(positions))
+                self.assertEqual(wrapper.index('here=$(dirname "$0")\n\n' + parts[0]), wrapper.index("here="))
+                self.assertIn("entry=proton", wrapper)
 
     def test_missing_capture_cannot_be_replaced_with_installed_file(self):
         self.inventory.captured.pop("version")

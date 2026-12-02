@@ -60,6 +60,7 @@ for test in \
     /input/prefix-preparation/test_preparation_proton_update.py \
     /input/prefix-preparation/test_preparation_batch.py \
     /input/prefix-preparation/test_preparation_diagnose.py \
+    /input/prefix-preparation/test_preparation_update_check.py \
     /input/prefix-preparation/test_preparation_redo.py \
     /input/prefix-preparation/test_preparation_slot_cleanup.py \
     /input/prefix-preparation/test_preparation_repair.py \

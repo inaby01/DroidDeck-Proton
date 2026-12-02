@@ -12,7 +12,7 @@ game's own entries in DroidDeck's three settings files (with backups), the remov
 prefix (`recovery.sh` 7 only), and the removal or in-place replacement of a preparation Proton
 (`recovery.sh` 10 only); existing prefixes are never adopted.
 
-Current version: 1.2.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 1.3.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -20,6 +20,7 @@ SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
 - [The four scripts](#the-four-scripts)
 - [DroidDeck differences](#droiddeck-differences)
+- [Before updating DroidDeck](#before-updating-droiddeck)
 - [Replacing an earlier tool version](#replacing-an-earlier-tool-version)
 - [What a preparation does](#what-a-preparation-does)
 - [Moving games to a new Proton and reverting](#moving-games-to-a-new-proton-and-reverting)
@@ -46,7 +47,7 @@ prefix DLLs) are read from the folder the script is in.
 | --- | --- | --- |
 | `prepare.sh` | Lists everything this bundle would do (placement, moves, new and resumed preparations), then one yes/no confirmation runs all of it. | yes |
 | `status.sh` | DroidDeck differences, the placed preparation slots, unreadable records and the state of each game this tool initialized. | result JSON only |
-| `diagnose.sh` | Measures DroidDeck's runtime (OS, DroidDeck's scripts, hook libraries, label, umask, environment presence) and lists each item next to the bundle's `runtime_reference`, marked as required (a write stops) or difference (confirmed, then written), with the verdict of the write check. | result JSON only |
+| `diagnose.sh` | Measures DroidDeck's runtime (OS, DroidDeck's scripts, hook libraries, label, umask, environment presence) and lists each item next to the bundle's `runtime_reference`, marked as required (a write stops) or difference (confirmed, then written), with the verdict of the write check. Then the read-only check before DroidDeck is updated (see "Before updating DroidDeck"). | result JSON only |
 | `recovery.sh` | Rare operations, see below. | per operation |
 
 `recovery.sh` offers:
@@ -171,16 +172,32 @@ The runtime check separates what the tool uses from what it only compares
 | Item | Treatment |
 | --- | --- |
 | aarch64 CPU; umask 0022 or 0077 equal to the reference | required |
-| The three hook libraries readable arm64 shared objects, with the program header table and every loadable segment inside the file (headers read, not loaded) | required |
+| The three hook libraries named by the wrapper template (see below) readable arm64 shared objects, with the program header table and every loadable segment inside the file (headers read, not loaded) | required |
 | `steam-compatibility` readable, with wrapper templates that can be taken from it and that produce registration files the check after publication accepts | required |
+| The bundle's reference names at most one library per role | required |
 | A label, when present, that can go into a tool's display name | required |
 | Inherited `LD_PRELOAD` / `LD_AUDIT` known, `PROTON_USE_PIPEWIRE` and passed values well formed | required |
-| Hashes and execute bit of `steam-compatibility`, `droiddeck-proton-run`, `droiddeck-game-env` (the last two may be missing), library hashes | difference |
+| Hashes and execute bit of `steam-compatibility`, `droiddeck-proton-run`, `droiddeck-game-env` (the last two may be missing), library hashes compared by role | difference |
 | OS version, label, presence of the five environment variables | difference |
 
-- The templates are judged by shape: every expected string constant once, the expected wrapper
-  name, fillable placeholders, exactly one insertion point, and the same set of module-level
-  `BL_*_SETUP` names. A new part that does not end in `_SETUP` is not noticed.
+- The templates are judged by shape (1.3.0, DroidDeck 0.7.1 and 0.7.11). The parts inserted into
+  the wrapper and their order come from DroidDeck's `extra_wrapper_sh`, which is parsed, never run:
+  exactly one module-level function of that name, no decorator, one positional argument, a single
+  `return (EXTRA_WRAPPER_SH % arg).replace('here=$(dirname "$0")', 'here=$(dirname "$0")\n' + A + B
+  + ..., 1)` with at least one part and no part twice. Each part, `EXTRA_WRAPPER_SH`,
+  `EXTRA_WRAPPER`, `EXTRA_COMPAT_TOOL_VDF` and `EXTRA_MANIFEST_VDF` is bound exactly once in the
+  whole module, by a plain assignment of a string literal (no augmented assignment, `global`,
+  star import, annotation or other binding), plus the expected wrapper name, fillable placeholders
+  and exactly one insertion point. A part DroidDeck adds is taken in as it is; a change to the
+  wrapper made outside `extra_wrapper_sh` is not noticed.
+- The hook libraries are named by two lines of `EXTRA_WRAPPER_SH`:
+  `for fake in /usr/local/lib/<input>.so /usr/local/lib/<session>.so; do` and
+  `audit=/usr/local/lib/<audit>.so`, each exactly once, three different names of the form
+  `[A-Za-z0-9_-]+\.so`. `LD_PRELOAD` is session then input, `LD_AUDIT` the audit library, as
+  before. They are compared with the bundle's reference by role: the reference's role comes from
+  its name (`libfakeinput.so`, `lib(bl|dd)session.so`, `lib(bl|dd)audit.so`); another name is one the
+  bundle does not have. A difference names both the measured and the bundle's library. A reference
+  measured under 0.7.1 can be used under 0.7.11: the renamed libraries and the helper are differences.
 - Without a required item, writes stop. Differences are listed in the confirmation of a write
   with the statement that the state has not been checked; no extra question is asked. The
   measured identity and differences of that screen are held through every writing step of the
@@ -191,6 +208,29 @@ The runtime check separates what the tool uses from what it only compares
 - What this gives up: a change in DroidDeck's scripts, libraries or label can be written over
   after one confirmation, and a change to the launch assumptions the tool copies by hand is not
   noticed when the shapes are unchanged.
+
+## Before updating DroidDeck
+
+`diagnose.sh` (1.3.0) also reads, without writing or changing any permission, what DroidDeck 0.7.11
+would do on its own after the update (`preparation_update_check.py`). Each part runs on its own; a
+part that cannot be read is "not decided", never "none", and stops the update.
+
+- The runtime version (`/.version`), to be compared by hand with the published catalog.
+- Interrupted package installs (`/.droiddeck-pkg-*.installing`), which the app resumes on open.
+- Queued Windows component swaps: a non-empty `queued` in `components/state.json` of the app's
+  files folder (the parent of the session folder `DD_LAUNCH_DIR`/`BL_LAUNCH_DIR` names), or an
+  unfinished save (`state.pending.json`). A broken `state.json` or a missing `components` folder
+  (the app makes it whenever it touches components) is not decided.
+- Per registered added game, for each existing prefix (either ID form; one that cannot be looked
+  up is not decided): the owners of the Wine
+  security descriptors (`user.wine.sd`) under `pfx/drive_c/ProgramData`, in the range
+  `droiddeck-game-env`'s `heal_shared_data` examines, and how many it would remove (owner
+  `S-1-5-21-*-1000` other than the current user's SID, computed from `/etc/machine-id` and the
+  user ID as it does; when `/etc/machine-id` cannot be read, DroidDeck's fallback SID, and the result
+  says so as `machine_id: fallback`). What it would read but this check cannot (no read permission it would add
+  itself) is not decided. A `ProgramData` link or other file type is not examined by it either.
+  DLLs moved aside as `*.dll.foreign-arch[.<n>]` in `system32` and `syswow64` are listed.
+- The result names the reasons not to update yet (`stop_reasons`).
 
 ## Replacing an earlier tool version
 
@@ -203,6 +243,7 @@ The runtime check separates what the tool uses from what it only compares
   older than the writer only reads, and it cannot read every record a newer one writes (1.1.0 does
   not read 1.2.0's initialization records with a prefix marker, or repair notes), so its status
   screen may be wrong. A confirmation that would be the first write of a newer version says so.
+  1.3.0 writes the same records as 1.2.0; after its first write 1.2.0 only reads.
 
 ## What a preparation does
 
@@ -258,7 +299,8 @@ DLLs, release the inherited VC++ record, install SoftDenchi, stop a lingering Sd
 
 - Only for a registered game with no compatdata of either ID form (unsigned, or signed for a
   large ID). Existing prefixes stay read-only. Registrations are read from the file named by
-  `BL_ADDED_GAMES`; signed 32-bit IDs are normalized to unsigned, and ambiguous registrations
+  `DD_ADDED_GAMES` (DroidDeck 0.7.11) or `BL_ADDED_GAMES` (0.7.1); both are read, and two
+  different values stop. Signed 32-bit IDs are normalized to unsigned, and ambiguous registrations
   or prefix candidates stop instead of choosing.
 - The fixed builtin initialization runs with the preparation slot in a guarded session.
   Records go to `game-prefixes` and bind the profile and the measured game EXE hash (an
@@ -625,7 +667,8 @@ because the layout check still requires them.
   (must be `preparation` when `placement_review` is present).
 - `runtime_reference`: the JSON of a live runtime audit (`--emit-runtime-audit`). The runtime
   check and `diagnose.sh` compare against it; its umask is required, its hashes, OS fields and
-  presence flags are reported as differences. A reference measured by 1.0.x can be used as is.
+  presence flags are reported as differences. A reference measured by 1.0.x can be used as is, and
+  one measured under DroidDeck 0.7.1 also under 0.7.11 (libraries are compared by role).
 - `placement_review`: `schema_version` 1, `basis: "github-artifact-zip-and-inner-sha512"`,
   `archive_sha512` (must equal `payload.sha512`), `source_commit`, `run_id`, `artifact_id`,
   `artifact_zip_sha256`, `build_info_sha256`, optional `private_xalia_files`.

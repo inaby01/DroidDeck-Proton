@@ -434,6 +434,7 @@ def _print_runtime(report, config, runtime_root, environment, output, text):
     """Differences from the bundle's reference and an unmet required item (design: lifecycle 4.1)."""
     from preparation_runtime import inspect_runtime
     from preparation_runtime_context import differences, write_check
+    from preparation_selection import drift_text
     entry = report["runtime"] = {"drift": None, "unmet": None}
     try:
         reference = config["runtime_reference"]
@@ -446,7 +447,7 @@ def _print_runtime(report, config, runtime_root, environment, output, text):
     if entry["drift"]:
         print("DroidDeckの中の環境で、このツールを作ったときと違うもの（書き込む操作では確認します）:", file=output)
         for item in entry["drift"]:
-            print("  違い: " + text(item["item"] + ": " + item["name"]), file=output)
+            print("  違い: " + drift_text(item), file=output)
     elif entry["drift"] is not None and error is None:
         print("DroidDeckの中の環境は、このツールを作ったときと同じです。", file=output)
     if error is not None:

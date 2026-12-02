@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test_preparation_runtime.py")))
+LIBRARIES = FIXTURES["LIBRARIES"]
 import preparation_runtime as runtime
 from preparation_common import Invalid
 from preparation_runtime_context import TEMPLATE_SOURCE, plan_runtime_environment
@@ -30,8 +31,8 @@ class RuntimeContextTests(unittest.TestCase):
     def test_known_hook_order_and_private_values_without_execution(self):
         with patch("subprocess.Popen",side_effect=AssertionError("no execution")):
             plan = self.plan()
-        self.assertEqual(plan.environment["LD_PRELOAD"],str(self.root/runtime.LIBRARIES[1])+":"+str(self.root/runtime.LIBRARIES[0]))
-        self.assertEqual(plan.environment["LD_AUDIT"],str(self.root/runtime.LIBRARIES[2]))
+        self.assertEqual(plan.environment["LD_PRELOAD"],str(self.root/LIBRARIES[1])+":"+str(self.root/LIBRARIES[0]))
+        self.assertEqual(plan.environment["LD_AUDIT"],str(self.root/LIBRARIES[2]))
         self.assertEqual(plan.environment["PROTON_USE_PIPEWIRE"],"0")
         self.assertEqual(plan.umask,"0077")
         for rendered in (repr(plan),json.dumps(plan.summary())):
@@ -42,7 +43,7 @@ class RuntimeContextTests(unittest.TestCase):
 
     def test_runtime_library_or_source_change_stops_the_planned_run(self):
         plan = self.plan()
-        for name in (runtime.LIBRARIES[0], TEMPLATE_SOURCE, "etc/os-release"):
+        for name in (LIBRARIES[0], TEMPLATE_SOURCE, "etc/os-release"):
             with self.subTest(name=name):
                 path = self.root/name
                 raw = path.read_bytes()
@@ -67,10 +68,13 @@ class RuntimeContextTests(unittest.TestCase):
             return lambda: (self.root/name).write_bytes(b"#!/bin/sh\n# updated\n")
 
         def library(index):
-            path = self.root/runtime.LIBRARIES[index]
+            path = self.root/LIBRARIES[index]
             return lambda: path.write_bytes(path.read_bytes()+b"updated")
-        cases = [(("script", name), script(name)) for name in runtime.SOURCES]
-        cases += [(("library", name), library(index)) for index, name in enumerate(runtime.LIBRARIES)]
+        def appended(name):
+            # The helper keeps the shape the templates and library names are read from.
+            return lambda: (self.root/name).write_bytes((self.root/name).read_bytes()+b"# updated\n")
+        cases = [(("script", name), script(name) if name != TEMPLATE_SOURCE else appended(name)) for name in runtime.SOURCES]
+        cases += [(("library", name), library(index)) for index, name in enumerate(LIBRARIES)]
         cases += [
             (("script", TEMPLATE_SOURCE), lambda: (self.root/TEMPLATE_SOURCE).chmod(0o644)),
             (("script", "usr/local/bin/droiddeck-game-env"), lambda: (self.root/"usr/local/bin/droiddeck-game-env").unlink()),
@@ -106,8 +110,8 @@ class RuntimeContextTests(unittest.TestCase):
                                  [("environment",name,False)])
 
     def test_required_items_stop(self):
-        for name, content in ((TEMPLATE_SOURCE, None), (runtime.LIBRARIES[0], None), (runtime.LIBRARIES[1], b"not-ELF"),
-                              (runtime.LIBRARIES[2], None)):
+        for name, content in ((TEMPLATE_SOURCE, None), (LIBRARIES[0], None), (LIBRARIES[1], b"not-ELF"),
+                              (LIBRARIES[2], None)):
             with self.subTest(name=name):
                 path = self.root/name
                 raw = path.read_bytes()
@@ -175,6 +179,90 @@ class RuntimeContextTests(unittest.TestCase):
         self.assertNotIn("/private/gui-cookie",repr(plan)+json.dumps(plan.summary()))
         with self.assertRaises(Invalid):
             self.plan({**self.environment,"PROTON_USE_PIPEWIRE":"unknown"})
+
+
+class LibraryRoleTests(unittest.TestCase):
+    """H2: the hook libraries are compared by role, not by name (design: app update 3)."""
+
+    setUp = RuntimeContextTests.setUp
+    plan = RuntimeContextTests.plan
+
+    def switch_to_0711(self, contents=b"-0.7.11"):
+        """DroidDeck 0.7.11 in place of 0.7.1: the new helper and the renamed session and audit libraries."""
+        (self.root/TEMPLATE_SOURCE).write_text(FIXTURES["helper_source"]("0.7.11"))
+        for old, new in zip(LIBRARIES, FIXTURES["library_paths"]("0.7.11")):
+            raw = (self.root/old).read_bytes()
+            if old != new:
+                (self.root/old).unlink()  # 0.7.11 removes the old names (LegacyNames.migrateRootfs).
+            (self.root/new).write_bytes(raw + (contents if old != new else b""))
+        return FIXTURES["library_paths"]("0.7.11")
+
+    def test_a_0_7_1_reference_measures_0_7_11_as_differences_without_stopping(self):
+        new = self.switch_to_0711()
+        plan = self.plan()
+        found = {(item["item"], item["name"]): item for item in plan.drift}
+        self.assertEqual(set(found), {("script", TEMPLATE_SOURCE), ("library", new[1]), ("library", new[2])})
+        for index, role in ((1, "session"), (2, "audit")):
+            item = found["library", new[index]]
+            self.assertEqual((item["role"], item["reference_name"]), (role, LIBRARIES[index]))
+            self.assertEqual(item["reference"], {"sha256": self.reference["libraries"][LIBRARIES[index]]["sha256"]})
+            self.assertNotEqual(item["measured"], item["reference"])
+        self.assertEqual(plan.environment["LD_PRELOAD"], str(self.root/new[1])+":"+str(self.root/new[0]))
+        self.assertEqual(plan.environment["LD_AUDIT"], str(self.root/new[2]))
+        plan.verify(self.environment)
+        # The templates for a write come from the new helper too.
+        from preparation_runtime_context import require_templates
+        require_templates(plan)
+
+    def test_the_confirmation_names_the_measured_and_the_bundle_library(self):
+        import io
+
+        import preparation_selection as selection
+        new = self.switch_to_0711()
+        output = io.StringIO()
+        selection.print_drift(self.plan().drift, output)
+        lines = output.getvalue().splitlines()
+        self.assertIn("  違い: library: " + new[1] + "（束: " + LIBRARIES[1] + "）", lines)
+        self.assertIn("  違い: library: " + new[2] + "（束: " + LIBRARIES[2] + "）", lines)
+        self.assertIn("  違い: script: " + TEMPLATE_SOURCE, lines)
+        reference = copy.deepcopy(self.reference)
+        reference["libraries"].pop(LIBRARIES[0])
+        reference["libraries"]["usr/local/lib/libother.so"] = {"sha256": "0" * 64}
+        output = io.StringIO()
+        selection.print_drift(self.plan(reference=reference).drift, output)
+        self.assertIn("  違い: library: " + new[0] + "（束: なし）", output.getvalue().splitlines())
+
+    def test_renamed_libraries_with_the_same_contents_are_no_difference(self):
+        self.switch_to_0711(contents=b"")
+        self.assertEqual([(item["item"], item["name"]) for item in self.plan().drift], [("script", TEMPLATE_SOURCE)])
+
+    def test_the_new_names_may_be_inherited(self):
+        new = self.switch_to_0711()
+        environment = dict(self.environment, LD_PRELOAD=str(self.root/new[1])+":"+str(self.root/new[0]),
+                           LD_AUDIT=str(self.root/new[2]))
+        self.assertEqual(self.plan(environment).environment["LD_AUDIT"], str(self.root/new[2]))
+        for name, value in (("LD_PRELOAD", str(self.root/LIBRARIES[1])), ("LD_AUDIT", str(self.root/LIBRARIES[2]))):
+            with self.subTest(name=name), self.assertRaises(Invalid):
+                self.plan(dict(self.environment, **{name: value}))
+
+    def test_a_reference_name_without_a_role_is_not_in_the_bundle(self):
+        reference = copy.deepcopy(self.reference)
+        reference["libraries"]["usr/local/lib/libxxsession.so"] = reference["libraries"].pop(LIBRARIES[1])
+        (item,) = self.plan(reference=reference).drift
+        self.assertEqual((item["item"], item["name"], item["role"], item["reference_name"], item["reference"]),
+                         ("library", LIBRARIES[1], "session", None, {"sha256": None}))
+
+    def test_two_names_for_one_role_in_the_bundle_stop(self):
+        reference = copy.deepcopy(self.reference)
+        reference["libraries"]["usr/local/lib/libddsession.so"] = copy.deepcopy(reference["libraries"][LIBRARIES[1]])
+        with self.assertRaisesRegex(Invalid, "two libraries for one role"):
+            self.plan(reference=reference)
+
+    def test_unreadable_library_names_stop(self):
+        source = (self.root/TEMPLATE_SOURCE).read_text()
+        (self.root/TEMPLATE_SOURCE).write_text(source.replace("audit=/usr/local/lib/", "audit_lib=/usr/local/lib/"))
+        with self.assertRaisesRegex(Invalid, "library names unreadable"):
+            self.plan()
 
 
 if __name__ == "__main__":
