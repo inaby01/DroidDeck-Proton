@@ -117,6 +117,16 @@ def compare(reference, fresh, live=True):
     return found
 
 
+def _actual_folder(path, home):
+    """Where a folder that did not pass the path checks really is (links resolved), when that passes
+    them; else the nearest checked folder above it. The result folder is checked without links, so the
+    real place is what must not contain it."""
+    try:
+        return safe_path(Path(os.path.realpath(path)))
+    except FAILURES:
+        return _nearest_checked(path, home)
+
+
 def _nearest_checked(path, home):
     """The folder itself, or the nearest folder above it that passes the path checks (``home`` at most)."""
     for candidate in (path, *path.parents):
@@ -162,7 +172,8 @@ def _update_check(report, runtime_root, environment, steam, output):
     for entry in check["prefixes"] or ():
         name = "ID " + text(entry["app_id"]) + ("" if entry["form"] in (None, entry["app_id"]) else "（" + text(entry["form"]) + "）")
         if entry.get("status") in ("no-prefix", "unknown"):
-            print("  " + name + ": " + ("prefixなし" if entry["status"] == "no-prefix" else "prefixがあるか調べられない"), file=output)
+            print("  " + name + ": " + ("prefixなし" if entry["status"] == "no-prefix" else "prefixがあるか調べられない"
+                                        if entry["form"] is None else "prefixのフォルダーか調べられない"), file=output)
             continue
         data = entry["shared_data"]
         if data["status"] == "examined":
@@ -200,17 +211,19 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
     report = {"mode": MODE, "tool_version": VERSION, "scope": "read-only-droiddeck-diagnosis",
               "writes_other_than_result": False, "wine_executed": False, "preparation_complete": False}
     # Steam's and DroidDeck's settings folders are only read here; the result must not be saved into
-    # them. One that cannot be checked is protected by its nearest checked folder instead, so the
+    # them. One that cannot be checked (a link on its path) is protected where it really is, so the
     # measurements that do not need it are still saved (design: app update 4, step 2).
     steam = Path(steam if steam is not None else home / ".local/share/Steam")
     settings = Path(settings if settings is not None else home / ".local/share/droiddeck-compat")
     protected = []
-    for path in (steam, settings):
+    for name, path in (("steam", steam), ("settings", settings)):
         try:
             protected.append(safe_path(path))
         except FAILURES as error:
-            protected.append(_nearest_checked(path, home))
-            report.setdefault("unchecked_folders", []).append(type(error).__name__)
+            protected.append(_actual_folder(path, home))
+            report.setdefault("unchecked_folders", {})[name] = type(error).__name__
+            print("（" + {"steam": "Steam", "settings": "DroidDeckの設定"}[name] +
+                  "のフォルダーの経路を確かめられませんでした。読むだけなので、このまま測ります。）", file=output)
     print("DroidDeckの中の環境を測り、このツールが前提にしている値と比べます（何も変更しません）。", file=output, flush=True)
     try:
         reference = config["runtime_reference"]

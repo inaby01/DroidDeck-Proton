@@ -117,11 +117,13 @@ def queued_components(environment):
             if type(queued) is not dict or any(type(parts) is not dict for parts in queued.values()):
                 result["queued"] = "unknown"
             else:
-                # Cancelling a swap removes the part and can leave its Proton empty (cancelQueued):
-                # only a Proton with a part queued is work.
+                # Cancelling a swap removes the part and can leave its Proton empty (cancelQueued). On
+                # open the app drops such an entry and saves its state again (desired.tsv, state.json)
+                # without swapping anything (applyQueued): only a Proton with a part queued is a swap.
                 waiting = [parts for parts in queued.values() if parts]
                 result["queued"] = "present" if waiting else "none"
                 result["queued_protons"] = len(waiting)
+                result["queued_empty_protons"] = len(queued) - len(waiting)
         except FileNotFoundError:
             result["queued"] = "none"
         except (OSError, ValueError, RecursionError) as error:
@@ -275,10 +277,22 @@ def foreign_dlls(prefix):
     return found
 
 
+def _is_folder(path):
+    """True for a folder (a link to one counts, as os.path.isdir), False for anything else or nothing,
+    None when it cannot be told."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+
+
 def prefixes(steam, games):
-    """{app ID: [(folder name, compatdata)]} of the registered games' prefixes, or None when
-    ``compatdata`` cannot be listed. Every name DroidDeck's droiddeck-proton-run could pick for the ID
-    is kept (prefix_folder: a decimal name equal to the ID modulo 2**32, such as -1 or 0007)."""
+    """{app ID: [(folder name, compatdata, folder or None)]} of the registered games' prefixes, or None
+    when ``compatdata`` cannot be listed. Every name DroidDeck's droiddeck-proton-run could pick for the
+    ID is kept (prefix_folder: a folder whose decimal name equals the ID modulo 2**32, such as -1 or
+    0007); a name that may or may not be a folder is kept as not decided."""
     base = Path(steam) / "steamapps/compatdata"
     try:
         names = sorted(os.listdir(base))
@@ -288,8 +302,10 @@ def prefixes(steam, games):
         return None
     found = {}
     for key in sorted(games, key=int):
-        found[key] = [(name, base / name) for name in names
-                      if re.fullmatch(r"-?[0-9]+", name, re.ASCII) and int(name) % 2**32 == int(key) % 2**32]
+        matches = [(name, base / name) for name in names
+                   if re.fullmatch(r"-?[0-9]+", name, re.ASCII) and int(name) % 2**32 == int(key) % 2**32]
+        found[key] = [(name, path, folder) for name, path in matches
+                      for folder in [_is_folder(path)] if folder is not False]
     return found
 
 
@@ -306,10 +322,10 @@ def inspect_update_readiness(runtime_root, environment, steam, games):
     else:
         report["prefixes"] = []
         for key in sorted(games, key=int):
-            for form, path in (listed or {}).get(key) or [(None, None)]:
+            for form, path, folder in (listed or {}).get(key) or [(None, None, None)]:
                 entry = {"app_id": key, "form": form}
-                if listed is None:
-                    entry["status"] = "unknown"  # compatdata could not be listed.
+                if listed is None or (form is not None and folder is None):
+                    entry["status"] = "unknown"  # compatdata could not be listed, or the name not looked at.
                 elif form is None:
                     entry["status"] = "no-prefix"
                 else:
@@ -344,4 +360,4 @@ def stop_reasons(report):
                     reasons.append("descriptor-undecided:" + entry["app_id"])
             elif data["status"] not in ("missing", "link", "not-a-directory"):
                 reasons.append("descriptor-undecided:" + entry["app_id"])
-    return reasons
+    return list(dict.fromkeys(reasons))  # Once per reason, even when an ID has several folders.

@@ -142,9 +142,34 @@ class DiagnoseTests(unittest.TestCase):
         (self.work / "home/.local/share").symlink_to(elsewhere)
         status, text, report = self.run_diagnose()
         self.assertEqual(status, 2, text)
-        self.assertEqual(report["unchecked_folders"], ["Invalid", "Invalid"])
+        self.assertEqual(report["unchecked_folders"], {"steam": "Invalid", "settings": "Invalid"})
+        self.assertIn("Steamのフォルダーの経路を確かめられませんでした", text)
+        self.assertIn("DroidDeckの設定のフォルダーの経路を確かめられませんでした", text)
         self.assertEqual(report["tool_check"], {"result": "passed"})
         self.assertIn("update_check", report)
+
+    def test_a_linked_steam_folder_is_protected_where_it_really_is(self):
+        elsewhere = self.work / "elsewhere"
+        inside = elsewhere / "Steam/tool"
+        inside.mkdir(parents=True, mode=0o700)
+        (self.work / "home/.local").mkdir()
+        (self.work / "home/.local/share").symlink_to(elsewhere)
+        for directory in (inside, self.work / "share"):
+            with self.subTest(directory=directory.name):
+                directory.chmod(0o777 if directory == self.work / "share" else 0o700)  # The shared folder refuses.
+                output = io.StringIO()
+                status, saved = interactive_diagnose(directory, None, {"runtime_reference": self.reference},
+                                                     output_stream=output, environment=self.environment,
+                                                     home=self.work / "home", runtime_root=self.root)
+                self.assertEqual(status, 2, output.getvalue())
+                # Not into Steam's real folder; the private folder below home stays usable.
+                self.assertFalse(Path(saved).is_relative_to(elsewhere / "Steam"))
+                self.assertEqual(list(inside.iterdir()), [])
+                private = self.work / "home/.local/state/droiddeck-prefix-preparation/reports"
+                self.assertTrue(any(private.iterdir()), saved)
+                for item in private.iterdir():
+                    item.unlink()
+                (self.work / "share").chmod(0o700)
 
     def test_an_unusable_home_is_reported_without_measuring(self):
         (self.work / "linked-home").symlink_to(self.work / "home")
@@ -209,11 +234,18 @@ class DiagnoseTests(unittest.TestCase):
         (prefix / "pfx/drive_c/windows/system32/x.dll.foreign-arch").write_bytes(b"MZ")
         added = self.work / "added.json"
         added.write_text(json.dumps([{"appid": 7, "name": "Seven", "exe": str(self.work / "game/seven.exe")},
-                                     {"appid": 8, "name": "Eight", "exe": str(self.work / "game/eight.exe")}]))
+                                     {"appid": 8, "name": "Eight", "exe": str(self.work / "game/eight.exe")},
+                                     {"appid": 9, "name": "Nine", "exe": str(self.work / "game/nine.exe")}]))
+        (steam / "steamapps/compatdata/0009").mkdir()
         (self.root / "etc/machine-id").write_text("0123456789abcdef0123456789abcdef\n")
-        _, text, report = self.run_diagnose(dict(self.environment, BL_ADDED_GAMES=str(added)))
+        import preparation_update_check
+        real = preparation_update_check._is_folder
+        with patch.object(preparation_update_check, "_is_folder",
+                          side_effect=lambda path: None if path.name == "0009" else real(path)):
+            _, text, report = self.run_diagnose(dict(self.environment, BL_ADDED_GAMES=str(added)))
         self.assertIn("  ID 7: ProgramDataの記述子のうち本体が消すもの 0件・判定できないもの 0件。脇へ移したDLL: system32 1件\n", text)
         self.assertIn("  ID 8: prefixなし\n", text)
+        self.assertIn("  ID 9（0009）: prefixのフォルダーか調べられない\n", text)
         self.assertEqual(report["update_check"]["machine_id"], "read")
         self.assertNotIn("Seven", json.dumps(report))
 

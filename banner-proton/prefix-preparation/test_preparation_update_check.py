@@ -3,6 +3,7 @@
 
 import contextlib
 import errno
+import io
 import json
 import os
 import runpy
@@ -83,7 +84,8 @@ class Fixture(unittest.TestCase):
                               for name in os.listxattr(path, follow_symlinks=False)}
             except (OSError, AttributeError):
                 attributes = None
-            found[str(path)] = (info.st_mode, info.st_size, attributes)
+            # The change time also moves when a permission is changed and put back.
+            found[str(path)] = (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns, attributes)
         return found
 
 
@@ -93,7 +95,9 @@ class SmallPartsTests(Fixture):
         for raw, status in ((b"x y", "unsupported-format"), (b"", "unsupported-format"), (b"1" * 300, "unsupported-format"),
                             (b"\xff", "unsupported-format"),
                             # DroidDeck trims only up to U+0020, so a no-break space stays in its value.
-                            ("\u00a0ubuntu-r1-rc6".encode(), "unsupported-format"), (b" ubuntu-r1-rc6\n\t", "read")):
+                            ("\u00a0ubuntu-r1-rc6".encode(), "unsupported-format"), (b" ubuntu-r1-rc6\n\t", "read"),
+                            # ... and from U+0000 on.
+                            (b"\x00v1\x00", "read"), (b"\x00", "unsupported-format"), (b"v1\x7f", "unsupported-format")):
             with self.subTest(raw=raw[:8]):
                 (self.runtime / ".version").write_bytes(raw)
                 self.assertEqual(check.runtime_version(self.runtime)["status"], status)
@@ -114,6 +118,9 @@ class SmallPartsTests(Fixture):
     def test_queued_components(self):
         state = self.files / "components/state.json"
         self.assertEqual(check.queued_components(self.environment)["status"], "none")
+        state.write_text(json.dumps({"queued": {"proton": {}, "other": {"vkd3d": {"kind": "original"}}, "third": {}}}))
+        found = check.queued_components(self.environment)
+        self.assertEqual((found["queued_protons"], found["queued_empty_protons"]), (1, 2))
         cases = (({"active": {}}, "none"), ({"queued": {}}, "none"),
                  ({"queued": {"proton": {"dxvk": {"kind": "package", "file": "x.wcp"}}}}, "present"),
                  ({"queued": {"proton": {}}}, "none"),  # Left by a cancelled swap.
@@ -347,10 +354,13 @@ class WholeCheckTests(Fixture):
         (prefix / check.SHARED_DATA / "locked").mkdir(mode=0o300)
         (self.runtime / ".droiddeck-pkg-x.installing").write_text("{}")
         (self.files / "components/state.json").write_text(json.dumps({"queued": {"p": {"c": {}}}}))
+        before = self.snapshot()
+        attempts = []
 
         def refuse(*args, **kwargs):
+            attempts.append(args)  # Kept even when the code under test swallows the error.
             raise AssertionError("a change was attempted")
-        real_open, real_builtin_open = os.open, builtins.open
+        real_open, real_builtin_open, real_io_open = os.open, builtins.open, io.open
         writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
         def os_open(path, flags, *args, **kwargs):
@@ -358,19 +368,25 @@ class WholeCheckTests(Fixture):
                 refuse()
             return real_open(path, flags, *args, **kwargs)
 
-        def builtin_open(file, mode="r", *args, **kwargs):
-            if set(mode) & set("wax+"):
-                refuse()
-            return real_builtin_open(file, mode, *args, **kwargs)
+        def opener(real):
+            def open_(file, mode="r", *args, **kwargs):
+                if set(mode) & set("wax+"):
+                    refuse()
+                return real(file, mode, *args, **kwargs)
+            return open_
         names = ("chmod", "lchmod", "fchmod", "chown", "lchown", "fchown", "setxattr", "removexattr", "rename", "replace",
-                 "unlink", "remove", "rmdir", "mkdir", "makedirs", "symlink", "link", "utime", "truncate", "ftruncate")
+                 "unlink", "remove", "rmdir", "mkdir", "makedirs", "symlink", "link", "utime", "truncate", "ftruncate",
+                 "mkfifo", "mknod", "write", "pwrite", "writev", "posix_fallocate", "copy_file_range", "sendfile")
         with contextlib.ExitStack() as stack:
             for name in names:
                 if hasattr(os, name):
                     stack.enter_context(patch.object(os, name, side_effect=refuse))
             stack.enter_context(patch.object(os, "open", side_effect=os_open))
-            stack.enter_context(patch.object(builtins, "open", side_effect=builtin_open))
+            stack.enter_context(patch.object(builtins, "open", side_effect=opener(real_builtin_open)))
+            stack.enter_context(patch.object(io, "open", side_effect=opener(real_io_open)))
             report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual(attempts, [])
+        self.assertEqual(before, self.snapshot())
         self.assertIn("interrupted-install-present", report["stop_reasons"])
         self.assertIn("queued-component-swap-present", report["stop_reasons"])
 
@@ -414,6 +430,53 @@ class WholeCheckTests(Fixture):
         self.assertEqual([(entry["app_id"], entry["form"], entry.get("status")) for entry in report["prefixes"]],
                          [("7", None, "unknown"), ("4294967295", None, "unknown")])
         self.assertEqual(report["stop_reasons"], ["prefix-unknown:7", "prefix-unknown:4294967295"])
+
+    def test_a_compatdata_that_cannot_be_listed_stops_even_for_root(self):
+        with patch.object(check.os, "listdir", side_effect=PermissionError(errno.EACCES, "denied")):
+            report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([(entry["form"], entry.get("status")) for entry in report["prefixes"]], [(None, "unknown")])
+        self.assertEqual(report["stop_reasons"], ["prefix-unknown:7"])
+
+    def test_no_compatdata_means_no_prefix(self):
+        (self.steam / "steamapps/compatdata").rmdir()
+        report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([(entry["form"], entry.get("status")) for entry in report["prefixes"]], [(None, "no-prefix")])
+        self.assertEqual(report["stop_reasons"], [])
+
+    def test_only_folders_are_prefixes_like_droiddeck(self):
+        # prefix_folder keeps a name only when os.path.isdir is true: a file or a broken link is not a prefix.
+        compatdata = self.steam / "steamapps/compatdata"
+        (compatdata / "7").write_text("")
+        (compatdata / "0007").symlink_to(self.base / "nowhere")
+        (compatdata / "00007").symlink_to(compatdata / "7" / "x")  # Through a file: NotADirectoryError.
+        report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([(entry["form"], entry.get("status")) for entry in report["prefixes"]], [(None, "no-prefix")])
+        self.assertEqual(report["stop_reasons"], [])
+        # A link to a folder is a folder to it.
+        (self.base / "elsewhere" / check.SHARED_DATA).mkdir(parents=True)
+        (compatdata / "07").symlink_to(self.base / "elsewhere")
+        report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([(entry["form"], entry["shared_data"]["status"]) for entry in report["prefixes"]],
+                         [("07", "examined")])
+        # A name that cannot be looked at may be a folder: not decided.
+        real = os.stat
+
+        def stat(path, *args, **kwargs):
+            if str(path).endswith("/0007"):
+                raise PermissionError(errno.EACCES, "denied")
+            return real(path, *args, **kwargs)
+        with patch.object(check.os, "stat", side_effect=stat):
+            report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([(entry["form"], entry.get("status")) for entry in report["prefixes"]],
+                         [("0007", "unknown"), ("07", None)])
+        self.assertEqual(report["stop_reasons"], ["prefix-unknown:7"])
+        # Two such names stop once.
+        with patch.object(check.os, "stat", side_effect=lambda path, *args, **kwargs:
+                          (_ for _ in ()).throw(PermissionError(errno.EACCES, "denied")) if str(path).endswith(("/0007", "/07"))
+                          else real(path, *args, **kwargs)):
+            report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([entry.get("status") for entry in report["prefixes"]], ["unknown", "unknown"])
+        self.assertEqual(report["stop_reasons"], ["prefix-unknown:7"])
 
     def test_every_folder_name_droiddeck_could_pick_is_examined(self):
         # droiddeck-proton-run's prefix_folder: a decimal name equal to the ID modulo 2**32.

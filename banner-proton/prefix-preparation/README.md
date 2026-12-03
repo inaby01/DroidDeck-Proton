@@ -221,10 +221,13 @@ part that cannot be read is "not decided", never "none", and stops the update.
 - Queued Windows component swaps: a Proton with a part in `queued` of `components/state.json` of the app's
   files folder (the parent of the session folder `DD_LAUNCH_DIR`/`BL_LAUNCH_DIR` names), or an
   unfinished save (`state.pending.json`). A broken `state.json` or a missing `components` folder
-  (the app makes it whenever it touches components) is not decided.
+  (the app makes it whenever it touches components) is not decided. A Proton left with nothing
+  queued (after a cancelled swap) is not a swap; the app only saves its state again on open, and the
+  result counts such entries (`queued_empty_protons`).
 - Per registered added game, for every `compatdata` folder `droiddeck-proton-run` could pick for it
-  (a decimal name equal to the ID modulo 2^32, such as `-1` or `0007`; a `compatdata` that cannot be
-  listed is not decided): the owners of the Wine
+  (a folder, or a link to one, whose decimal name equals the ID modulo 2^32, such as `-1` or `0007`;
+  a `compatdata` that cannot be listed, or a name that cannot be told to be a folder or not, is not
+  decided): the owners of the Wine
   security descriptors (`user.wine.sd`) under `pfx/drive_c/ProgramData`, in the range
   `droiddeck-game-env`'s `heal_shared_data` examines, and how many it would remove (owner
   `S-1-5-21-*-1000` other than the current user's SID, computed from `/etc/machine-id` and the
@@ -234,8 +237,8 @@ part that cannot be read is "not decided", never "none", and stops the update.
   owner can read and enter it. A `ProgramData` link or other file type is not examined by it either.
   DLLs moved aside as `*.dll.foreign-arch[.<n>]` in `system32` and `syswow64` are listed.
 - The result names the reasons not to update yet (`stop_reasons`). When the Steam or settings
-  folder does not pass the path checks, the rest is still measured and saved (outside the nearest
-  checked folder above it), and the result lists it under `unchecked_folders`.
+  folder does not pass the path checks (for example a link on its path), the rest is still measured and saved
+  (never into where the folder really is), and the result lists it under `unchecked_folders`.
 
 ## Replacing an earlier tool version
 
