@@ -117,6 +117,17 @@ def compare(reference, fresh, live=True):
     return found
 
 
+def _nearest_checked(path, home):
+    """The folder itself, or the nearest folder above it that passes the path checks (``home`` at most)."""
+    for candidate in (path, *path.parents):
+        try:
+            return safe_path(candidate)
+        except FAILURES:
+            if candidate == home:
+                break
+    return home
+
+
 _UPDATE_STATUS = {"none": "なし", "present": "あり", "unknown": "調べられない"}
 
 
@@ -183,13 +194,23 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
     environment = os.environ if environment is None else environment
     try:
         home = safe_path(home if home is not None else Path.home())
-        steam = safe_path(steam if steam is not None else home / ".local/share/Steam")
-        settings = safe_path(settings if settings is not None else home / ".local/share/droiddeck-compat")
     except FAILURES as error:
         print("ホームのフォルダーを確かめられないため、測りませんでした（" + type(error).__name__ + "）。", file=output)
         return 1, None
     report = {"mode": MODE, "tool_version": VERSION, "scope": "read-only-droiddeck-diagnosis",
               "writes_other_than_result": False, "wine_executed": False, "preparation_complete": False}
+    # Steam's and DroidDeck's settings folders are only read here; the result must not be saved into
+    # them. One that cannot be checked is protected by its nearest checked folder instead, so the
+    # measurements that do not need it are still saved (design: app update 4, step 2).
+    steam = Path(steam if steam is not None else home / ".local/share/Steam")
+    settings = Path(settings if settings is not None else home / ".local/share/droiddeck-compat")
+    protected = []
+    for path in (steam, settings):
+        try:
+            protected.append(safe_path(path))
+        except FAILURES as error:
+            protected.append(_nearest_checked(path, home))
+            report.setdefault("unchecked_folders", []).append(type(error).__name__)
     print("DroidDeckの中の環境を測り、このツールが前提にしている値と比べます（何も変更しません）。", file=output, flush=True)
     try:
         reference = config["runtime_reference"]
@@ -232,7 +253,7 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
         print("測れませんでした（" + type(error).__name__ + "）。", file=output)
     _update_check(report, runtime_root, environment, steam, output)
     try:
-        saved, _ = selection.save_selection_result(directory, home, report, [steam, settings])
+        saved, _ = selection.save_selection_result(directory, home, report, protected)
     except (OSError, ValueError):
         print("結果JSONを保存できませんでした。", file=output)
         return 1, None

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The read-only check before DroidDeck is updated (design: app update 4, step 2), on synthetic trees."""
 
+import contextlib
 import errno
 import json
 import os
@@ -90,7 +91,9 @@ class SmallPartsTests(Fixture):
     def test_runtime_version(self):
         self.assertEqual(check.runtime_version(self.runtime), {"status": "read", "version": "2026.11.20"})
         for raw, status in ((b"x y", "unsupported-format"), (b"", "unsupported-format"), (b"1" * 300, "unsupported-format"),
-                            (b"\xff", "unsupported-format")):
+                            (b"\xff", "unsupported-format"),
+                            # DroidDeck trims only up to U+0020, so a no-break space stays in its value.
+                            ("\u00a0ubuntu-r1-rc6".encode(), "unsupported-format"), (b" ubuntu-r1-rc6\n\t", "read")):
             with self.subTest(raw=raw[:8]):
                 (self.runtime / ".version").write_bytes(raw)
                 self.assertEqual(check.runtime_version(self.runtime)["status"], status)
@@ -113,7 +116,9 @@ class SmallPartsTests(Fixture):
         self.assertEqual(check.queued_components(self.environment)["status"], "none")
         cases = (({"active": {}}, "none"), ({"queued": {}}, "none"),
                  ({"queued": {"proton": {"dxvk": {"kind": "package", "file": "x.wcp"}}}}, "present"),
-                 ({"queued": []}, "unknown"), ([], "unknown"))
+                 ({"queued": {"proton": {}}}, "none"),  # Left by a cancelled swap.
+                 ({"queued": {"proton": {}, "other": {"vkd3d": {"kind": "original"}}}}, "present"),
+                 ({"queued": {"proton": []}}, "unknown"), ({"queued": []}, "unknown"), ([], "unknown"))
         for value, status in cases:
             with self.subTest(value=value):
                 state.write_text(json.dumps(value))
@@ -268,6 +273,36 @@ class SharedDataTests(Fixture):
         # Without execute this check cannot read the file inside, unless it bypasses permissions.
         self.assertEqual((found["removed_by_app"], found["undecided"]), (2, 0) if BYPASS else (1, 1))
 
+    def test_a_folder_the_app_does_not_clear_needs_read_and_execute_to_be_entered(self):
+        folder = self.root / "write-and-enter"
+        folder.mkdir()
+        (folder / "inside.txt").write_text("x")
+        self.mark(folder / "inside.txt", sid(21, 1, 2, 3, 1000))
+        self.mark(folder, sid(*self.user))
+        folder.chmod(0o300)  # The app puts this mode back after reading the descriptor and does not enter.
+        self.addCleanup(folder.chmod, 0o700)
+        found = check.shared_data(self.root.parent.parent.parent, self.user)
+        self.assertEqual(found["removed_by_app"], 0)
+        if BYPASS:
+            self.assertEqual((found["counts"]["folder-not-entered-by-app"], found["undecided"]), (1, 0))
+        else:  # Its descriptor cannot be read here without the read permission the app adds for a moment.
+            self.assertEqual((found["counts"]["unreadable"], found["undecided"]), (1, 1))
+
+    def test_the_entering_rule_alone(self):
+        # The descriptor of a write-and-enter folder is given as the app reads it after adding read.
+        folder = self.root / "write-and-enter"
+        folder.mkdir()
+        (folder / "inside.txt").write_text("x")
+        folder.chmod(0o300)
+        self.addCleanup(folder.chmod, 0o700)
+        real = os.getxattr
+        current = descriptor(sid(*self.user))
+        with patch.object(check.os, "getxattr", side_effect=lambda path, *args, **kwargs:
+                          current if str(path) == str(folder) else real(path, *args, **kwargs)):
+            found = check.shared_data(self.root.parent.parent.parent, self.user)
+        self.assertEqual((found["counts"]["folder-not-entered-by-app"], found["counts"]["folder-unreadable"],
+                          found["undecided"]), (1, 0, 0))
+
     def test_a_link_to_a_folder_is_not_followed(self):
         outside = self.base / "outside"
         outside.mkdir()
@@ -304,6 +339,41 @@ class SharedDataTests(Fixture):
 
 
 class WholeCheckTests(Fixture):
+    def test_nothing_is_written_or_changed_even_for_a_moment(self):
+        import builtins
+        prefix = self.prefix("7")
+        if xattrs_supported(self.base):
+            os.setxattr(prefix / check.SHARED_DATA, check.WINE_SD, descriptor(sid(21, 1, 2, 3, 1000)))
+        (prefix / check.SHARED_DATA / "locked").mkdir(mode=0o300)
+        (self.runtime / ".droiddeck-pkg-x.installing").write_text("{}")
+        (self.files / "components/state.json").write_text(json.dumps({"queued": {"p": {"c": {}}}}))
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("a change was attempted")
+        real_open, real_builtin_open = os.open, builtins.open
+        writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+        def os_open(path, flags, *args, **kwargs):
+            if flags & writing:
+                refuse()
+            return real_open(path, flags, *args, **kwargs)
+
+        def builtin_open(file, mode="r", *args, **kwargs):
+            if set(mode) & set("wax+"):
+                refuse()
+            return real_builtin_open(file, mode, *args, **kwargs)
+        names = ("chmod", "lchmod", "fchmod", "chown", "lchown", "fchown", "setxattr", "removexattr", "rename", "replace",
+                 "unlink", "remove", "rmdir", "mkdir", "makedirs", "symlink", "link", "utime", "truncate", "ftruncate")
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                if hasattr(os, name):
+                    stack.enter_context(patch.object(os, name, side_effect=refuse))
+            stack.enter_context(patch.object(os, "open", side_effect=os_open))
+            stack.enter_context(patch.object(builtins, "open", side_effect=builtin_open))
+            report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertIn("interrupted-install-present", report["stop_reasons"])
+        self.assertIn("queued-component-swap-present", report["stop_reasons"])
+
     def test_registered_games_of_either_id_form_and_the_stop_reasons(self):
         if not xattrs_supported(self.base):
             self.skipTest("user extended attributes unsupported here")
@@ -336,14 +406,27 @@ class WholeCheckTests(Fixture):
             self.assertEqual(reasons({"status": status}), ["descriptor-undecided:7"])
 
     @unittest.skipIf(BYPASS, "this process looks into every folder")
-    def test_a_prefix_that_cannot_be_looked_up_stops(self):
+    def test_a_compatdata_that_cannot_be_listed_stops(self):
         compatdata = self.steam / "steamapps/compatdata"
-        compatdata.chmod(0o600)
+        compatdata.chmod(0o300)
         self.addCleanup(compatdata.chmod, 0o700)
         report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}, "4294967295": {}})
         self.assertEqual([(entry["app_id"], entry["form"], entry.get("status")) for entry in report["prefixes"]],
-                         [("7", "7", "unknown"), ("4294967295", "4294967295", "unknown"), ("4294967295", "-1", "unknown")])
-        self.assertEqual(report["stop_reasons"], ["prefix-unknown:7", "prefix-unknown:4294967295", "prefix-unknown:4294967295"])
+                         [("7", None, "unknown"), ("4294967295", None, "unknown")])
+        self.assertEqual(report["stop_reasons"], ["prefix-unknown:7", "prefix-unknown:4294967295"])
+
+    def test_every_folder_name_droiddeck_could_pick_is_examined(self):
+        # droiddeck-proton-run's prefix_folder: a decimal name equal to the ID modulo 2**32.
+        if not xattrs_supported(self.base):
+            self.skipTest("user extended attributes unsupported here")
+        os.setxattr(self.prefix("0007") / check.SHARED_DATA, check.WINE_SD, descriptor(sid(21, 1, 2, 3, 1000)))
+        wrapped = str(7 + 2**32)
+        self.prefix(wrapped)
+        (self.steam / "steamapps/compatdata/7x").mkdir()
+        report = check.inspect_update_readiness(self.runtime, self.environment, self.steam, {"7": {}})
+        self.assertEqual([(entry["app_id"], entry["form"]) for entry in report["prefixes"]],
+                         [("7", "0007"), ("7", wrapped)])
+        self.assertEqual(report["stop_reasons"], ["descriptor-removed-by-app:7"])
 
     def test_every_part_that_is_not_known_stops(self):
         (self.runtime / ".version").unlink()

@@ -215,22 +215,27 @@ The runtime check separates what the tool uses from what it only compares
 would do on its own after the update (`preparation_update_check.py`). Each part runs on its own; a
 part that cannot be read is "not decided", never "none", and stops the update.
 
-- The runtime version (`/.version`), to be compared by hand with the published catalog.
+- The runtime version (`/.version`, trimmed like DroidDeck's `String.trim()`), to be compared by hand
+  with the published catalog.
 - Interrupted package installs (`/.droiddeck-pkg-*.installing`), which the app resumes on open.
-- Queued Windows component swaps: a non-empty `queued` in `components/state.json` of the app's
+- Queued Windows component swaps: a Proton with a part in `queued` of `components/state.json` of the app's
   files folder (the parent of the session folder `DD_LAUNCH_DIR`/`BL_LAUNCH_DIR` names), or an
   unfinished save (`state.pending.json`). A broken `state.json` or a missing `components` folder
   (the app makes it whenever it touches components) is not decided.
-- Per registered added game, for each existing prefix (either ID form; one that cannot be looked
-  up is not decided): the owners of the Wine
+- Per registered added game, for every `compatdata` folder `droiddeck-proton-run` could pick for it
+  (a decimal name equal to the ID modulo 2^32, such as `-1` or `0007`; a `compatdata` that cannot be
+  listed is not decided): the owners of the Wine
   security descriptors (`user.wine.sd`) under `pfx/drive_c/ProgramData`, in the range
   `droiddeck-game-env`'s `heal_shared_data` examines, and how many it would remove (owner
   `S-1-5-21-*-1000` other than the current user's SID, computed from `/etc/machine-id` and the
   user ID as it does; when `/etc/machine-id` cannot be read, DroidDeck's fallback SID, and the result
   says so as `machine_id: fallback`). What it would read but this check cannot (no read permission it would add
-  itself) is not decided. A `ProgramData` link or other file type is not examined by it either.
+  itself) is not decided. Like the app, it enters a folder whose descriptor stays only when its
+  owner can read and enter it. A `ProgramData` link or other file type is not examined by it either.
   DLLs moved aside as `*.dll.foreign-arch[.<n>]` in `system32` and `syswow64` are listed.
-- The result names the reasons not to update yet (`stop_reasons`).
+- The result names the reasons not to update yet (`stop_reasons`). When the Steam or settings
+  folder does not pass the path checks, the rest is still measured and saved (outside the nearest
+  checked folder above it), and the result lists it under `unchecked_folders`.
 
 ## Replacing an earlier tool version
 

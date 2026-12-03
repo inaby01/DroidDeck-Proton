@@ -135,6 +135,17 @@ class DiagnoseTests(unittest.TestCase):
         for text in ("secret-display", "opt/leak", "/private/path"):
             self.assertNotIn(text, raw)
 
+    def test_a_steam_folder_that_cannot_be_checked_still_saves_the_rest(self):
+        elsewhere = self.work / "elsewhere"
+        (elsewhere / "Steam/steamapps/compatdata").mkdir(parents=True)
+        (self.work / "home/.local").mkdir()
+        (self.work / "home/.local/share").symlink_to(elsewhere)
+        status, text, report = self.run_diagnose()
+        self.assertEqual(status, 2, text)
+        self.assertEqual(report["unchecked_folders"], ["Invalid", "Invalid"])
+        self.assertEqual(report["tool_check"], {"result": "passed"})
+        self.assertIn("update_check", report)
+
     def test_an_unusable_home_is_reported_without_measuring(self):
         (self.work / "linked-home").symlink_to(self.work / "home")
         output = io.StringIO()

@@ -23,6 +23,7 @@ FOREIGN_FOLDERS = ("system32", "syswow64")
 JOURNAL = re.compile(r"\.droiddeck-pkg-.*\.installing\Z", re.DOTALL)
 LAUNCH_NAMES = ("DD_LAUNCH_DIR", "BL_LAUNCH_DIR")
 MAX_ENTRIES = 100000  # Per prefix; more is reported as not decided.
+_TRIMMED = "".join(chr(code) for code in range(0x21))
 FAILURES = (Invalid, OSError, ValueError, KeyError, TypeError, AttributeError, UnicodeError)
 
 
@@ -45,7 +46,8 @@ def runtime_version(runtime_root):
     except OSError as error:
         return {"status": "unreadable", "errno": error.errno}
     try:
-        value = _word(raw.decode("utf-8").strip()) if len(raw) <= 256 else None
+        # DroidDeck compares String.trim() of the file: only characters up to U+0020 are dropped.
+        value = _word(raw.decode("utf-8").strip(_TRIMMED)) if len(raw) <= 256 else None
     except UnicodeError:
         value = None
     return {"status": "read", "version": value} if value else {"status": "unsupported-format"}
@@ -112,11 +114,14 @@ def queued_components(environment):
         try:
             state = json.loads(_read_private(directory, "state.json", 4 * 1024 * 1024))
             queued = state.get("queued", {}) if type(state) is dict else None
-            if type(queued) is not dict:
+            if type(queued) is not dict or any(type(parts) is not dict for parts in queued.values()):
                 result["queued"] = "unknown"
             else:
-                result["queued"] = "present" if queued else "none"
-                result["queued_protons"] = len(queued)
+                # Cancelling a swap removes the part and can leave its Proton empty (cancelQueued):
+                # only a Proton with a part queued is work.
+                waiting = [parts for parts in queued.values() if parts]
+                result["queued"] = "present" if waiting else "none"
+                result["queued_protons"] = len(waiting)
         except FileNotFoundError:
             result["queued"] = "none"
         except (OSError, ValueError, RecursionError) as error:
@@ -225,8 +230,9 @@ def shared_data(prefix, user):
         counts[kind] += 1
         if not is_dir:
             continue
-        # The app enters a folder it can open: it adds read itself, and execute only for one it clears.
-        if not mode & stat.S_IXUSR and not stale:
+        # The app puts the original mode back on a folder it does not clear and enters only one whose
+        # owner can read and enter it; a folder it clears gets both first (heal_wine_entry).
+        if not stale and mode & (stat.S_IRUSR | stat.S_IXUSR) != stat.S_IRUSR | stat.S_IXUSR:
             counts["folder-not-entered-by-app"] += 1
             continue
         try:
@@ -270,20 +276,20 @@ def foreign_dlls(prefix):
 
 
 def prefixes(steam, games):
-    """{app ID: [(form, compatdata or None when it cannot be told whether it exists)]} of the registered
-    games' prefixes (either ID form). A missing one is left out; one that cannot be looked up is kept."""
+    """{app ID: [(folder name, compatdata)]} of the registered games' prefixes, or None when
+    ``compatdata`` cannot be listed. Every name DroidDeck's droiddeck-proton-run could pick for the ID
+    is kept (prefix_folder: a decimal name equal to the ID modulo 2**32, such as -1 or 0007)."""
     base = Path(steam) / "steamapps/compatdata"
+    try:
+        names = sorted(os.listdir(base))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        return None
     found = {}
     for key in sorted(games, key=int):
-        found[key] = []
-        for name in [key] + ([str(int(key) - 2**32)] if int(key) >= 2**31 else []):
-            try:
-                os.lstat(base / name)
-                found[key].append((name, base / name))
-            except FileNotFoundError:
-                continue
-            except OSError:
-                found[key].append((name, None))
+        found[key] = [(name, base / name) for name in names
+                      if re.fullmatch(r"-?[0-9]+", name, re.ASCII) and int(name) % 2**32 == int(key) % 2**32]
     return found
 
 
@@ -294,17 +300,18 @@ def inspect_update_readiness(runtime_root, environment, steam, games):
               "queued_components": queued_components(environment)}
     user, report["machine_id"] = _wine_user_sid(runtime_root)
     report["user_sid"] = _sid_text((1, 5, user))
+    listed = None if games is None else prefixes(steam, games)
     if games is None:
         report["prefixes"] = None
     else:
         report["prefixes"] = []
-        for key, found in prefixes(steam, games).items():
-            for form, path in found or [(None, None)]:
+        for key in sorted(games, key=int):
+            for form, path in (listed or {}).get(key) or [(None, None)]:
                 entry = {"app_id": key, "form": form}
-                if form is None:
+                if listed is None:
+                    entry["status"] = "unknown"  # compatdata could not be listed.
+                elif form is None:
                     entry["status"] = "no-prefix"
-                elif path is None:
-                    entry["status"] = "unknown"
                 else:
                     entry.update(shared_data=shared_data(path, user), foreign_dlls=foreign_dlls(path))
                 report["prefixes"].append(entry)
