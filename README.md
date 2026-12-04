@@ -333,19 +333,34 @@ instead of `patches/protonprep-valve-staging.sh` and
 
 ## Custom SoftDenchi build
 
-This fork maintains the SoftDenchi compatibility patch and an optional process observer in
-`codex/proton-maintenance`. The Wine patch is vendored unchanged from
+This fork maintains the SoftDenchi compatibility patch, a process observer with SdProxy cleanup and a
+kept user SID in `codex/proton-maintenance`. The Wine patch is vendored unchanged from
 [wine-patches commit 0299ce0](https://github.com/fitudao3788/wine-patches/blob/0299ce0ef53bb2a1ea2a4b08382de009b03b1517/patch/softdenchi-fixes.patch).
 Its commit and SHA-256 are recorded in `banner-proton/PINS` and build metadata. The patch changes
 `crypt32`, `imagehlp` and MSI COM registration; it does not install Windows runtimes or supply credentials.
 
-`PROTON_SOFTDENCHI_CLEANUP=1` revalidates and sends SIGTERM to residual SdProxy processes after an
-observed game handoff and exit, once no game process has been seen for two seconds; without it a
-game's exit does not return to DroidDeck while SdProxy remains. `PROTON_SOFTDENCHI_OBSERVE=1`
-starts the same observer without cleanup. Proton leaves both off by default; the prefix
-preparation tool turns cleanup on in its slot. Cleanup requires pidfd support and confirmed process
-identity/origin; missing observations or unknown processes prevent cleanup. It does not terminate
+SdProxy cleanup revalidates and sends SIGTERM to residual SdProxy processes after an observed game
+handoff and exit, once no game process has been seen for two seconds; without it a game's exit does
+not return to DroidDeck while SdProxy remains. Cleanup is on unless `PROTON_SOFTDENCHI_CLEANUP=0`;
+with cleanup off, `PROTON_SOFTDENCHI_OBSERVE=1` still starts the observer without cleanup. (The
+prefix preparation tool's slot also sets `PROTON_SOFTDENCHI_CLEANUP=1`, and the tool's own Wine runs
+set both to `0`.) Cleanup requires pidfd support and confirmed process identity/origin; missing
+observations or unknown processes prevent cleanup. When DroidDeck runs games without proot
+(`DDNATV_ROOT` is set), Python's pidfd calls answer ENOSYS; the observer then uses glibc's, takes a
+process's identity from the program `/proc/PID/exe` names (a process shown as the loader has none)
+and compares process owners with `fstat`. It does not terminate
 UCManSvc or reset authentication state.
+
+`patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
+use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by
+the prefix preparation tool under proot), so the SID stays the same when DroidDeck runs games without
+proot, where `getuid()` is 0. A file that is there but not valid stops the wineserver with exit code 1.
+`PROTON_SOFTDENCHI_SID_LOG=1` makes it write one line, without the SID, when it uses the file. The
+file `softdenchi_user_sid_support` in the distribution tells the tool this. Without proot, `proton`
+(`softdenchi_sid.py`) stops a launch, before Wine starts, of an existing prefix that has neither a
+valid SID file nor a `pfx/.softdenchi-created-without-proot` marker for the current
+`/etc/machine-id`; it puts that marker in a prefix it is about to create without proot, and a launch
+under proot removes it.
 
 Observation records (schema 5) carry wall-clock time and go to stderr (DroidDeck's session log),
 and also to Proton's log when `PROTON_LOG=1` is set. The final `stop` record adds when the Wine

@@ -1851,6 +1851,13 @@ $(UTILITIES_TARGET): $(addprefix $(SRCDIR)/,utilities.py)
 SOFTDENCHI_OBSERVER_TARGET := $(addprefix $(DST_BASE)/,softdenchi_observer.py)
 $(SOFTDENCHI_OBSERVER_TARGET): $(addprefix $(SRCDIR)/,softdenchi_observer.py)
 
+SOFTDENCHI_SID_TARGET := $(addprefix $(DST_BASE)/,softdenchi_sid.py)
+$(SOFTDENCHI_SID_TARGET): $(addprefix $(SRCDIR)/,softdenchi_sid.py)
+
+# The prefix preparation tool reads this file to know the wineserver uses .softdenchi-user-sid.
+SOFTDENCHI_SID_SUPPORT_TARGET := $(addprefix $(DST_BASE)/,softdenchi_user_sid_support)
+$(SOFTDENCHI_SID_SUPPORT_TARGET): $(addprefix $(SRCDIR)/,softdenchi_user_sid_support)
+
 PROTON_PY_TARGET := $(addprefix $(DST_BASE)/,proton)
 $(PROTON_PY_TARGET): $(addprefix $(SRCDIR)/,proton)
 
@@ -1862,6 +1869,7 @@ $(USER_SETTINGS_PY_TARGET): $(addprefix $(SRCDIR)/,user_settings.sample.py)
 
 DIST_COPY_TARGETS := $(FILELOCK_TARGET) $(PROTON_PY_TARGET) \
                      $(VULKAN_BINDINGS_TARGET) $(UTILITIES_TARGET) $(SOFTDENCHI_OBSERVER_TARGET) \
+                     $(SOFTDENCHI_SID_TARGET) $(SOFTDENCHI_SID_SUPPORT_TARGET) \
                      $(PROTON37_TRACKED_FILES_TARGET) $(USER_SETTINGS_PY_TARGET)
 
 ifeq ($(ENABLE_WOW64),1)

@@ -1,0 +1,146 @@
+From: DroidDeck-Proton maintenance
+Subject: [PATCH] server: Use the user SID kept in the prefix (SoftDenchi).
+
+A prefix prepared under proot keeps its user SID in .softdenchi-user-sid, so the SID does not
+change when DroidDeck runs games without proot (getuid() is 0 there) or /etc/machine-id
+changes. The file is read once from the configuration directory before the server forks; a
+file that is there but not valid stops the server with exit code 1 instead of falling back to
+another SID. wineserver -k and -w do not read it. With PROTON_SOFTDENCHI_SID_LOG=1 the server
+writes one line, without the SID, when it uses the file.
+---
+diff --git a/server/main.c b/server/main.c
+index 7f6912b..f510f76 100644
+--- a/server/main.c
++++ b/server/main.c
+@@ -270,6 +270,7 @@ int main( int argc, char *argv[] )
+     init_signals();
+     init_memory();
+     init_user_sid();
++    apply_fixed_user_sid();
+     init_directories( load_intl_file() );
+     init_threading();
+     init_registry();
+diff --git a/server/request.c b/server/request.c
+index b42a16f..83e5e24 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -882,6 +882,7 @@ void open_master_socket(void)
+     while (fd >= 0 && fd <= 2) fd = dup( fd );
+ 
+     server_dir = create_server_dir( 1 );
++    read_fixed_user_sid( config_dir_fd );
+ 
+     if (!foreground)
+     {
+diff --git a/server/security.h b/server/security.h
+index 7caccae..eecde71 100644
+--- a/server/security.h
++++ b/server/security.h
+@@ -124,6 +124,8 @@ static inline struct ace *set_ace( struct ace *ace, const struct sid *sid, unsig
+ extern void security_set_thread_token( struct thread *thread, obj_handle_t handle );
+ extern const struct sid *security_unix_uid_to_sid( uid_t uid );
+ extern void init_user_sid(void);
++extern void read_fixed_user_sid( int dir_fd );
++extern void apply_fixed_user_sid(void);
+ extern int check_object_access( struct token *token, struct object *obj, unsigned int *access );
+ 
+ static inline int thread_single_check_privilege( struct thread *thread, struct luid priv )
+diff --git a/server/token.c b/server/token.c
+index 6181d2f..0c40f83 100644
+--- a/server/token.c
++++ b/server/token.c
+@@ -29,6 +29,9 @@
+ #include <stdarg.h>
+ #include <sys/types.h>
+ #include <unistd.h>
++#include <fcntl.h>
++#include <string.h>
++#include <sys/stat.h>
+ #ifdef HAVE_STDINT_H
+ #include <stdint.h>
+ #endif
+@@ -250,6 +253,84 @@ void init_user_sid(void)
+     local_user_sid.sub_auth[3] = getuid();
+ }
+ 
++/* SoftDenchi: a prefix may carry the user SID it was prepared with, so the SID does not
++ * change when getuid() or /etc/machine-id does. The file is read once, before the server
++ * forks, from the configuration directory; a file that is there but not valid stops the
++ * server instead of falling back to another SID. */
++static const char fixed_user_sid_name[] = ".softdenchi-user-sid";
++static int fixed_user_sid_found;
++static unsigned int fixed_user_sid_sub[3];
++
++static int parse_sid_number( const char **p, unsigned int *value )
++{
++    unsigned long long n = 0;
++    const char *s = *p;
++
++    if (*s < '0' || *s > '9') return 0;
++    if (*s == '0' && s[1] >= '0' && s[1] <= '9') return 0;
++    while (*s >= '0' && *s <= '9')
++    {
++        n = n * 10 + (*s++ - '0');
++        if (n > 0xffffffffULL) return 0;
++    }
++    *value = n;
++    *p = s;
++    return 1;
++}
++
++void read_fixed_user_sid( int dir_fd )
++{
++    char buf[66];
++    const char *p;
++    struct stat st;
++    ssize_t len;
++    int fd, i;
++
++    fd = openat( dir_fd, fixed_user_sid_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC );
++    if (fd == -1)
++    {
++        if (errno == ENOENT) return;
++        fatal_error( "%s: cannot open: %s\n", fixed_user_sid_name, strerror( errno ));
++    }
++    if (fstat( fd, &st ) == -1)
++        fatal_error( "%s: cannot stat: %s\n", fixed_user_sid_name, strerror( errno ));
++    if (!S_ISREG( st.st_mode )) fatal_error( "%s: not a regular file\n", fixed_user_sid_name );
++    if (st.st_nlink != 1) fatal_error( "%s: more than one link\n", fixed_user_sid_name );
++    if (st.st_uid != getuid()) fatal_error( "%s: not owned by you\n", fixed_user_sid_name );
++    if (st.st_size > 64) fatal_error( "%s: too large\n", fixed_user_sid_name );
++    len = read( fd, buf, sizeof(buf) - 1 );
++    if (len == -1) fatal_error( "%s: cannot read: %s\n", fixed_user_sid_name, strerror( errno ));
++    close( fd );
++    if (len > 64) fatal_error( "%s: too large\n", fixed_user_sid_name );
++    buf[len] = 0;
++    if (len && buf[len - 1] == '\n') buf[--len] = 0;
++    if ((size_t)len != strlen( buf )) fatal_error( "%s: not a user SID\n", fixed_user_sid_name );
++
++    p = buf;
++    if (strncmp( p, "S-1-5-21-", 9 )) fatal_error( "%s: not a user SID\n", fixed_user_sid_name );
++    p += 9;
++    for (i = 0; i < 3; i++)
++    {
++        if (!parse_sid_number( &p, &fixed_user_sid_sub[i] ) || *p++ != '-')
++            fatal_error( "%s: not a user SID\n", fixed_user_sid_name );
++    }
++    if (strcmp( p, "1000" )) fatal_error( "%s: not a user SID\n", fixed_user_sid_name );
++    fixed_user_sid_found = 1;
++}
++
++void apply_fixed_user_sid(void)
++{
++    const char *log;
++
++    if (!fixed_user_sid_found) return;
++    local_user_sid.sub_auth[1] = fixed_user_sid_sub[0];
++    local_user_sid.sub_auth[2] = fixed_user_sid_sub[1];
++    local_user_sid.sub_auth[3] = fixed_user_sid_sub[2];
++    local_user_sid.sub_auth[4] = 1000;
++    if ((log = getenv( "PROTON_SOFTDENCHI_SID_LOG" )) && !strcmp( log, "1" ))
++        fprintf( stderr, "wineserver: SoftDenchi: using the user SID kept in the prefix\n" );
++}
++
+ static int acl_is_valid( const struct acl *acl, data_size_t size )
+ {
+     ULONG i;

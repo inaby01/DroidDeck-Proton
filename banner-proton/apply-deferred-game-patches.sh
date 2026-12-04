@@ -49,3 +49,10 @@ echo "$SOFTDENCHI_PATCH_SHA256  $softdenchi_patch" | sha256sum -c -
 git -C "$root/wine" apply --check "$softdenchi_patch"
 git -C "$root/wine" apply "$softdenchi_patch"
 git -C "$root/wine" apply --reverse --check "$softdenchi_patch"
+
+# The wineserver keeps the user SID a prefix carries (patches/softdenchi-user-sid.patch, our own).
+sid_patch="$root/patches/softdenchi-user-sid.patch"
+echo "SoftDenchi user SID patch"
+git -C "$root/wine" apply --check "$sid_patch"
+git -C "$root/wine" apply "$sid_patch"
+git -C "$root/wine" apply --reverse --check "$sid_patch"

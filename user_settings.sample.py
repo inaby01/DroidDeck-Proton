@@ -9,12 +9,15 @@ user_settings = {
     #enable logging
     "PROTON_LOG": "1",
 
-    #Observe SoftDenchi process lifetimes in the log; never terminates processes.
+    #SdProxy cleanup: revalidate and send SIGTERM to residual SdProxy after game exit.
+    #Requires pidfd support and an observed game process handoff; on unless set to "0".
+    #"PROTON_SOFTDENCHI_CLEANUP": "0",
+
+    #With cleanup off, still observe SoftDenchi process lifetimes in the log (never terminates processes).
     #"PROTON_SOFTDENCHI_OBSERVE": "1",
 
-    #Experimental: revalidate and send SIGTERM to residual SdProxy after game exit.
-    #Requires pidfd support and an observed game process handoff; disabled by default.
-    #"PROTON_SOFTDENCHI_CLEANUP": "1",
+    #Write one line (without the SID) when the wineserver uses the prefix's kept user SID.
+    #"PROTON_SOFTDENCHI_SID_LOG": "1",
 
     #custom Wine debug logging
     #"WINEDEBUG": "+timestamp,+pid,+tid,+seh,+unwind,+threadname,+debugstr,+loaddll,+mscoree",

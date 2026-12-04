@@ -46,6 +46,7 @@ import protonfixes
 #To enable debug logging, copy "user_settings.sample.py" to "user_settings.py"
 #and edit it if needed.
 import utilities
+import softdenchi_sid
 
 # Keep Valve's prefix version so upstream Proton and its prefix migrations
 # understand prefixes we write. The GE build is logged separately (see
@@ -254,6 +255,22 @@ def append_to_env_str(env, variable, append_str, separator):
         env[variable] = append_str
     else:
         env[variable] = env[variable] + separator + append_str
+
+def softdenchi_sid_step(step):
+    """Keep the prefix's user SID when DroidDeck runs games without proot (softdenchi_sid.py).
+    Stops the launch, before Wine starts, rather than let Wine use another SID."""
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        if step == "before-session":
+            done = softdenchi_sid.before_session(g_compatdata.prefix_dir, g_session.env, verb)
+        else:
+            done = softdenchi_sid.before_prefix_write(g_compatdata.prefix_dir, g_session.env, verb)
+    except softdenchi_sid.Stop as exc:
+        log("SoftDenchi user SID: " + str(exc) + "; not starting Wine")
+        sys.exit(1)
+    if done:
+        log("SoftDenchi user SID: " + softdenchi_sid.MARKER + " " + done)
+
 
 def log(msg):
     try:
@@ -2868,6 +2885,9 @@ class Session:
                 self.log_file.flush()
 
         if update_prefix_files:
+            # setup_prefix needs this variable; a launch that is missing it changes nothing here.
+            if "STEAM_COMPAT_CLIENT_INSTALL_PATH" in os.environ:
+                softdenchi_sid_step("before-prefix-write")
             g_compatdata.setup_prefix()
         g_compatdata.sync_appcache()
 
@@ -3068,7 +3088,13 @@ if __name__ == "__main__":
     if g_proton.missing_default_prefix():
         g_proton.make_default_prefix()
 
+    softdenchi_sid_step("before-session")
+
     g_session.init_session(sys.argv[1] != "runinprefix")
+
+    if sys.argv[1] == "runinprefix":
+        # runinprefix never runs setup_prefix; Wine is its first write to the prefix.
+        softdenchi_sid_step("before-prefix-write")
 
     # protonfixes execution
     protonfixes.setup(g_session.env, "PATH", ld_path_var, prepend_to_env_str)
