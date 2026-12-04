@@ -95,7 +95,7 @@ def validate_trial_record(record, scope, id_prefix):
                     "exit_code", "prefix_version_sha256", "runtime_execution_verified", "device_namespace_verified",
                     "preparation_complete"),
            ("error", "stop_observation", "settings_identity_unchanged", "profile", "prefix_identity",
-            "wineprefix_identity", "vc_runtime_fingerprint", "prefix_marker"))
+            "wineprefix_identity", "vc_runtime_fingerprint", "prefix_marker", "user_sid"))
     require(record.get("prefix_marker", True) is True and ("prefix_marker" not in record or "prefix_identity" in record),
             "game prefix marker inconsistent")
     if "vc_runtime_fingerprint" in record:
@@ -120,8 +120,15 @@ def validate_trial_record(record, scope, id_prefix):
             fields(record[name], ("device", "inode"))
             require(all(type(record[name][key]) is int and record[name][key] >= 0 for key in ("device", "inode")),
                     "invalid game prefix identity")
-    require(type(record["schema_version"]) is int and record["schema_version"] == 1 and record["scope"] == scope,
+    # Version 2 (1.4.0) keeps the user SID computed before the initialization (design: app update 7);
+    # version 1 records (1.3.0 and earlier) have none and stay readable.
+    require(type(record["schema_version"]) is int and record["schema_version"] in (1, 2) and record["scope"] == scope,
             "unsupported trial record")
+    require(("user_sid" in record) == (record["schema_version"] == 2), "trial record user SID inconsistent")
+    if "user_sid" in record:
+        from preparation_user_sid import parse_sid
+        require(type(record["user_sid"]) is str and parse_sid(record["user_sid"].encode("ascii", "replace")) ==
+                record["user_sid"], "invalid trial user SID")
     require(type(record["tool_version"]) is str and len(record["tool_version"]) <= 64, "invalid trial version")
     key = record["trial_id"]
     require(type(key) is str and key.startswith(id_prefix) and len(key) == len(id_prefix) + 32 and
@@ -149,7 +156,7 @@ class TrialSession:
     # The subclass (preparation_game_prefix.GamePrefixSession) names its scope and journal.
     scope = records = id_prefix = None
 
-    def __init__(self, plan, store, refresh, confirmed_digest, stop_check):
+    def __init__(self, plan, store, refresh, confirmed_digest, stop_check, user_sid=None):
         self.plan, self.store, self.refresh = plan, store, refresh
         self.confirmed_digest, self.stop_check = confirmed_digest, stop_check
         self.process = None
@@ -160,6 +167,8 @@ class TrialSession:
             "input_digest": plan.digest, "status": "preparing", "phase": "before-writes", "exit_code": None,
             "prefix_version_sha256": None, "runtime_execution_verified": False, "device_namespace_verified": False,
             "preparation_complete": False}
+        if user_sid is not None:
+            self.record.update(schema_version=2, user_sid=user_sid)
 
     def _prefix_created(self):
         """Hook for scopes that bind later steps to the created prefix directory."""

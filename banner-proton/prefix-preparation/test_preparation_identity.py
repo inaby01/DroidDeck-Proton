@@ -10,6 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BATCH = runpy.run_path(str(HERE / 'test_preparation_batch.py'))
+setUpModule = BATCH['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 UPDATE = BATCH['UPDATE']
 ONE = BATCH['ONE']
 import preparation_game_prefix as game_prefix

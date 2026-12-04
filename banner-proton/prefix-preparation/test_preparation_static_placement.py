@@ -23,6 +23,8 @@ from preparation_common import Invalid
 from preparation_processes import ProcessStopCheck
 from preparation_store import PrivateStore
 
+setUpModule = FIX['FIXTURE']['as_ordinary_user']  # As an ordinary user with a machine-id of its own (also as UID 0).
+
 
 class StaticFixture(unittest.TestCase):
     writable_xalia = False

@@ -21,6 +21,8 @@ import preparation_proton_update as update
 import preparation_slot_manifest as manifest
 from preparation_store import PrivateStore
 
+setUpModule = UPDATE['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
+
 
 class BatchFixture:
     def first_screen(self, text):
@@ -63,6 +65,7 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         self.assertIn('すること', output)
         self.assertIn('このProtonの照合情報を保存する', output)
         self.assertIn('[ID 42] を新しく準備する', output)
+        self.assertRegex(output, r'利用者のSID（prefixに固定する値）: S-1-5-21-\d+-\d+-\d+-1000\n')
         self.assertIn('使用許諾に同意したうえで導入します。下の確認で y を選ぶと、その同意を含みます。', output)
         self.assertIn('この内容で実行しますか？（y: はい / n: いいえ）', output)
         self.assertNotIn('1. すべて実行する', output)
@@ -294,6 +297,37 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
                                                                           expected=expected)[1], ''))
         self.assertEqual((report['stage'], report['reason']), ('batch-confirmation', 'confirmed-values-changed:dlls'))
         self.assertFalse(self.game_compat.exists())
+        expected = dict(plan, user_sid='S-1-5-21-1-2-3-1000')  # The SID changed after the screen.
+        _, report, _, _ = self.run_menu('', lambda text: (0, ctx.one_pass(select=('42', profile), mode='run',
+                                                                          expected=expected)[1], ''))
+        self.assertEqual((report['stage'], report['reason']),
+                         ('batch-confirmation', 'confirmed-values-changed:user_sid'))
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_resumed_record_with_a_user_sid_shows_it(self):
+        import functools
+
+        import preparation_game_prefix
+        from preparation_user_sid import current_sid
+        sid = current_sid(self.environment)[0]
+        with unittest.mock.patch.object(preparation_game_prefix, 'GamePrefixSession',
+                                        functools.partial(preparation_game_prefix.GamePrefixSession, user_sid=sid)):
+            self.initialize()
+        _, _, output = self.first_screen('q\n')
+        self.assertIn('の準備を続きから進める（', output)
+        self.assertIn('     利用者のSID（prefixに固定する値）: ' + sid + '\n', output)
+
+    def test_a_record_whose_sid_is_no_longer_the_current_one_is_not_listed_to_resume(self):
+        import functools
+
+        import preparation_game_prefix
+        with unittest.mock.patch.object(preparation_game_prefix, 'GamePrefixSession',
+                                        functools.partial(preparation_game_prefix.GamePrefixSession,
+                                                          user_sid='S-1-5-21-1-2-3-1000')):
+            self.initialize()
+        _, _, output = self.first_screen('q\n')
+        self.assertNotIn('続きから進める', output)
+        self.assertIn('user-sid-changed', output.split('しないこと', 1)[1])  # Already on the list, not at the run.
 
     def test_an_initialized_game_is_resumed_by_the_batch(self):
         self.initialize()
@@ -301,6 +335,7 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         self.assertIn('[ID 42]', output)
         self.assertNotIn('[ID 42] を新しく準備する', output)
         self.assertIn('の準備を続きから進める（', output)  # What it will do, as in the status check.
+        self.assertNotIn('利用者のSID', output)  # A record without a SID (1.3.0): no value is written.
         self.assertIn('準備用Protonに割り当てる', output)
         _, report, output = self.first_screen('1\n')
         outcomes = {item['kind']: item['outcome'] for item in report['items']}
@@ -553,6 +588,11 @@ class MoveBatchTests(BatchFixture, UPDATE['MoveFixture'], ONE['OnePassTests']):
     def test_move_is_listed_and_run(self):
         _, _, output = self.first_screen('q\n')
         self.assertIn('へ移す（今: ' + self.old, output)
+        from preparation_user_sid import SID_CHANGE_TEXT
+        self.assertNotIn(SID_CHANGE_TEXT, output)
+        with unittest.mock.patch('preparation_user_sid.sid_changes', return_value=True):
+            _, _, changed = self.first_screen('q\n')
+        self.assertIn('     ' + SID_CHANGE_TEXT, changed)  # The game would run with another SID (design 7).
         _, report, output = self.first_screen('1\n')
         outcomes = {item['kind']: item['outcome'] for item in report['items']}
         self.assertEqual(outcomes.get('move'), 'done', output)
@@ -1007,7 +1047,7 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
         self.forget_manifest()
         _, _, output = self.first_screen('1\n')
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.3.0')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.0')
         self.forget_manifest()
         _, _, output = self.first_screen('q\n')
         self.assertIn('この内容で実行しますか', output)

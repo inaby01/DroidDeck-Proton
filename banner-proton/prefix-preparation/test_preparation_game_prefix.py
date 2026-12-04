@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 DEP = runpy.run_path(str(HERE / 'test_preparation_dependency_install.py'))
+setUpModule = DEP['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 import preparation_dependency_install as dep
 import preparation_game_prefix as game
 import preparation_prefix_dll as prefix_dll
@@ -296,12 +297,37 @@ class GamePrefixTests(DEP['InstallTests']):
         self.assertTrue(report['initialization']['trial_id'].startswith(game.ID_PREFIX))
         self.assertEqual(report['initialization']['profile']['profile_id'], 'example-game')
         self.assertFalse(report['binding_written'])
+        # The SID computed before the initialization is kept in the record and in the prefix (design:
+        # app update 7), so recovery.sh 5 can follow.
+        import preparation_user_sid as user_sid
+        sid = user_sid.required_sid(self.environment)
+        self.assertIn('利用者のSID（prefixに固定する値）: ' + sid, output)
+        self.assertEqual((report['initialization']['schema_version'], report['initialization']['user_sid']), (2, sid))
+        self.assertIs(report['user_sid_written'], True)
+        self.assertEqual((self.game_compat / 'pfx' / user_sid.SID_FILE).read_text(), sid + '\n')
         with PrivateStore(self.f.store_root) as store:
             listed = store.inventory()['game_prefixes']
         self.assertEqual([(item['app_id'], item['profile_id']) for item in listed], [('42', 'example-game')])
         # The initialized registration is no longer offered: existing prefixes stay read-only.
         status, report, _ = self.detail_menu('10\n')
         self.assertEqual(report['reason'], 'no registered game without a prefix')
+
+    def test_an_unreadable_machine_id_stops_before_the_initialization(self):
+        import preparation_user_sid as user_sid
+        with patch.object(user_sid, 'MACHINE_ID', self.f.root / 'missing-machine-id'), \
+                patch('subprocess.Popen', side_effect=AssertionError('never initialized')):
+            _, report, output = self.detail_menu('10\n1\nexample-game\n1\n')
+        self.assertEqual(report['reason'], 'user SID not computable: machine-id-unreadable', output)
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_sid_write_that_fails_keeps_the_initialized_record(self):
+        import preparation_user_sid as user_sid
+        with patch.object(trial, 'plan_launch', side_effect=self.launch_fixture), \
+                patch('preparation_publication.rename_noreplace', side_effect=OSError('refused')):
+            _, report, output = self.detail_menu('10\n1\nexample-game\n1\n')
+        self.assertEqual(report['stage'], 'game-prefix-user-sid', output)
+        self.assertEqual(report['initialization']['status'], 'initialized-unverified')
+        self.assertFalse((self.game_compat / 'pfx' / user_sid.SID_FILE).exists())
 
     def test_an_initialization_that_stops_keeps_the_measured_differences(self):
         path = self.f.root / 'usr/local/bin/droiddeck-game-env'
@@ -731,6 +757,40 @@ class GamePrefixTests(DEP['InstallTests']):
         self.assertEqual((status, report), (0, None))
         self.assertIn('実ゲーム example-game / ID 42', output)
         self.assertNotIn('検証用', output)
+
+    def test_wine_starts_from_recovery_5_only_with_the_kept_value(self):
+        import preparation_user_sid as user_sid
+        with patch.object(trial, 'plan_launch', side_effect=self.launch_fixture):
+            _, report, output = self.detail_menu('10\n1\nexample-game\n1\n')
+        self.assertIs(report['user_sid_written'], True, output)
+        value = self.game_compat / 'pfx' / user_sid.SID_FILE
+
+        def menu(*patches, text='8\n1\nq\n'):
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(dep, 'softdenchi_recipe', return_value=self.recipe))
+                stack.enter_context(patch('subprocess.Popen', side_effect=AssertionError('Wine never starts')))
+                for item in patches:
+                    stack.enter_context(item)
+                return self.detail_menu(text)
+        kept = value.read_bytes()
+        value.unlink()
+        _, report, output = menu()
+        self.assertEqual(report['plan']['blockers'], ['user-sid-missing'], output)
+        self.assertEqual([item['scope'] for item in report['writes']], ['report-only'])
+        self.assertIn(user_sid.ADD_TEXT, output)
+        value.write_bytes(kept)
+        without = patch.object(user_sid, 'without_proot', return_value=True)
+        _, report, output = menu(without)
+        self.assertEqual(report['plan']['blockers'], ['proton-ignores-user-sid'], output)
+        reads = patch.object(user_sid, 'proton_reads_value', return_value=True)
+        status, report, output = menu(patch.object(user_sid, 'without_proot', return_value=True), reads)
+        self.assertEqual((status, report), (0, None), output)  # Offered, then cancelled at the first question.
+        self.assertIn('1) 画面確認（winver）を開始する場合は1', output)
+        # The value is gone between the offer and the lock: Wine is not started.
+        changed = patch.object(user_sid, 'launch_blockers', side_effect=[[], ['user-sid-missing']])
+        _, report, output = menu(changed, text='8\n1\n1\n')
+        self.assertEqual((report['stage'], report['reason']), ('dependency-gui-check', 'user SID value changed'), output)
 
 
 for _name in dir(DEP['InstallTests']):

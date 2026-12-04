@@ -38,6 +38,31 @@ def extract_fixture(archive, tools, mode):
     staging.rmdir()
     return destination
 
+
+def as_ordinary_user():
+    """setUpModule of the modules whose tests prepare games (design: app update 11)."""
+    # The tests also run as UID 0, where preparing is refused (a fake root under proot), and the test
+    # image's /etc/machine-id is empty: the success paths run as an ordinary user would, with a
+    # machine-id of their own (design: app update 11).
+    # Set directly, not with patch.start(): some tests end with patch.stopall().
+    import tempfile
+
+    import preparation_common
+    import preparation_user_sid
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    machine_id = Path(folder.name) / "machine-id"
+    machine_id.write_text("0123456789abcdef0123456789abcdef\n")
+    saved = preparation_user_sid.MACHINE_ID, preparation_common.root_user
+    preparation_user_sid.MACHINE_ID = machine_id
+    if os.getuid() == 0:
+        preparation_common.root_user = lambda: False
+
+    def restore():
+        preparation_user_sid.MACHINE_ID, preparation_common.root_user = saved
+    unittest.addModuleCleanup(restore)
+
+
 class InstallationTests(unittest.TestCase):
     def setUp(self):
         self.source = CUSTOM["CustomizationTests"]()

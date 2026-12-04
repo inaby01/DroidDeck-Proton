@@ -15,6 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ONE = runpy.run_path(str(HERE / 'test_preparation_one_pass.py'))
 import preparation_proton_update as update
+import preparation_user_sid as user_sid
 from preparation_binding import apply_binding, plan_binding
 from preparation_common import Invalid
 from preparation_store import PrivateStore
@@ -27,6 +28,7 @@ def installation_record(directory, status='installed-tree-verified', published=T
             'phase': phase, 'staging_name': '.prefix-preparation-staging-' + token, 'directory': directory,
             'published': published, 'preparation_complete': False, 'created_ns': 1}
 
+setUpModule = ONE['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 
 class ProtonUpdateUnitTests(unittest.TestCase):
     def test_points_to_and_tool_ids(self):
@@ -222,6 +224,16 @@ class MoveFixture:
             output_stream=output, environment=self.environment, steam=self.f.steam, settings=self.f.settings,
             home=self.home, runtime_root=self.f.root)
 
+    def other_machine(self):
+        """The machine-id changed after the value was written (a runtime reinstalled): the kept value is
+        no longer the current SID."""
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        machine_id = Path(folder.name) / 'machine-id'
+        machine_id.write_text('fedcba9876543210fedcba9876543210\n')
+        return unittest.mock.patch.object(user_sid, 'MACHINE_ID', machine_id)
+
     def selection(self):
         with PrivateStore(self.f.store_root) as store:
             plan = plan_binding(self.f.steam, self.f.settings, '42', self.bundle)
@@ -415,6 +427,33 @@ class MoveTests(MoveFixture, ONE['OnePassTests']):
         self.assertFalse(report.get('binding_written'), output)
         self.assertIn('prefix-version-differs', report.get('blockers', []) + [report.get('reason')], report)
         self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_a_kept_sid_missing_from_the_prefix_stops_before_writing(self):
+        before = self.games_config.read_bytes()
+        (self.game_compat / 'pfx' / user_sid.SID_FILE).unlink()
+        _, report, output = self.move_menu('1\n')
+        self.assertFalse(report['binding_written'], output)
+        self.assertIn('user-sid-missing', report['blockers'])
+        self.assertIn(user_sid.BLOCKER_TEXT['user-sid-missing'], output)
+        self.assertIn(user_sid.ADD_TEXT, output)
+        self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_without_proot_a_proton_that_ignores_the_value_is_refused(self):
+        before = self.games_config.read_bytes()
+        with unittest.mock.patch.object(user_sid, 'without_proot', return_value=True):
+            _, report, output = self.move_menu('1\n')
+        self.assertEqual(report['blockers'], ['proton-ignores-user-sid'], output)
+        self.assertIn(user_sid.BLOCKER_TEXT['proton-ignores-user-sid'], output)
+        self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_a_sid_change_is_shown_on_the_confirmation_under_proot(self):
+        _, report, output = self.move_menu('1\nq\n')
+        self.assertNotIn(user_sid.SID_CHANGE_TEXT, output)
+        with self.other_machine():
+            _, report, output = self.move_menu('1\n1\n')
+        self.assertTrue(report['binding_written'], output)
+        self.assertIs(report['user_sid_changes'], True)
+        self.assertIn(user_sid.SID_CHANGE_TEXT, output)
 
     def test_change_after_confirmation_stops_under_the_lock(self):
         original = update.classify
@@ -672,6 +711,28 @@ class RevertTests(MoveFixture, ONE['OnePassTests']):
             _, report, output = self.revert_menu('1\n1\n')
         self.assertIn('prefix-version-differs', report['blockers'], output)
         self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_a_kept_sid_missing_from_the_prefix_stops(self):
+        before = self.games_config.read_bytes()
+        (self.game_compat / 'pfx' / user_sid.SID_FILE).unlink()
+        _, report, output = self.revert_menu('1\n1\n')
+        self.assertEqual(report['blockers'], ['user-sid-missing'], output)
+        self.assertIn(user_sid.ADD_TEXT, output)
+        self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_without_proot_the_old_proton_is_refused(self):
+        before = self.games_config.read_bytes()
+        with unittest.mock.patch.object(user_sid, 'without_proot', return_value=True):
+            _, report, output = self.revert_menu('1\n1\n')
+        self.assertEqual(report['blockers'], ['proton-ignores-user-sid'], output)
+        self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_a_sid_change_is_shown_before_the_revert(self):
+        with self.other_machine():
+            _, report, output = self.revert_menu('1\n1\n1\n')
+        self.assertTrue(report['binding_written'], output)
+        self.assertIs(report['user_sid_changes'], True)
+        self.assertLess(output.index(user_sid.SID_CHANGE_TEXT), output.index('戻す場合は1'))
 
     def test_a_process_using_the_target_slot_stops(self):
         import subprocess

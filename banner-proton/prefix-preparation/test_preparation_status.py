@@ -32,6 +32,8 @@ def own_tests_only(cls):
                 setattr(cls, name, None)
     return cls
 
+setUpModule = ONE['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
+
 
 class StatusMixin:
     def status(self, home=None):
@@ -138,6 +140,53 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertEqual([item['state'] for item in entry['dependencies']], ['present-verified'])
         _, menu, _, _ = self.run_menu('1\n1\n1\n')
         self.agrees(entry, menu)
+
+    def test_the_user_sid_lines(self):
+        import tempfile
+
+        import preparation_user_sid as user_sid
+        self.run_menu('1\n1\n1\n1\n')
+        before = self.state()
+        _, report, output = self.status()
+        self.assertEqual(before, self.state())
+        self.assertEqual(report['run_mode'], {'mode': 'proot-user', 'current_sid': 'computed'})
+        self.assertIn('実行のしかた: prootの下・通常の利用者\n', output)
+        self.assertEqual(self.entry(report)['user_sid'], {
+            'value': 'valid', 'comparison': 'same', 'marker': 'absent', 'current': 'computed', 'record': 'same',
+            'proton_reads_value': False})
+        self.assertIn('  利用者のSID: 値あり（今のSIDと同じ） / 記録: 値と同じSID\n'
+                      '  prootなしで作った目印: なし\n'
+                      '  割り当て先のProton（games.json）: 値を読みません\n', output)
+        pfx = self.f.steam / 'steamapps/compatdata/42/pfx'
+        (pfx / user_sid.MARKER).write_text('0123456789abcdef\n')
+        with patch.object(user_sid, 'proton_reads_value', return_value=True):
+            _, report, output = self.status()
+        self.assertEqual((self.entry(report)['user_sid']['marker'], self.entry(report)['user_sid']['proton_reads_value']),
+                         ('current', True))
+        self.assertIn('  prootなしで作った目印: あり（今の machine-id と同じ）\n', output)
+        self.assertIn('  割り当て先のProton（games.json）: 値を読みます\n', output)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        other = Path(folder.name) / 'machine-id'
+        other.write_text('fedcba9876543210\n')
+        with patch.object(user_sid, 'MACHINE_ID', other):
+            _, report, output = self.status()
+        self.assertEqual(self.entry(report)['user_sid']['comparison'], 'different')
+        self.assertIn('  利用者のSID: 値あり（今のSIDと違います） / 記録: 値と同じSID\n', output)
+        self.assertIn('  prootなしで作った目印: あり（今の machine-id と違うか、読めません）\n', output)
+        with patch.object(user_sid, 'without_proot', return_value=True):
+            _, report, output = self.status()
+        self.assertEqual(report['run_mode'], {'mode': 'without-proot', 'current_sid': 'without-proot'})
+        self.assertIn('実行のしかた: proot なし（「proot なしで実行」がオン）。今の利用者のSIDは計算できません'
+                      '（proot なしで実行中）\n', output)
+        self.assertIn('  利用者のSID: 値あり（今のSIDと比べられません：proot なしで実行中） / 記録: 値と同じSID\n', output)
+        (pfx / user_sid.SID_FILE).unlink()
+        _, report, output = self.status()
+        self.assertEqual((self.entry(report)['user_sid']['value'], self.entry(report)['user_sid']['record']),
+                         ('absent', 'missing'))
+        self.assertIn('  利用者のSID: 値なし / 記録: SIDがあるのに、同じ値がprefixにありません'
+                      '（recovery.sh の2・3・5・8はこのゲームで止まります）\n'
+                      '  値は、prootの下の通常の利用者のセッションで recovery.sh の11を使うと書けます。\n', output)
 
     def test_bound_game_with_a_missing_file_stops_in_both(self):
         self.use_folder_dependency()
@@ -461,7 +510,7 @@ class EntryTests(StatusMixin, ONE['OnePassTests']):
     def test_other_input_on_either_screen_cancels_without_writing(self):
         self.initialize()
         before = self.state()
-        for answer in ('', 'q\n', '7\n', '12\n', 'x\n'):
+        for answer in ('', 'q\n', '7\n', '14\n', 'x\n'):
             with self.subTest(answer=answer):
                 status_code, report, output = self.script('recovery', answer)
                 self.assertEqual((status_code, report), (0, None))
@@ -492,7 +541,9 @@ class EntryTests(StatusMixin, ONE['OnePassTests']):
         import subprocess
         selection = ONE['GAME']['DEP']['TRIAL']['BASE']['selection']
         for entry, answer, expected, absent in (
-                ('prepare', 'n\n', '配布物・準備用Proton・登録済みのゲームを照合しています', '1. 1本だけ準備する'),
+                # The script runs in its own process, so a test run as root sees the refusal (design: app update 7).
+                ('prepare', 'n\n', '利用者番号が0（root）です' if os.getuid() == 0 else
+                 '配布物・準備用Proton・登録済みのゲームを照合しています', '1. 1本だけ準備する'),
                 ('recovery', 'q\n', '1. 1本だけ準備する', 'この内容で実行しますか？'),
                 ('status', '', 'ゲームの状態を確認します', 'この内容で実行しますか？'),
                 ('diagnose', '', 'DroidDeckの中の環境を測り', 'この内容で実行しますか？')):
@@ -502,7 +553,7 @@ class EntryTests(StatusMixin, ONE['OnePassTests']):
                 result = subprocess.run(['bash', str(script)], input=answer, text=True, capture_output=True,
                                         env={**os.environ, 'HOME': str(self.home)}, check=False)
                 self.assertIn(result.returncode, (0, 1, 2), result.stderr)
-                self.assertIn(expected, result.stdout)
+                self.assertIn(expected, result.stdout, result.stderr[-3000:])
                 self.assertNotIn(absent, result.stdout)
                 self.assertNotIn('詳細メニュー', result.stdout)
                 if entry == 'diagnose':
@@ -728,9 +779,9 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.script('status', '')
         digest = self.config['payload']['sha512'][:12]
         first = output.split('\n', 1)[0]
-        self.assertIn('ツール 1.3.0 / 束: ' + self.config['payload']['archive'], first)
+        self.assertIn('ツール 1.4.0 / 束: ' + self.config['payload']['archive'], first)
         self.assertIn(digest, first)
-        self.assertEqual(report['bundle_identity'], {'tool_version': '1.3.0', 'archive': self.config['payload']['archive'],
+        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.0', 'archive': self.config['payload']['archive'],
                                                      'sha512_prefix': digest})
 
     def test_a_droiddeck_update_is_shown_and_a_prepared_game_stays_ready(self):

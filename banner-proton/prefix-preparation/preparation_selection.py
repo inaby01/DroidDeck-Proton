@@ -25,6 +25,7 @@ from preparation_common import (
     require,
     safe_path,
     string,
+    without_proot,
 )
 from preparation_store import shut_out
 from preparation_target import registrations
@@ -170,11 +171,23 @@ def validate_selection_config(config):
 CATALOG_NAMES = ("DD_ADDED_GAMES", "BL_ADDED_GAMES")
 
 
+# Without proot DroidDeck names its own folder by the host path under /data/user/0, a link to
+# /data/data on Android (design: app update 8). Only that exact link is followed.
+USER_DATA, APP_DATA = "/data/user/0", "/data/data"
+
+
 def catalog_path(environment):
     """The added-games list one or both names give; two different values are not chosen between."""
     values = {environment.get(name) for name in CATALOG_NAMES if environment.get(name)}
     require(len(values) <= 1, "added games list named twice with different values")
-    return safe_path(string(next(iter(values), None)))
+    value = string(next(iter(values), None))
+    if without_proot(environment) and value.startswith(USER_DATA + "/"):
+        try:
+            if os.readlink(USER_DATA) == APP_DATA:
+                value = APP_DATA + value[len(USER_DATA):]
+        except OSError:
+            pass
+    return safe_path(value)
 
 
 def registration_catalog(environment):
@@ -333,13 +346,14 @@ def selection_script(config, entry="prepare"):
     validate_selection_config(config)
     require(len(json.dumps(config).encode()) <= MAX_REPORT, "bundle configuration too large")
     parent = Path(__file__).resolve().parent
-    names = ("preparation_common", "preparation_assets", "preparation_vdf", "preparation_binding", "preparation_target",
+    names = ("preparation_common", "preparation_user_sid", "preparation_assets", "preparation_vdf", "preparation_binding", "preparation_target",
              "preparation_payload", "preparation_runtime", "preparation_customization", "preparation_runtime_context",
              "preparation_installation", "preparation_processes", "preparation_publication", "preparation_execution",
              "preparation_tool_writer", "preparation_store", "preparation_identity", "preparation_slot_manifest", "preparation_slot_removal", "preparation_static_placement", "preparation_trial", "preparation_recheck", "preparation_softdenchi_recipe",
              "preparation_dependency_state", "preparation_vc_record", "preparation_installer_log", "preparation_dependency_install", "preparation_prefix_dll", "preparation_game_prefix",
              "preparation_one_pass", "preparation_proton_update", "preparation_repair", "preparation_slots", "preparation_status", "preparation_batch",
-             "preparation_update_check", "preparation_diagnose", "preparation_redo", "preparation_slot_cleanup", "preparation_selection")
+             "preparation_update_check", "preparation_diagnose", "preparation_redo", "preparation_slot_cleanup", "preparation_native_backup",
+             "preparation_selection")
     sources = {name: read_bytes(parent / (name + ".py")).decode("utf-8") for name in names}
     installer = parent.parent / "install-softdenchi.py"
     if not installer.exists():

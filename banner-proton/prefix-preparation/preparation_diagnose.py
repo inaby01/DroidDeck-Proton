@@ -265,6 +265,16 @@ def interactive_diagnose(directory, renderer, config, *, input_stream=None, outp
                       reason=str(error) if isinstance(error, Invalid) else None)
         print("測れませんでした（" + type(error).__name__ + "）。", file=output)
     _update_check(report, runtime_root, environment, steam, output)
+    # The backup before "run without proot" is turned on, only on its own word (design: app update 10).
+    from preparation_native_backup import offer_backup
+    try:
+        games = selection.registration_catalog(environment)[2]
+    except FAILURES:
+        games = None
+    offer_backup(report, stream=sys.stdin if input_stream is None else input_stream, output=output, directory=directory, home=home,
+                 runtime_root=runtime_root, environment=environment, steam=steam, games=games)
+    if report.get("native_backup", {}).get("status") == "saved":
+        report["writes_other_than_result"] = True
     try:
         saved, _ = selection.save_selection_result(directory, home, report, protected)
     except (OSError, ValueError):

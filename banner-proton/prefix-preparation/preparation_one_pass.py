@@ -40,6 +40,7 @@ from preparation_prefix_dll import (
 from preparation_prefix_dll import HANDLER as PREFIX_DLL
 from preparation_processes import ProcessStopCheck
 from preparation_store import PrivateStore
+from preparation_user_sid import SID_FILE, current_sid, kept_blocker, write_value
 
 MODE = "one-pass-game-preparation-result"
 SCOPE = "registered-game-one-pass-preparation"
@@ -589,6 +590,21 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
         raise
 
 
+SID_TEXT = {
+    "without-proot": "「proot なしで実行」がオンのため、利用者のSIDを計算できません。何も変更していません。"
+                     "オフにし、通常の利用者のセッションで実行してください。",
+    "root-user": "利用者番号が0（root）のため、利用者のSIDを計算できません。何も変更していません。"
+                 "通常の利用者のセッションで実行してください。",
+    "machine-id-unreadable": "/etc/machine-id の先頭16文字を読めないか、16進数でないため、利用者のSIDを計算できません。"
+                             "何も変更していません。",
+}
+
+
+def sid_changed_text(config):
+    return ("初期化のときに記録した利用者のSIDと、今計算したSIDが違います（/etc/machine-id が変わった見込み）。"
+            "SIDは書いていません。作成物は削除せずに残しています。準備し直す場合は " + redo_ref(config) + " を使ってください。")
+
+
 def interactive_one_pass(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
                          steam=None, settings=None, home=None, runtime_root=Path("/"), recipe=None, silent_launch=None,
                          select=None, mode="interactive", expected=None, journal=None, targets=None, inventory=None):
@@ -846,6 +862,22 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
                                 accepted_exes=() if record is None else executables_of(management, record))
         if found:
             raise Stopped(*found)
+        # The user SID the prefix keeps (design: app update 7): computed from /etc/machine-id and getuid()
+        # before the initialization. A resumed record's value already in the prefix is used as it is; a
+        # missing one is written only when the SID computed again is the record's (checked below).
+        stage = "user-sid"
+        user_sid = record.get("user_sid") if record is not None else None
+        sid_stop = None
+        if label == "新規" or user_sid is not None:
+            computed, reason = current_sid(environment)
+            if label == "新規":
+                if computed is None:
+                    raise Stopped(stage, "user-sid-" + reason, SID_TEXT[reason])
+                user_sid = computed
+            elif computed is None:
+                sid_stop = ("user-sid-" + reason, SID_TEXT[reason])
+            elif computed != user_sid:
+                sid_stop = ("user-sid-changed", sid_changed_text(config))
 
         def refresh_init():
             return plan_game_prefix(source=source, games=catalog(), key=key, profile_id=profile_id, inventory=inventory,
@@ -865,6 +897,8 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             proton = _proton(base.inventory, base.customization, base.runtime, base.tool_writes)
             paths = [str(base.compatdata), str(base.work), str(base.private_home)]
             compatdata = base.compatdata
+            if sid_stop is not None and kept_blocker(record, compatdata / "pfx") is not None:
+                raise Stopped("user-sid", *sid_stop)
         binding = plan_binding(steam, settings, key, proton["directory"])
         stage = "binding-history"
         if os.path.lexists(management):
@@ -899,12 +933,15 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         if mode == "plan":
             return 0, {"app_id": key, "label": label, "profile_id": profile_id, "fixed": fixed, "actions": actions,
                        "uses_softdenchi": uses_softdenchi, "asset": asset, "proton": proton["directory"],
-                       "exe_path_ascii": init_plan.exe_path_ascii if init_plan is not None else True}
+                       "exe_path_ascii": init_plan.exe_path_ascii if init_plan is not None else True,
+                       "user_sid": user_sid}
         if mode == "run":
             stage = "batch-confirmation"
             changed = changed_items(expected["fixed"], fixed, ("binding",))
             if label != expected.get("label"):
                 changed.append("kind")
+            if user_sid != expected.get("user_sid"):
+                changed.append("user_sid")
             more = sorted(set(actions) - set(expected["actions"]))
             if changed or more:
                 report["fixed_value_changes"] = [{"stage": stage, "items": changed, "more_actions": more}]
@@ -917,6 +954,8 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
               text(", ".join(profile["dependencies"]) or "なし"), file=output)
         print("prefix: " + text(str(compatdata)) + ("（新規作成）" if label == "新規" else "（初期化済み・続きから）"), file=output)
         print("準備用Proton: " + text(proton["directory"]), file=output)
+        if user_sid is not None:
+            print("利用者のSID（prefixに固定する値）: " + user_sid, file=output)
         if label == "新規":
             print("専用work/HOME（新規）: " + text(paths[1]) + " / " + text(paths[2]), file=output)
         if label == "新規" and not init_plan.exe_path_ascii:
@@ -925,6 +964,9 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         steps = itertools.count(1)
         if label == "新規":
             print(f"  {next(steps)}) prefixを初期化（準備用Protonで cmd.exe /d /c exit 0。ゲームは起動しません）", file=output)
+        if user_sid is not None:
+            print(f"  {next(steps)}) 利用者のSIDをprefixに書く（" + SID_FILE + "。同じ値があれば書きません。"
+                  "DroidDeckをprootなしで使ってもSIDが変わらないようにするため）", file=output)
         for item in dll_items:
             print(f"  {next(steps)}) prefixの" + DESTINATION + "に " + text(target_name(item)) + " が入っていなければ入れる（資材 " +
                   text(item["asset"]["filename"]) + "、SHA-256 " + item["asset"]["expected_sha256"][:16] +
@@ -982,7 +1024,7 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
                     dlls=_dlls(profile, recipes, directory)))
                 print("prefixを初期化しています。", file=output, flush=True)
                 with droiddeck_lock(settings):
-                    session = GamePrefixSession(plan, store, refresh_init, plan.digest, stop)
+                    session = GamePrefixSession(plan, store, refresh_init, plan.digest, stop, user_sid=user_sid)
                     noted(store, "initialize", {"trial_id": session.record["trial_id"]})
                     report["steps"].append({"step": "initialize", "plan": plan.summary()})
                     live.update(step=report["steps"][-1], session=session)
@@ -1003,6 +1045,18 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
                 stage = "resume-record"
                 _, current_digest = store.read_record(RECORDS, record["trial_id"] + ".json")
                 require(current_digest == record_digest, "game prefix record changed")
+            if user_sid is not None:
+                # Before anything is installed or assigned; resumed until the same value is there.
+                stage = "user-sid"
+                require(record.get("user_sid") == user_sid, "game prefix record user SID changed")
+                if label != "新規" and kept_blocker(record, compatdata / "pfx") is not None:
+                    again, reason = current_sid(environment)
+                    if again != user_sid:
+                        raise Stopped(stage, "user-sid-changed" if again else "user-sid-" + reason,
+                                      sid_changed_text(config) if again else SID_TEXT[reason])
+                check_targets()
+                if write_value(compatdata / "pfx", user_sid, identity=record["wineprefix_identity"]) == "written":
+                    report["steps"].append({"step": "user-sid", "result": "written"})
             for item in dll_items:
                 stage = "prefix-dll"
 

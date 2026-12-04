@@ -20,6 +20,7 @@ import preparation_one_pass as one_pass
 import preparation_prefix_dll as prefix_dll
 import preparation_softdenchi_recipe as recipe_module
 import preparation_trial as trial
+import preparation_user_sid as user_sid
 from preparation_common import Invalid
 from preparation_store import PrivateStore
 
@@ -30,6 +31,8 @@ def game_records_dir():
 
 
 DLL_DATA = GAME['synthetic_pe'](extra=b'synthetic prefix runtime library')
+
+setUpModule = GAME['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 
 
 class Killed(BaseException):
@@ -210,7 +213,8 @@ class OnePassTests(GAME['GamePrefixTests']):
     def test_menu_offers_one_pass_only_with_every_step_configured(self):
         _, _, output = self.entry_menu('q\n')
         self.assertIn('1. 1本だけ準備する', output)
-        self.assertNotIn('12. ', output)
+        self.assertIn('13. 控えから ProgramData', output)
+        self.assertNotIn('14. ', output)  # The earlier menus (1-12 with other meanings) are gone since 1.0.1.
         for missing in ('dependency_installation', 'game_preparation'):
             config = dict(self.config)
             del self.config[missing]
@@ -235,7 +239,7 @@ class OnePassTests(GAME['GamePrefixTests']):
         self.assertEqual(report['status'], 'ready-to-launch', report)
         self.assertTrue(report['binding_written'])
         self.assertEqual([step['step'] for step in report['steps']],
-                         ['initialize', 'softdenchi-state', 'softdenchi-silent', 'binding-plan', 'binding'])
+                         ['initialize', 'user-sid', 'softdenchi-state', 'softdenchi-silent', 'binding-plan', 'binding'])
         # Only the initialization and the silent bootstrap ran; no winver, no interactive installer.
         self.assertEqual(len(commands), 2, commands)
         self.assertNotIn(('runinprefix', 'winver.exe'), commands)
@@ -274,7 +278,7 @@ class OnePassTests(GAME['GamePrefixTests']):
         _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual(report['status'], 'ready-to-launch', output)
         self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])
-        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.3.0')
+        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.4.0')
 
     def test_a_change_of_the_runtime_after_the_confirmation_writes_nothing(self):
         real = one_pass.ProcessStopCheck
@@ -295,7 +299,7 @@ class OnePassTests(GAME['GamePrefixTests']):
         status, report, output, commands = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual(status, 2, output)
         self.assertEqual(report['status'], 'ready-to-launch', report)
-        self.assertEqual([step['step'] for step in report['steps']], ['initialize', 'binding-plan', 'binding'])
+        self.assertEqual([step['step'] for step in report['steps']], ['initialize', 'user-sid', 'binding-plan', 'binding'])
         self.assertEqual(len(commands), 1, commands)  # Only the initialization ran Wine.
         self.assertEqual(self.installs(), [])
         self.assertIn('依存 なし', output)
@@ -330,7 +334,7 @@ class OnePassTests(GAME['GamePrefixTests']):
         with patch.object(one_pass, 'plan_game_binding', side_effect=running):
             _, report, output, commands = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual((report['status'], report['stage']), ('stopped', 'binding'), report)
-        self.assertEqual([step['step'] for step in report['steps']], ['initialize', 'binding-plan'])
+        self.assertEqual([step['step'] for step in report['steps']], ['initialize', 'user-sid', 'binding-plan'])
         self.assertIn('process:target-process-view-not-clear', report['reason'])
         self.assertEqual(report['next_step'], one_pass.BINDING_RUNNING)
         self.assertIn('初期化は済んでいます', output)
@@ -358,6 +362,99 @@ class OnePassTests(GAME['GamePrefixTests']):
         self.assertEqual([step['step'] for step in report['steps']],
                          ['softdenchi-state', 'softdenchi-silent', 'binding-plan', 'binding'])
         self.assertEqual(len(commands), 1)
+
+    def kept_sid(self):
+        path = self.game_compat / 'pfx' / user_sid.SID_FILE
+        return path.read_text() if path.exists() else None
+
+    def game_record(self):
+        with PrivateStore(self.f.store_root) as store:
+            (item,) = store.inventory()['game_prefixes']
+            return store.read_record(one_pass.RECORDS, item['trial_id'] + '.json')[0]
+
+    def test_the_machine_id_read_before_the_initialization_is_the_one_kept(self):
+        expected = user_sid.sid_from(user_sid.machine_prefix(), os.getuid())
+        machine = Path(user_sid.MACHINE_ID)
+        self.addCleanup(machine.write_text, machine.read_text())
+        launch = self.launch_fixture
+
+        def changing(*args, **kwargs):
+            machine.write_text('fedcba9876543210fedcba9876543210\n')  # Changed while the prefix is initialized.
+            return launch(*args, **kwargs)
+        self.launch_fixture = changing
+        _, _, output, _ = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual(self.kept_sid(), expected + '\n', output)
+        self.assertEqual(self.game_record()['user_sid'], expected)
+
+    def test_a_new_game_keeps_the_user_sid_before_anything_is_installed(self):
+        expected = user_sid.sid_from(user_sid.machine_prefix(), os.getuid())
+        _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', report)
+        self.assertEqual(self.kept_sid(), expected + '\n')
+        record = self.game_record()
+        self.assertEqual((record['schema_version'], record['user_sid']), (2, expected))
+        self.assertIn('利用者のSID（prefixに固定する値）: ' + expected, output)
+        self.assertIn(user_sid.SID_FILE, output)
+        self.assertEqual(report['steps'][1], {'step': 'user-sid', 'result': 'written'})
+
+    def test_a_stopped_sid_write_is_resumed_before_anything_else(self):
+        def refused(*arguments, **keywords):
+            raise OSError(5, 'I/O error')
+        with patch.object(one_pass, 'write_value', side_effect=refused):
+            _, report, _, commands = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual((report['status'], report['stage']), ('stopped', 'user-sid'), report)
+        self.assertEqual(len(commands), 1)  # The initialization only.
+        self.assertEqual((self.kept_sid(), self.installs()), (None, []))
+        self.assertNotIn('42', json.loads(self.games_config.read_text()).get('games', {}))
+        _, report, _, _ = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', report)
+        self.assertEqual(report['steps'][0]['step'], 'user-sid')
+        self.assertEqual(self.kept_sid(), self.game_record()['user_sid'] + '\n')
+
+    def test_a_changed_machine_id_stops_the_resume_without_writing(self):
+        with patch.object(one_pass, 'write_value', side_effect=OSError(5, 'I/O error')):
+            self.run_detail('12\n1\n1\n1\n')
+        original = user_sid.MACHINE_ID.read_text()
+        self.addCleanup(user_sid.MACHINE_ID.write_text, original)
+        user_sid.MACHINE_ID.write_text('fedcba9876543210' + original[16:])
+        before = self.protected()
+        _, report, output, commands = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual((report['status'], report['stage'], report['reason']), ('stopped', 'user-sid', 'user-sid-changed'))
+        self.assertIn('/etc/machine-id が変わった見込み', output)
+        self.assertEqual((commands, self.kept_sid()), ([], None))
+        self.assertEqual(before, self.protected())
+
+    def test_a_value_already_in_place_is_used_after_the_machine_id_changed(self):
+        with patch.object(one_pass, 'write_value', side_effect=OSError(5, 'I/O error')):
+            self.run_detail('12\n1\n1\n1\n')
+        kept = self.game_record()['user_sid']
+        self.assertEqual(user_sid.write_value(self.game_compat / 'pfx', kept), 'written')  # As if the write had ended.
+        original = user_sid.MACHINE_ID.read_text()
+        self.addCleanup(user_sid.MACHINE_ID.write_text, original)
+        for changed in ('fedcba9876543210' + original[16:], ''):  # Another machine-id, then none at all.
+            with self.subTest(changed=changed[:4]):
+                user_sid.MACHINE_ID.write_text(changed)
+                _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
+                self.assertNotEqual(report.get('reason'), 'user-sid-changed', output)
+                self.assertEqual(self.kept_sid(), kept + '\n')
+        self.assertEqual(report['status'], 'ready-to-launch', report)
+
+    def test_an_unreadable_machine_id_stops_before_the_initialization(self):
+        original = user_sid.MACHINE_ID.read_text()
+        self.addCleanup(user_sid.MACHINE_ID.write_text, original)
+        user_sid.MACHINE_ID.write_text('')
+        _, report, _, commands = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual((report['status'], report['reason']), ('stopped', 'user-sid-machine-id-unreadable'), report)
+        self.assertEqual(commands, [])
+        self.assertFalse(self.game_compat.exists())
+
+    def test_a_record_of_1_3_0_resumes_without_a_sid(self):
+        self.initialize()
+        self.assertEqual(self.game_record()['schema_version'], 1)
+        _, report, _, _ = self.run_detail('12\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', report)
+        self.assertNotIn('user-sid', [step['step'] for step in report['steps']])
+        self.assertIsNone(self.kept_sid())
 
     def test_silent_run_that_installs_nothing_offers_the_interactive_installer(self):
         self.use_installer(DEP['installer'](silent_noop=True))
@@ -785,7 +882,7 @@ class PrefixDllOnePassTests(OnePassTests):
         _, report, output, commands = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual(report['status'], 'ready-to-launch', report)
         self.assertEqual([step['step'] for step in report['steps']],
-                         ['initialize', 'prefix-dll', 'softdenchi-state', 'softdenchi-silent', 'binding-plan', 'binding'])
+                         ['initialize', 'user-sid', 'prefix-dll', 'softdenchi-state', 'softdenchi-silent', 'binding-plan', 'binding'])
         self.assertIn('syswow64に mfc42.dll が入っていなければ入れる', output)
         placed = self.wow64() / 'mfc42.dll'
         self.assertEqual(placed.read_bytes(), DLL_DATA)
@@ -794,8 +891,8 @@ class PrefixDllOnePassTests(OnePassTests):
         self.assertEqual(self.leftovers(), [])
         (saved,) = self.dll_records()
         self.assertEqual((saved['phase'], saved['error'], saved['name']), ('present-verified', None, 'mfc42.dll'))
-        self.assertEqual(report['steps'][1]['record']['record_id'], saved['record_id'])
-        self.assertFalse(report['steps'][1]['plan']['registry_changed'])
+        self.assertEqual(report['steps'][2]['record']['record_id'], saved['record_id'])
+        self.assertFalse(report['steps'][2]['plan']['registry_changed'])
         states = {item['dependency_id']: item['state'] for item in report['steps'][-2]['plan']['dependencies']}
         self.assertEqual(states, {'softdenchi-runtime': 'present-verified', 'mfc42-prefix': 'present-verified'})
         self.assertEqual(len(commands), 2)
@@ -814,7 +911,7 @@ class PrefixDllOnePassTests(OnePassTests):
             (self.f.fixture.source.root / name).write_bytes(data)
         status, report, output, commands = self.run_detail('12\n1\n1\nq\n')
         self.assertEqual((status, report, commands), (0, None, []))
-        self.assertIn('  13) 依存がすべて検証済みなら', output)
+        self.assertIn('  14) 依存がすべて検証済みなら', output)
 
     def test_running_again_skips_the_placed_dll(self):
         self.run_detail('12\n1\n1\n1\n')
@@ -1301,6 +1398,95 @@ class PrefixDllOnePassTests(OnePassTests):
         self.assertEqual(list(self.wow64().iterdir()), [])
         self.assertFalse(self.wow64().with_name('syswow64-moved').joinpath('mfc42.dll').exists())
 
+
+class AddUserSidTests(OnePassTests):
+    """recovery.sh 11: the SID value for a game prepared without one (design: app update 7)."""
+
+    def add_value(self, text):
+        return self.script('recovery', '11\n' + text)
+
+    def expected(self):
+        return user_sid.sid_from(user_sid.machine_prefix(), os.getuid())
+
+    def prepared_by_1_3_0(self):
+        self.initialize()
+        _, report, _, _ = self.run_detail('12\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', report)
+        self.assertIsNone(self.kept_sid())
+
+    def test_the_value_is_added_to_a_game_prepared_by_1_3_0(self):
+        self.prepared_by_1_3_0()
+        record = self.game_record()
+        status, report, output = self.add_value('1\nq\n')
+        self.assertEqual((status, report), (0, None), output)
+        self.assertIn('1. Example [ID 42]（値なし）', output)
+        self.assertIsNone(self.kept_sid())
+        before = self.protected()
+        status, report, output = self.add_value('1\n1\n')
+        self.assertEqual((status, report.get('status'), report.get('value_before')), (2, 'written', 'absent'), report)
+        self.assertEqual(self.kept_sid(), self.expected() + '\n')
+        self.assertIn('書く値（利用者のSID）: ' + self.expected(), output)
+        self.assertIn('prefixの ProfileList', output)
+        self.assertEqual(report['profile_list']['status'], 'read')
+        self.assertEqual(self.game_record(), record)  # The record of 1.3.0 is not rewritten.
+        self.assertEqual(before, self.protected())
+        status, report, output = self.add_value('')
+        self.assertEqual(report['status'], 'nothing-to-write', output)
+
+    def test_a_changed_sid_or_a_bad_file_stops_without_writing(self):
+        import tempfile
+        _, report, _, _ = self.run_detail('12\n1\n1\n1\n')
+        self.assertEqual(report['status'], 'ready-to-launch', report)
+        value = self.game_compat / 'pfx' / user_sid.SID_FILE
+        value.unlink()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        other = Path(folder.name) / 'machine-id'
+        other.write_text('fedcba9876543210\n')
+        with patch.object(user_sid, 'MACHINE_ID', other):
+            _, report, output = self.add_value('1\n1\n')
+        self.assertEqual((report['status'], report['reason']), ('stopped', 'user-sid-changed'), output)
+        self.assertIn('recovery.sh の7', output)
+        self.assertFalse(value.exists())
+        value.write_text('hello')
+        _, report, output = self.add_value('1\n1\n')
+        self.assertIn('1. Example [ID 42]（値のファイルが正しくありません）', output)
+        self.assertEqual((report['status'], report['reason']), ('stopped', 'user-sid-file-invalid'), output)
+        self.assertEqual(value.read_text(), 'hello')
+
+    def test_a_running_game_or_a_root_user_stops_before_writing(self):
+        self.prepared_by_1_3_0()
+        from preparation_processes import ProcessStopCheck
+        with patch.object(ProcessStopCheck, 'check', return_value={'clear_in_view': False}):
+            _, report, output = self.add_value('1\n1\n')
+        self.assertEqual((report['stage'], report['reason']), ('user-sid-write', 'game prefix in use'), output)
+        self.assertIsNone(self.kept_sid())
+        import preparation_common
+        with patch.object(preparation_common, 'root_user', return_value=True):
+            status, report, output = self.add_value('1\n1\n')
+        self.assertEqual((status, report), (1, None))
+        self.assertIn('利用者番号が0（root）です', output)
+        self.assertIsNone(self.kept_sid())
+
+    def test_under_the_lock_an_unfinished_redo_or_a_changed_record_stops(self):
+        self.prepared_by_1_3_0()
+        import preparation_redo
+        with patch.object(preparation_redo, 'unfinished_redo', return_value=True):  # Asked only under the lock.
+            _, report, output = self.add_value('1\n1\n')
+        self.assertEqual((report['stage'], report['reason']), ('user-sid-write', 'redo of this game unfinished; open recovery.sh 7'), output)
+        self.assertIsNone(self.kept_sid())
+        from preparation_store import PrivateStore
+        read, held = PrivateStore.read_record, []
+
+        def changing(store, *args):  # The record read under the lock is not the one listed.
+            found, digest = read(store, *args)
+            return found, '0' * 64 if held and args[0] == one_pass.RECORDS else digest
+        with patch.object(preparation_redo, 'unfinished_redo', side_effect=lambda store, key: held.append(key)), \
+                patch.object(PrivateStore, 'read_record', changing):
+            _, report, output = self.add_value('1\n1\n')
+        self.assertEqual((report['stage'], report['reason']), ('user-sid-write', 'trial record changed'), output)
+        self.assertIsNone(self.kept_sid())
+
 # Only the one-pass tests run here; the inherited fixtures' own tests run in their modules.
 for _name in dir(GAME['GamePrefixTests']):
     if _name.startswith('test_') and _name not in OnePassTests.__dict__:
@@ -1309,6 +1495,9 @@ for _name in dir(GAME['GamePrefixTests']):
 for _name in dir(OnePassTests):
     if _name.startswith('test_') and _name not in PrefixDllOnePassTests.__dict__:
         setattr(PrefixDllOnePassTests, _name, None)
+for _name in dir(OnePassTests):
+    if _name.startswith('test_') and _name not in AddUserSidTests.__dict__:
+        setattr(AddUserSidTests, _name, None)
 
 
 if __name__ == '__main__':

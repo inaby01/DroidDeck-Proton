@@ -15,6 +15,8 @@ FIX = runpy.run_path(str(HERE / "test_preparation_installation.py"))
 import preparation_selection as selection
 from preparation_common import Invalid
 
+setUpModule = FIX['as_ordinary_user']  # As an ordinary user with a machine-id of its own (also as UID 0).
+
 
 class SelectionTests(unittest.TestCase):
     def setUp(self):

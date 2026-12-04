@@ -34,6 +34,8 @@ from preparation_common import (
     Invalid,
     app_id,
     fields,
+    pidfd_open,
+    pidfd_send_signal,
     regular_open,
     require,
     safe_path,
@@ -256,8 +258,9 @@ def signal_proxies(compatdata, targets, proc_root, sender=None, log=None, scope=
     """
     log = [] if log is None else log
     detail = {} if detail is None else detail
-    open_pidfd, send = getattr(os, "pidfd_open", None), getattr(signal, "pidfd_send_signal", None)
-    require(sender is not None or (callable(open_pidfd) and callable(send)), "pidfd API unavailable")
+    # Python's pidfd calls answer ENOSYS without proot; glibc's are tried then (preparation_common).
+    require(sender is not None or (callable(getattr(os, "pidfd_open", None)) and
+                                   callable(getattr(signal, "pidfd_send_signal", None))), "pidfd API unavailable")
     batch = sorted(targets, key=lambda key: key[1])
     descriptors = {}
 
@@ -279,7 +282,7 @@ def signal_proxies(compatdata, targets, proc_root, sender=None, log=None, scope=
     try:
         if sender is None:
             for key in batch:
-                descriptors[key] = open_pidfd(key[0], 0)
+                descriptors[key] = pidfd_open(key[0])
         first, second = inventory_processes(compatdata, proc_root), inventory_processes(compatdata, proc_root)
         require(proxy_stop_targets(first, second, scope) == batch, "stop candidates changed")
         confirmed = {(p["pid"], p["started"]): p for p in second["processes"] if (p["pid"], p["started"]) in batch}
@@ -332,7 +335,7 @@ def signal_proxies(compatdata, targets, proc_root, sender=None, log=None, scope=
                 revalidated = {}
             try:
                 if sender is None:
-                    send(descriptors[key], signal.SIGTERM, None, 0)
+                    pidfd_send_signal(descriptors[key], signal.SIGTERM)
                 else:
                     sender(key)
             except ProcessLookupError:
@@ -1510,12 +1513,21 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
         stage = "dependency-plan"
         plan = refresh()
         _print_plan(plan, output, selection._text)
+        # Wine starts here outside a preparation: the kept SID value, and without proot a value the Proton
+        # reads (design: app update 7). Checked again under the lock before Wine starts.
+        from preparation_user_sid import launch_blockers, print_notes
+
+        def sid_blockers():
+            return launch_blockers(record, plan.recheck.compatdata / "pfx", _tool_directory(plan.recheck), environment)
+        blockers = [*plan.blockers, *sid_blockers()]
         report = {"mode": "managed-dependency-installation-result", "scope": SCOPE, "plan": plan.summary(),
                   "runtime_drift": list(plan.recheck.runtime.drift),
                   "preparation_complete": False, "binding_written": False}
-        if plan.blockers:
-            for blocker in plan.blockers:
+        if blockers:
+            report["plan"]["blockers"] = sorted(blockers)
+            for blocker in blockers:
                 print("停止理由: " + selection._text(blocker), file=output)
+            print_notes(blockers, output)
             print("変更せずに結果を保存します。", file=output)
             report["writes"] = []
         else:
@@ -1529,6 +1541,7 @@ def interactive_dependency_install(directory, renderer, config, *, input_stream=
             lock = hashlib.sha256(str(plan.recheck.compatdata).encode()).hexdigest()
             with PrivateStore(management) as store, store.locked(lock), droiddeck_lock(settings):
                 require(not unfinished_redo(store, record["app_id"]), "redo of this game unfinished; open recovery.sh 7")
+                require(not sid_blockers(), "user SID value changed")
                 session = DependencyInstallSession(plan, store, refresh, plan.digest, ProcessStopCheck(plan.recheck.compatdata))
                 session.start_gui_check()
                 print("winverの画面が出たら、内容を確認して閉じてください。", file=output, flush=True)

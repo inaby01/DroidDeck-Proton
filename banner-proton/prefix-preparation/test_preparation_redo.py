@@ -12,6 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BATCH = runpy.run_path(str(HERE / 'test_preparation_batch.py'))
+setUpModule = BATCH['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 UPDATE = BATCH['UPDATE']
 ONE = BATCH['ONE']
 import preparation_batch as batch
@@ -424,7 +425,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
         _, _, output = self.redo('y\nq\n')
         self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
         self.assertFalse(os.path.lexists(leftover))
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.3.0')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.0')
 
     def test_the_marker_is_claimed_before_a_leftover_removal_and_never_without_the_answer(self):
         self.initialize()
@@ -447,7 +448,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
             raise OSError('power lost')
         with unittest.mock.patch.object(redo, '_remove_tree', side_effect=stops):
             self.redo('y\nq\n')
-        self.assertEqual(seen, ['1.3.0'])
+        self.assertEqual(seen, ['1.4.0'])
 
     def test_an_incomplete_removal_keeps_the_hidden_leftover_and_the_game_is_new(self):
         self.initialize()

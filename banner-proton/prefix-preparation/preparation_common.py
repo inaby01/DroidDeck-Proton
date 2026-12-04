@@ -7,7 +7,7 @@ import re
 import stat
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 MAX_JSON = 1024 * 1024
 MAX_REPORT = 1024 * 1024
 MAX_DEPTH = 16
@@ -172,3 +172,156 @@ def load_json(path):
     except (ValueError, UnicodeError, RecursionError) as error:
         raise Invalid("invalid or excessive JSON") from error
     return value, hashlib.sha256(raw).hexdigest()
+
+
+# DroidDeck's run without proot ("NativeGuest", design: app update 8). Its hook reports getuid() as 0
+# and stat owners as 0, while fstat (not hooked) reports the real owner. Every change below works only
+# when DDNATV_ROOT is set; under proot nothing changes.
+GUEST_LOADERS = ("/lib/ld-linux-aarch64.so.1", "/usr/lib/ld-linux-aarch64.so.1")
+NATIVE_HOOK = "/usr/lib/libddnatv-hook.so"
+_KERNEL_FSTAT = os.fstat
+_KERNEL_STAT = os.stat
+_OWNER_VIEW = []
+
+
+def without_proot(environment=None):
+    return "DDNATV_ROOT" in (os.environ if environment is None else environment)
+
+
+def root_user():
+    """getuid() is 0: without proot, or a fake root under proot (sudo, su, pkexec)."""
+    return os.getuid() == 0
+
+
+def kernel_fstat(descriptor):
+    """fstat as the kernel answers it, never adjusted: /proc owners are compared with this."""
+    return _KERNEL_FSTAT(descriptor)
+
+
+def _adjusted(result, real, shown):
+    cls, (values, extra) = result.__reduce__()
+    values = list(values)
+    if values[4] == real[0]:
+        values[4] = shown[0]
+    if values[5] == real[1]:
+        values[5] = shown[1]
+    return cls(values, extra)
+
+
+def adjust_owner_view(environment=None):
+    """Without proot, make fstat report the owners stat reports (the hook's view): the real uid and gid
+    become getuid() and getgid(). Done once, at the start of a script, and only when DDNATV_ROOT is
+    set and getresuid() differs from getuid(). Returns whether the view is adjusted."""
+    if _OWNER_VIEW:
+        return True
+    if not without_proot(environment):
+        return False
+    real, shown = (os.getresuid()[0], os.getresgid()[0]), (os.getuid(), os.getgid())
+    if real[0] == shown[0]:
+        return False
+
+    def fstat(descriptor):
+        return _adjusted(_KERNEL_FSTAT(descriptor), real, shown)
+
+    def stat_(path, *arguments, **keywords):
+        result = _KERNEL_STAT(path, *arguments, **keywords)
+        return _adjusted(result, real, shown) if isinstance(path, int) else result
+
+    os.fstat, os.stat = fstat, stat_
+    _OWNER_VIEW.append((real, shown))
+    return True
+
+
+def proc_entry_owner(directory_fd):
+    """The owner of an opened /proc entry as the kernel reports it."""
+    return kernel_fstat(directory_fd).st_uid
+
+
+def loader_identities(environment=None):
+    """The guest loaders' stats when running without proot (every process stats as one of them), else None."""
+    environment = os.environ if environment is None else environment
+    if not without_proot(environment):
+        return None
+    found = []
+    for path in (*GUEST_LOADERS, environment.get("DDNATV_EXEC", "")):
+        if path:
+            try:
+                found.append(os.stat(path))
+            except OSError:
+                continue
+    return found
+
+
+def process_executable_id(directory_fd, loaders=None):
+    """``device:inode`` of a /proc entry's program, or None when it cannot be known. Without proot
+    (``loaders`` given) ``exe`` stats as the loader; the program is the path its readlink names, and a
+    path that is a loader itself is not known, nor is any program when no loader could be read."""
+    if loaders is not None and not loaders:
+        return None
+    try:
+        if loaders is None:
+            info = os.stat("exe", dir_fd=directory_fd)
+        else:
+            info = os.stat(os.readlink("exe", dir_fd=directory_fd))
+            if any(os.path.samestat(info, loader) for loader in loaders):
+                return None
+    except OSError:
+        return None
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def _glibc(name, argtypes):
+    import ctypes
+    try:
+        function = getattr(ctypes.CDLL(None, use_errno=True), name)
+    except (OSError, AttributeError):
+        return None, ctypes
+    function.argtypes = argtypes(ctypes)
+    function.restype = ctypes.c_int
+    return function, ctypes
+
+
+def _glibc_call(name, argtypes, arguments, error):
+    function, ctypes = _glibc(name, argtypes)
+    if function is None:
+        raise error
+    result = function(*arguments)
+    if result < 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+    return result
+
+
+def pidfd_open(pid):
+    """os.pidfd_open; glibc's only when Python's answers ENOSYS (without proot, the hook does)."""
+    import errno
+    try:
+        return os.pidfd_open(pid, 0)
+    except OSError as error:
+        if error.errno != errno.ENOSYS:
+            raise
+        return _glibc_call("pidfd_open", lambda c: (c.c_int, c.c_uint), (pid, 0), error)
+
+
+def pidfd_send_signal(descriptor, signum):
+    """signal.pidfd_send_signal; glibc's only when Python's answers ENOSYS."""
+    import errno
+    import signal
+    try:
+        signal.pidfd_send_signal(descriptor, signum, None, 0)
+    except OSError as error:
+        if error.errno != errno.ENOSYS:
+            raise
+        _glibc_call("pidfd_send_signal", lambda c: (c.c_int, c.c_int, c.c_void_p, c.c_uint),
+                    (descriptor, signum, None, 0), error)
+
+
+def guest_path(value, environment=None):
+    """A path the runtime gave as the host sees it, as seen inside the runtime: without proot, a value
+    under DDNATV_ROOT loses that part. Anything else is returned unchanged."""
+    environment = os.environ if environment is None else environment
+    root = environment.get("DDNATV_ROOT", "") if without_proot(environment) else ""
+    root = root.rstrip("/")
+    if root and type(value) is str and value.startswith(root + "/"):
+        return value[len(root):]
+    return value

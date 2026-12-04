@@ -33,10 +33,11 @@ class DiagnoseTests(unittest.TestCase):
         (self.work / "share").mkdir(mode=0o700)
         (self.work / "home").mkdir(mode=0o700)
 
-    def run_diagnose(self, environment=None):
+    def run_diagnose(self, environment=None, answer=""):
         output = io.StringIO()
         status, saved = interactive_diagnose(self.work / "share", None, {"runtime_reference": self.reference},
-                                             output_stream=output, environment=environment or self.environment,
+                                             input_stream=io.StringIO(answer), output_stream=output,
+                                             environment=environment or self.environment,
                                              home=self.work / "home", runtime_root=self.root)
         report = json.loads(Path(saved).read_text()) if saved else None
         return status, output.getvalue(), report
@@ -50,6 +51,40 @@ class DiagnoseTests(unittest.TestCase):
         self.assertFalse(report["writes_other_than_result"])
         self.assertNotIn("DUMMY_PROTOCOL_SECRET", json.dumps(report))
         self.assertNotIn(str(self.root), json.dumps(report))
+
+    def test_a_backup_before_running_without_proot_needs_its_own_word(self):
+        import preparation_native_backup as backup
+        status, text, report = self.run_diagnose(answer="y\n")
+        self.assertEqual(status, 2)
+        self.assertIn("控えを作る場合は backup と入力してください", text)
+        self.assertNotIn("native_backup", report)
+        self.assertFalse((self.work / "share" / backup.BACKUP_ROOT).exists())
+        (self.root / ".version").write_text("1.0")  # As DroidDeck's runtime has (a missing one is incomplete).
+        with patch("preparation_common.root_user", return_value=False):
+            _, text, report = self.run_diagnose(answer="backup\n")
+            _, _, again = self.run_diagnose(answer="backup\n")
+        found = report["native_backup"]
+        self.assertEqual(found["status"], "saved", text)
+        self.assertTrue(report["writes_other_than_result"])
+        self.assertIn("控えを作りました: " + backup.BACKUP_ROOT + "/" + found["name"], text)
+        self.assertIn("ハッシュ（manifest.json の SHA-256）: " + found["manifest_sha256"], text)
+        # No added-games list here: the descriptors are not backed up, and the backup says it is incomplete.
+        self.assertEqual(found["summary"]["incomplete"], ["descriptors-unreadable-registrations"])
+        self.assertIn("ProgramData の記述子: 登録の一覧を読めないため、控えていません", text)
+        self.assertIn("不完全な控えです。読めなかったもの: descriptors-unreadable-registrations", text)
+        self.assertEqual(backup.listed(self.work / "share"), sorted([found["name"], again["native_backup"]["name"]]))
+        self.assertEqual(backup.load(self.work / "share", self.work / "home", found["name"])[1], found["manifest_sha256"])
+        self.assertNotIn(str(self.root), json.dumps(report))
+        (self.root / backup.NATIVE_CONF).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / backup.NATIVE_CONF).write_text("\n")
+        with patch("preparation_common.root_user", return_value=False):
+            _, text, report = self.run_diagnose(answer="backup\n")
+        self.assertEqual(report["native_backup"], {"status": "refused", "reason": "native-rewrite-present"})
+        self.assertFalse(report["writes_other_than_result"])
+        self.assertIn("控えは作りません", text)
+        _, _, report = self.run_diagnose(environment={**self.environment, "DDNATV_ROOT": "/data/x"}, answer="backup\n")
+        self.assertEqual(report["native_backup"]["reason"], "without-proot")
+        self.assertEqual(len(backup.listed(self.work / "share")), 2)
 
     def test_a_changed_script_is_named_as_a_difference_and_the_tool_check_passes(self):
         name = "usr/local/bin/droiddeck-proton-run"
@@ -159,7 +194,7 @@ class DiagnoseTests(unittest.TestCase):
                 directory.chmod(0o777 if directory == self.work / "share" else 0o700)  # The shared folder refuses.
                 output = io.StringIO()
                 status, saved = interactive_diagnose(directory, None, {"runtime_reference": self.reference},
-                                                     output_stream=output, environment=self.environment,
+                                                     input_stream=io.StringIO(), output_stream=output, environment=self.environment,
                                                      home=self.work / "home", runtime_root=self.root)
                 self.assertEqual(status, 2, output.getvalue())
                 # Not into Steam's real folder; the private folder below home stays usable.
@@ -175,7 +210,7 @@ class DiagnoseTests(unittest.TestCase):
         (self.work / "linked-home").symlink_to(self.work / "home")
         output = io.StringIO()
         status, saved = interactive_diagnose(self.work / "share", None, {"runtime_reference": self.reference},
-                                             output_stream=output, environment=self.environment,
+                                             input_stream=io.StringIO(), output_stream=output, environment=self.environment,
                                              home=self.work / "linked-home", runtime_root=self.root)
         self.assertEqual((status, saved), (1, None))
         self.assertIn("ホームのフォルダーを確かめられないため", output.getvalue())

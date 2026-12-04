@@ -18,7 +18,15 @@ import secrets
 import stat
 from pathlib import Path
 
-from preparation_common import VERSION, Invalid, fields, require, safe_path
+from preparation_common import (
+    VERSION,
+    Invalid,
+    fields,
+    proc_entry_owner,
+    require,
+    safe_path,
+    without_proot,
+)
 
 RECORDS = "installer-logs"
 LOG_BUDGET = 16 * 1024 * 1024  # Added to the pre-install capacity check of the work directory.
@@ -197,6 +205,14 @@ def open_log(store, install_id, app_id, home):
         return None, digest
 
 
+def _entry_owner(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return proc_entry_owner(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _writers(identity, proc_root):
     """Processes of this user, other than the tool, holding the log file open (read-only /proc scan)."""
     remaining, unreadable = 0, 0
@@ -205,12 +221,20 @@ def _writers(identity, proc_root):
         names = [name for name in os.listdir(proc_root) if name.isdigit()]
     except OSError:
         return 0, 1
+    owner = None
+    if without_proot():
+        # The hook reports every stat owner and getuid() as 0; compare the kernel's owners instead.
+        try:
+            owner = _entry_owner(Path(proc_root) / str(own))
+        except OSError:
+            return 0, 1
     for name in names:
         if int(name) == own:
             continue
         base = Path(proc_root) / name
         try:
-            if os.stat(base, follow_symlinks=False).st_uid != os.getuid():
+            if (os.stat(base, follow_symlinks=False).st_uid != os.getuid() if owner is None
+                    else _entry_owner(base) != owner):
                 continue
             descriptors = os.listdir(base / "fd")
         except FileNotFoundError:

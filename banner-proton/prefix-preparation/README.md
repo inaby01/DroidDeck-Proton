@@ -12,7 +12,7 @@ game's own entries in DroidDeck's three settings files (with backups), the remov
 prefix (`recovery.sh` 7 only), and the removal or in-place replacement of a preparation Proton
 (`recovery.sh` 10 only); existing prefixes are never adopted.
 
-Current version: 1.3.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 1.4.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -21,6 +21,7 @@ SHA-512) first, and every result JSON carries them as `bundle_identity`.
 - [The four scripts](#the-four-scripts)
 - [DroidDeck differences](#droiddeck-differences)
 - [Before updating DroidDeck](#before-updating-droiddeck)
+- [Running without proot (recovery.sh 11-13)](#running-without-proot-recoverysh-11-13)
 - [Replacing an earlier tool version](#replacing-an-earlier-tool-version)
 - [What a preparation does](#what-a-preparation-does)
 - [Moving games to a new Proton and reverting](#moving-games-to-a-new-proton-and-reverting)
@@ -65,6 +66,9 @@ prefix DLLs) are read from the folder the script is in.
 8. Bring an assignment back to one preparation slot (see below).
 9. Accept a changed game EXE or registration name (see below).
 10. Delete, replace or tidy up preparation Protons (see below).
+11. Write the user SID value of a prepared game that has none (see "Running without proot").
+12. Put links and the loader files' modes back from a backup made by `diagnose.sh`.
+13. Put `user.wine.sd` and modes under `ProgramData` back from such a backup.
 
 Operational notes:
 
@@ -240,6 +244,73 @@ part that cannot be read is "not decided", never "none", and stops the update.
   folder does not pass the path checks (for example a link on its path), the rest is still measured and saved
   (never into where the folder really is), and the result lists it under `unchecked_folders`.
 
+## Running without proot (recovery.sh 11-13)
+
+DroidDeck 0.7.11 can run a game without proot ("proot なしで実行"; `DDNATV_ROOT` is set). There
+`getuid()` is 0, so the user SID Wine uses (`S-1-5-21-<machine-id>-<uid>-1000`) cannot be computed.
+DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real ones. Only when
+`DDNATV_ROOT` is set, the scripts:
+
+- make `fstat` report the owners `stat` reports (once, at the start, when `getresuid()` differs from
+  `getuid()`), and compare `/proc` owners with the kernel's `fstat`, as before;
+- take a process's program from the `exe` link's target (every `exe` stats as the loader; a loader
+  itself is not known, and no program is known when no loader could be read);
+- drop `DDNATV_ROOT` from the front of the script folder and the inherited `LD_PRELOAD`, and leave
+  the hook (`/usr/lib/libddnatv-hook.so`) out of the latter;
+- read the added-games list under `/data/user/0` through `/data/data` when the former is that link;
+- use glibc's `pidfd_open`/`pidfd_send_signal` when Python's answer `ENOSYS`.
+
+- Preparing new games (`prepare.sh`, `recovery.sh` 1 and 4) and the writes that need preparing
+  again afterwards (`recovery.sh` 7 and 10), 11, 12 and 13 run only under proot as an ordinary
+  user. Without proot, or as user ID 0, they say so and change nothing.
+- A preparation (one pass and `recovery.sh` 4) computes the SID before the initialization, keeps it
+  in the initialization record (`user_sid`) and writes it to the prefix as `pfx/.softdenchi-user-sid`.
+  A preparation Proton that ships `softdenchi_user_sid_support` uses that value when it runs
+  without proot. `recovery.sh` 11 adds the value to a game prepared without one (1.3.0 and
+  earlier); it does not rewrite the record, and it stops when the SID differs from the one the
+  record keeps or the file is not absent. `prepare.sh` shows the value for each game it prepares
+  or resumes, and a run stops for a game whose SID changed after that screen; a resumed record
+  whose SID is no longer the current one, without the value in the prefix, is listed as not done.
+- Moving or reverting a game (`prepare.sh`, `recovery.sh` 2 and 3) and repairing an assignment
+  (8) refuse, without proot, a Proton that does not read the value; any of them refuse when the
+  value the record keeps is not in the prefix. Under proot, moving to such a Proton when the
+  prefix's value differs from the current SID is said before the confirmation (the game then
+  starts with the current SID). `recovery.sh` 5 also needs the value
+  without proot, since it starts the game's Wine.
+- `status.sh` shows how it runs (under proot or not, user ID) and, per game, the value against the
+  current SID and the record, the marker the Proton leaves in a prefix it created without proot
+  (`pfx/.softdenchi-created-without-proot`), and whether the assigned Proton reads the value.
+
+Turning the option on lets DroidDeck rewrite the runtime once (`NativeGuest.prepare`, 0.7.11): every
+absolute link in the runtime becomes relative, except targets under `/proc /dev /sys /sdcard /storage
+/data /system /vendor /apex /system_ext /product /odm /linkerconfig /mnt`, and `ld.so` and
+`libc.so.6` are replaced by patched copies with wider modes. Nothing undoes this when it is turned
+off. A game start without proot also lets `heal_shared_data` remove `user.wine.sd` whose owner is
+not the SID it computes there (user ID 0), and widen modes, under `ProgramData`.
+
+- `diagnose.sh` offers, at its end and only when `backup` is typed, a backup of what the option
+  rewrites: those links, the loader files (copies and modes), `zenity` of each slot, `dosdevices`
+  of every library, and `user.wine.sd` with modes under `ProgramData` of the registered games. It
+  is a new folder `native-backups/native-backup-<time>-<hex>` next to the script (shared storage),
+  never overwritten, named on screen with the SHA-256 of its `manifest.json`. That digest is also
+  kept below home (`.local/state/droiddeck-prefix-preparation/native-backups/`); 12 and 13 use a
+  backup only when its manifest still has it. What could not be read is listed, and such a backup
+  is shown as incomplete (as is one whose runtime version could not be read). It is refused without
+  proot, as user ID 0, or when DroidDeck's markers of the rewrite are present; an answer that
+  cannot be read makes no backup.
+- `recovery.sh` 12 removes DroidDeck's marker `etc/droiddeck/native-symlinks` first (stops, with
+  nothing put back, when it cannot), then puts back each link whose current relative target names the same place as the
+  backup's, and the modes of loader files whose content still equals the backup. With another
+  runtime version it puts back only links under `root/`. 13 puts back each `user.wine.sd` that is
+  missing (adding the owner's write bit for the write, as DroidDeck does when it removes one), and
+  the mode; another value is left and named. It opens the prefix down to `ProgramData` one folder
+  at a time without following a link. A game with any item not put back should not be started.
+  Both refuse without proot or as user ID 0, show what they would do, ask, and under the store lock
+  check that no game prefix is in use (12: every library's `compatdata`; 13: the backup's games)
+  and write; an error in one item is named and the rest goes on. Links are replaced through a
+  new link and a rename; no item is created. The result JSON keeps the counts and up to 1000 items
+  that are not as expected; the screen lists them all.
+
 ## Replacing an earlier tool version
 
 - Put the new folder next to the old one, with the same payload archive and assets (without them
@@ -251,7 +322,8 @@ part that cannot be read is "not decided", never "none", and stops the update.
   older than the writer only reads, and it cannot read every record a newer one writes (1.1.0 does
   not read 1.2.0's initialization records with a prefix marker, or repair notes), so its status
   screen may be wrong. A confirmation that would be the first write of a newer version says so.
-  1.3.0 writes the same records as 1.2.0; after its first write 1.2.0 only reads.
+  1.3.0 writes the same records as 1.2.0; after its first write 1.2.0 only reads. 1.4.0 writes
+  initialization records of version 2 (with `user_sid`), which 1.3.0 and earlier do not read.
 
 ## What a preparation does
 

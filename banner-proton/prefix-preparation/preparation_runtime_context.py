@@ -15,7 +15,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from preparation_assets import digest_json
-from preparation_common import read_bytes, require, safe_path
+from preparation_common import (
+    NATIVE_HOOK,
+    guest_path,
+    read_bytes,
+    require,
+    safe_path,
+    without_proot,
+)
 from preparation_runtime import ROLES, SOURCES, inspect_runtime
 
 PARENT_KEYS = frozenset(("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS",
@@ -228,8 +235,13 @@ def plan_runtime_environment(root, audited_report, parent_environment=None):
     libraries = measured_libraries(fresh)
     input_library, session_library, audit_library = (str(root / libraries[role][0]) for role in ROLES)
     inherited = parent.get("LD_PRELOAD","")
-    require(type(inherited) is str and (not inherited or set(inherited.split(":")) <= {input_library,session_library}),
-            "unknown inherited preload")
+    require(type(inherited) is str, "unknown inherited preload")
+    items = inherited.split(":") if inherited else []
+    if without_proot(parent):
+        # Without proot the runtime names host paths and adds its hook, which re-adds itself in
+        # every child (design: app update 8). What is passed on stays the same.
+        items = [item for item in (guest_path(item, parent) for item in items) if item != NATIVE_HOOK]
+    require(set(items) <= {input_library,session_library}, "unknown inherited preload")
     inherited_audit = parent.get("LD_AUDIT","")
     require(not inherited_audit or selected.get("PROOT_FP_KEY") and inherited_audit == audit_library, "unknown inherited audit hook")
     # Match fixed wrapper prepending order, without forwarding arbitrary loader inputs.

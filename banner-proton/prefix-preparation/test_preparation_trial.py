@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 BASE = runpy.run_path(str(HERE / 'test_preparation_static_placement.py'))
+setUpModule = BASE['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 import preparation_dependency_install as dependency
 import preparation_execution as execution
 import preparation_game_prefix as game

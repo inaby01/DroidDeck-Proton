@@ -1,5 +1,9 @@
 """Read-only Linux proc observations, scoped to the proc directory owner of self.
 
+Owners are compared by the kernel's fstat of the /proc entries (never the adjusted view, see
+preparation_common.adjust_owner_view). Without proot ``exe`` stats as the loader; the program is
+then the path its readlink names (preparation_common.process_executable_id).
+
 Absence in this view is not proof about other UIDs/namespaces or Android/proot.
 No signals are sent. Only prefix-related environment values are interpreted.
 """
@@ -10,7 +14,13 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from preparation_common import require, safe_path
+from preparation_common import (
+    loader_identities,
+    proc_entry_owner,
+    process_executable_id,
+    require,
+    safe_path,
+)
 
 MAX_PROCESSES = 32768
 MAX_ENVIRON = 1024 * 1024
@@ -55,7 +65,7 @@ def process_parents(proc_root=Path("/proc")):
     try:
         own_fd = os.open(str(os.getpid()), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         try:
-            owner = os.fstat(own_fd).st_uid
+            owner = proc_entry_owner(own_fd)
         finally:
             os.close(own_fd)
         with os.scandir(root_fd) as entries:
@@ -66,7 +76,7 @@ def process_parents(proc_root=Path("/proc")):
                 descriptor = None
                 try:
                     descriptor = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-                    if os.fstat(descriptor).st_uid == owner:
+                    if proc_entry_owner(descriptor) == owner:
                         _, parent, started = _parent_identity(_read(descriptor, "stat", 8192), entry.name)
                         result[int(entry.name)] = (parent, started)
                 except (OSError, ValueError, UnicodeError):
@@ -125,7 +135,7 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
     try:
         own_fd = os.open(str(os.getpid()), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         try:
-            owner = os.fstat(own_fd).st_uid
+            owner = proc_entry_owner(own_fd)
         finally:
             os.close(own_fd)
         with os.scandir(root_fd) as entries:
@@ -138,7 +148,7 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
                 try:
                     descriptor = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
                     stage = "pid-owner"
-                    if os.fstat(descriptor).st_uid != owner:
+                    if proc_entry_owner(descriptor) != owner:
                         continue
                     inspected += 1
                     stage = "stat-before"
@@ -196,7 +206,7 @@ def observe_slot_users(slot_root, proc_root=Path("/proc")):
     try:
         own_fd = os.open(str(os.getpid()), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         try:
-            owner = os.fstat(own_fd).st_uid
+            owner = proc_entry_owner(own_fd)
         finally:
             os.close(own_fd)
         with os.scandir(root_fd) as entries:
@@ -207,7 +217,7 @@ def observe_slot_users(slot_root, proc_root=Path("/proc")):
                 descriptor = None
                 try:
                     descriptor = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-                    if os.fstat(descriptor).st_uid != owner:
+                    if proc_entry_owner(descriptor) != owner:
                         continue
                     inspected += 1
                     if _identity(_read(descriptor, "stat", 8192), entry.name)[0] in ("Z", "X"):
@@ -290,11 +300,12 @@ def inventory_processes(compatdata, proc_root=Path("/proc")):
     """
     compatdata, proc_root = safe_path(compatdata), safe_path(proc_root)
     processes, unreadable, unreadable_pids = [], 0, []
+    loaders = loader_identities()
     root_fd = os.open(proc_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         own_fd = os.open(str(os.getpid()), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         try:
-            owner = os.fstat(own_fd).st_uid
+            owner = proc_entry_owner(own_fd)
         finally:
             os.close(own_fd)
         with os.scandir(root_fd) as entries:
@@ -305,7 +316,7 @@ def inventory_processes(compatdata, proc_root=Path("/proc")):
                 descriptor = None
                 try:
                     descriptor = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-                    if os.fstat(descriptor).st_uid != owner:
+                    if proc_entry_owner(descriptor) != owner:
                         continue
                     before = _parent_identity(_read(descriptor, "stat", 8192), entry.name)
                     if before[0] in ("Z", "X"):
@@ -313,11 +324,7 @@ def inventory_processes(compatdata, proc_root=Path("/proc")):
                     any_match, consistent = _prefix_fields(_read(descriptor, "environ", MAX_ENVIRON), compatdata)
                     if not any_match:
                         continue
-                    try:
-                        exe = os.stat("exe", dir_fd=descriptor)
-                        executable_id = f"{exe.st_dev}:{exe.st_ino}"
-                    except OSError:
-                        executable_id = None
+                    executable_id = process_executable_id(descriptor, loaders)
                     argv0 = _read(descriptor, "cmdline", MAX_ARGV0 * 4).split(b"\0", 1)[0]
                     after = _parent_identity(_read(descriptor, "stat", 8192), entry.name)
                     if after[2] != before[2] or after[0] in ("Z", "X") or not argv0 or len(argv0) > MAX_ARGV0:

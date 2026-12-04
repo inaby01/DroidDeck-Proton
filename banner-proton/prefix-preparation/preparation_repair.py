@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 
 from preparation_common import VERSION, Invalid, require, safe_path
+from preparation_user_sid import print_notes as print_sid_notes
+from preparation_user_sid import sid_changes
 
 MODE = "repair-result"
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
@@ -200,12 +202,16 @@ def _to_bundle(screen, chosen, placed):
         for blocker in blockers:
             print("停止理由: " + text(blocker), file=output)
         _cleanup_note(blockers, output)
+        print_sid_notes(blockers, output)
         print("そろえ直しません。変更せずに結果を保存します。", file=output)
         return result
     files = plan.binding.before
     targets, planned = target_items(files, key), _unfinished_ids(chosen["items"])
     previous = previous_slot(files, key, placed, screen.bundle)
     _notice(screen, chosen, files, screen.bundle)
+    result["user_sid_changes"] = sid_changes(plan.base.compatdata / "pfx",
+                                             screen.steam / "compatibilitytools.d" / screen.bundle, screen.environment)
+    print_sid_notes(blockers, output, result["user_sid_changes"])
     print("変更予定: " + text(", ".join(summary["binding"]["planned_files"]) or "設定の変更なし（記録だけを残します）"), file=output)
     print(FIRST_LAUNCH_NOTE, file=output)
     if plan.base.runtime.drift:
@@ -243,7 +249,8 @@ def _to_other(screen, chosen, target_dir, saved, placed_record, previous_slots):
     key, record, output, text = chosen["app_id"], chosen["record"], screen.output, screen.text
     found = check_return(record=record, record_sha256=chosen["digest"], config=screen.config, source=screen.source,
                          games=screen.games, steam=screen.steam, settings=screen.settings, home=screen.home,
-                         target_dir=target_dir, saved=saved, previous_slots=previous_slots, proc_root=screen.proc_root)
+                         target_dir=target_dir, saved=saved, previous_slots=previous_slots, proc_root=screen.proc_root,
+                         environment=screen.environment)
     result = {"to": target_dir, "blockers": found.blockers, "dependencies": found.dependencies,
               "dependencies_unreadable": found.dependencies_unreadable, "caches_to_move": len(found.caches),
               "binding_written": False}
@@ -257,11 +264,14 @@ def _to_other(screen, chosen, target_dir, saved, placed_record, previous_slots):
         for blocker in found.blockers:
             print("停止理由: " + text(blocker), file=output)
         _cleanup_note(found.blockers, output)
+        print_sid_notes(found.blockers, output)
         print("そろえ直しません。変更せずに結果を保存します。", file=output)
         return result
     files = found.plan.before
     targets, planned = target_items(files, key), _unfinished_ids(chosen["items"])
     _notice(screen, chosen, files, target_dir)
+    result["user_sid_changes"] = found.sid_change
+    print_sid_notes(found.blockers, output, found.sid_change)
     print("依存（DLL・ソフト電池）の判定は条件にしません（prefixの中は変えません）。", file=output)
     print(f"このProtonのPythonキャッシュ（{len(found.caches)}か所）をツールの私有の場所へ移します。"
           "割り当てが途中で止まっても、移したキャッシュは移したままです（次の起動で作り直されます）。", file=output)

@@ -23,6 +23,8 @@ from preparation_binding import (
 )
 from preparation_common import MAX_JSON, VERSION, Invalid, app_id, fields, require
 from preparation_slot_manifest import SLOT_PREFIX, placed_slots, slot_name
+from preparation_user_sid import print_notes as print_sid_notes
+from preparation_user_sid import sid_changes
 from preparation_vdf import Document
 
 NOTES = "binding-notes"
@@ -523,6 +525,9 @@ def plan_move(*, record, digest, decision, roots, config, directory, renderer, s
         blockers.append("prefix-version-differs")
     from preparation_slot_removal import add_blocker
     add_blocker(blockers, home, plan.base.customization.directory)
+    from preparation_user_sid import assignment_blockers
+    blockers.extend(assignment_blockers(record, plan.base.compatdata / "pfx",
+                                        steam / "compatibilitytools.d" / plan.base.customization.directory, environment))
     return plan, refresh, blockers
 
 
@@ -621,12 +626,16 @@ def interactive_move(directory, renderer, config, *, input_stream=None, output_s
                     print("停止理由: " + selection._text(blocker), file=output)
                 if "prefix-version-differs" in blockers:
                     print("このProtonはprefixの版を変えます。今の版では移せません。", file=output)
+                print_sid_notes(blockers, output)
                 from preparation_slot_removal import BLOCKER, UNFINISHED_TEXT
                 if BLOCKER in blockers:
                     print(UNFINISHED_TEXT, file=output)
                 print("移しません。変更せずに結果を保存します。", file=output)
                 report["writes"] = []
             else:
+                sid_change = sid_changes(plan.base.compatdata / "pfx", steam / "compatibilitytools.d" / target, environment)
+                print_sid_notes(blockers, output, sid_change)
+                report["user_sid_changes"] = sid_change
                 print("変更予定: " + selection._text(", ".join(summary["binding"]["planned_files"]) or "なし") +
                       f"（他ゲームの保留選択 {summary['binding']['other_pending_count']}件は変更しません）", file=output)
                 print("DroidDeckの画面での切り替えと、同期のコマンドは要りません。", file=output)
@@ -842,7 +851,7 @@ def move_caches(store, root, plan_caches, binding_id, record, record_hash):
 
 
 def check_return(*, record, record_sha256, config, source, games, steam, settings, home, target_dir, saved,
-                 previous_slots, proc_root):
+                 previous_slots, proc_root, environment=None):
     """Read-only checks to assign a game to another placed preparation slot (design 4.8), shared by
     recovery.sh 3 and 8: the game identity, the prefix version, the stopped game and slot, the slot
     against its saved data, its caches, the binding plan and the dependencies (shown only)."""
@@ -872,6 +881,9 @@ def check_return(*, record, record_sha256, config, source, games, steam, setting
         blockers.append("target-slot-in-use")
     from preparation_slot_removal import add_blocker
     add_blocker(blockers, home, target_dir)
+    from preparation_user_sid import assignment_blockers, sid_changes
+    blockers.extend(assignment_blockers(record, compatdata / "pfx", target_root, environment))
+    sid_change = sid_changes(compatdata / "pfx", target_root, environment)
     verified = verify_fex_runtime_tree(target_root, inventory_of(saved), saved["overlays"])
     caches = list_caches(target_root, verified)
     plan = plan_binding(steam, settings, key, target_dir)
@@ -881,7 +893,8 @@ def check_return(*, record, record_sha256, config, source, games, steam, setting
                            settings=settings, home=home, target_dir=target_dir, target_root=target_root, saved=saved,
                            proc_root=proc_root, compatdata=compatdata, stop=stop, tool_hashes=tool_hashes,
                            blockers=blockers, users=users, verified=verified, caches=caches, plan=plan,
-                           dependencies=dependencies, dependencies_unreadable=dependencies_unreadable)
+                           dependencies=dependencies, dependencies_unreadable=dependencies_unreadable,
+                           sid_change=sid_change)
 
 
 def apply_return(found, store, *, environment, placed_record, bundle, under_lock, make_note, progress):
@@ -1030,7 +1043,7 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
             stage = "revert-check"
             found = check_return(record=record, record_sha256=digest, config=config, source=source, games=games,
                                  steam=steam, settings=settings, home=home, target_dir=target_dir, saved=saved,
-                                 previous_slots=other_roots[target_dir], proc_root=proc_root)
+                                 previous_slots=other_roots[target_dir], proc_root=proc_root, environment=environment)
             compatdata, caches, plan, blockers = found.compatdata, found.caches, found.plan, found.blockers
             dependencies, dependencies_unreadable = found.dependencies, found.dependencies_unreadable
             report = {"mode": "revert-result", "tool_version": VERSION, "app_id": key, "from": bundle, "to": target_dir,
@@ -1053,12 +1066,15 @@ def interactive_revert(directory, renderer, config, *, input_stream=None, output
                     print("停止理由: " + selection._text(blocker), file=output)
                 if "prefix-version-differs" in blockers:
                     print("戻す先のProtonはprefixの版が違います。戻せません。", file=output)
+                print_sid_notes(blockers, output)
                 from preparation_slot_removal import BLOCKER, UNFINISHED_TEXT
                 if BLOCKER in blockers:
                     print(UNFINISHED_TEXT, file=output)
                 print("戻しません。変更せずに結果を保存します。", file=output)
                 report["writes"] = []
             else:
+                print_sid_notes(blockers, output, found.sid_change)
+                report["user_sid_changes"] = found.sid_change
                 print(REVERT_NOTE, file=output)
                 print(f"戻す先のProtonのPythonキャッシュ（{len(caches)}か所）をツールの私有の場所へ移します。"
                       "割り当てが途中で止まっても、移したキャッシュは移したままです（次の起動で作り直されます）。", file=output)

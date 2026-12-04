@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 TRIAL = runpy.run_path(str(HERE / 'test_preparation_trial.py'))
+setUpModule = TRIAL['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 PE = runpy.run_path(str(HERE / 'test_prepare_game.py'))['pe']
 import preparation_dependency_install as dep
 import preparation_dependency_state as state

@@ -550,6 +550,7 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
                 "game_preparation" in config and "dependency_installation" in config, "one-pass preparation not enabled")
         profiles, recipes = validate_game_config(config.get("game_preparation"))
         stage = "status-runtime"
+        _print_run_mode(report, environment, output)
         _print_runtime(report, config, runtime_root, environment, output, text)
         inventory, custom = None, None
         slot = {"payload": "unverified", "slot": "unverified", "directory": None}
@@ -656,6 +657,66 @@ def _print_bundle_slot(slot, output, text):
               "）。配布物と中身が違う場合は、recovery.shの10で置き直せます。", file=output)
     else:
         print("準備用Proton: " + text(slot["directory"]) + "（配布物と一致）", file=output)
+
+
+RUN_TEXT = {"without-proot": "proot なし（「proot なしで実行」がオン）", "root-user": "prootの下・利用者番号0（sudo・su などの下）",
+            None: "prootの下・通常の利用者"}
+CURRENT_TEXT = {"without-proot": "proot なしで実行中", "root-user": "利用者番号が0", "machine-id-unreadable": "machine-id を読めない"}
+VALUE_TEXT = {"absent": "値なし", "invalid": "値のファイルが正しくありません（リンク・ほかの利用者の所有・形の違いなど）",
+              "no-prefix": "prefixがありません", "unreadable": "prefixを読めません"}
+MARKER_TEXT = {"absent": "なし", "current": "あり（今の machine-id と同じ）", "other": "あり（今の machine-id と違うか、読めません）"}
+
+
+def _print_run_mode(report, environment, output):
+    """How the tool runs now and whether the current user SID can be computed (design: app update 7, 8)."""
+    from preparation_user_sid import current_sid
+    _, reason = current_sid(environment)
+    mode = reason if reason in ("without-proot", "root-user") else None
+    report["run_mode"] = {"mode": mode or "proot-user", "current_sid": "computed" if reason is None else reason}
+    print("実行のしかた: " + RUN_TEXT[mode] + ("" if reason is None else "。今の利用者のSIDは計算できません（" +
+                                              CURRENT_TEXT[reason] + "）"), file=output)
+
+
+def _user_sid(context, key, record):
+    """The SID value of the game's prefix against the current SID and the record, the "created without
+    proot" marker and whether the Proton games.json names reads the value (read-only)."""
+    from preparation_user_sid import prefix_view, proton_reads_value
+    output, steam = context["output"], context["steam"]
+    environment = context["common"]["environment"]
+    view = prefix_view(steam / "steamapps/compatdata" / key / "pfx", environment)
+    if view["value"] == "valid":
+        line = "値あり（" + ("今のSIDと同じ" if view["comparison"] == "same" else "今のSIDと違います"
+                             if view["comparison"] == "different" else
+                             "今のSIDと比べられません：" + CURRENT_TEXT[view["current"]]) + "）"
+    else:
+        line = VALUE_TEXT[view["value"]]
+    kept = record.get("user_sid")
+    if kept is None:
+        view["record"] = "none"
+        line += " / 記録: SIDなし（1.3.0以前の準備）"
+    else:
+        from preparation_user_sid import kept_blocker
+        view["record"] = "same" if kept_blocker(record, steam / "steamapps/compatdata" / key / "pfx") is None else "missing"
+        line += " / 記録: " + ("値と同じSID" if view["record"] == "same" else
+                              "SIDがあるのに、同じ値がprefixにありません（recovery.sh の2・3・5・8はこのゲームで止まります）")
+    print("  利用者のSID: " + line, file=output)
+    if view["value"] in ("absent", "invalid") or view["record"] == "missing":
+        print("  値は、prootの下の通常の利用者のセッションで recovery.sh の11を使うと書けます。", file=output)
+    print("  prootなしで作った目印: " + MARKER_TEXT[view["marker"]], file=output)
+    try:
+        current = _current(steam, context["settings"], key)
+        directory = (current["games"] or {}).get("dir")
+        valve = bool((current["games"] or {}).get("valve"))
+    except (OSError, ValueError, TypeError, KeyError):
+        directory, valve = None, False
+    if directory is None or valve or type(directory) is not str or "/" in directory or directory in ("", ".", ".."):
+        reads = None
+    else:
+        reads = proton_reads_value(steam / "compatibilitytools.d" / directory)
+    view["proton_reads_value"] = reads
+    print("  割り当て先のProton（games.json）: " + ("値を読みます" if reads is True else "値を読みません" if reads is False
+                                                   else "判定できません"), file=output)
+    return view
 
 
 def _assigned_slot(management, steam, current):
@@ -859,6 +920,8 @@ def _game(key, listed, title, context):
         print("  初期化の記録: 初期化済み / prefix: " + text(str(steam / "steamapps/compatdata" / key)), file=output)
         with PrivateStore(context["management"]) as store:
             record, record_digest = store.read_record(RECORDS, item["trial_id"] + ".json")
+        stage = "status-user-sid"
+        entry["user_sid"] = _user_sid(context, key, record)
         profile = context["profiles"].get(record["profile"]["profile_id"])
         if profile is None:
             entry["next"] = {"next": "stop", "stage": "profile-selection", "reason": "game profile changed since initialization"}

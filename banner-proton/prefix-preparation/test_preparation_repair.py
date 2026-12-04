@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 BATCH = runpy.run_path(str(HERE / 'test_preparation_batch.py'))
 UPDATE = BATCH['UPDATE']
 ONE = BATCH['ONE']
+setUpModule = BATCH['setUpModule']  # As an ordinary user with a machine-id of its own (also as UID 0).
 import preparation_binding as binding
 import preparation_proton_update as update
 import preparation_repair as repair
@@ -134,6 +135,29 @@ class RepairToBundleTests(BindingRecords, BATCH['NewGameBatchTests']):
         state_path.write_text(json.dumps(state))
         with fail_replacement(2):
             self.first_screen('3\n1\n1\n1\n')
+
+    def test_a_kept_sid_missing_from_the_prefix_stops_the_repair(self):
+        import preparation_user_sid as user_sid
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        self.set_binding(status='binding-failed', completed_files=['games'])
+        (self.f.steam / 'steamapps/compatdata/42/pfx' / user_sid.SID_FILE).unlink()
+        before = self.protected()
+        _, report, output = self.repair('1\n1\ny\n')
+        self.assertFalse(report['binding_written'], output)
+        self.assertIn('user-sid-missing', report['blockers'])
+        self.assertIn(user_sid.ADD_TEXT, output)
+        self.assertEqual(before, self.protected())
+
+    def test_a_sid_change_is_shown_before_the_confirmation(self):
+        import preparation_user_sid as user_sid
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        self.set_binding(status='binding-failed', completed_files=['games'])
+        with unittest.mock.patch('preparation_repair.sid_changes', return_value=True):
+            _, report, output = self.repair('1\n1\ny\n')
+        self.assertIs(report['user_sid_changes'], True, output)
+        self.assertLess(output.index(user_sid.SID_CHANGE_TEXT), output.index('この内容でそろえ直しますか'))
 
     def test_a_game_that_was_never_assigned_is_not_offered(self):
         _, report, output = self.repair('')

@@ -16,7 +16,15 @@ import stat
 import time
 from pathlib import Path
 
-from preparation_common import VERSION, Invalid, require, safe_path
+from preparation_common import (
+    VERSION,
+    Invalid,
+    adjust_owner_view,
+    guest_path,
+    require,
+    safe_path,
+    without_proot,
+)
 
 MODE = "batch-result"
 RUNS = "batch-runs"
@@ -32,6 +40,7 @@ STAGE_TEXT = {
     "softdenchi-interactive": "ソフト電池の導入",
     "softdenchi-silent": "ソフト電池の導入",
     "initialize": "prefixの初期化",
+    "user-sid": "利用者のSIDの書き込み",
     "prefix-dll": "prefixのDLLの用意",
     "binding": "設定（3つのファイル）の書き換え",
 }
@@ -290,6 +299,11 @@ def build(ctx):
             plan, _, blockers, _ = plan_move_for(ctx, item["app_id"], item["trial_id"], item["decision"], item["roots"])
             item["dependencies"] = [{"dependency_id": value["dependency_id"], "state": value["state"]}
                                     for value in plan.dependencies]
+            # The confirmation says when the game would run with another SID (design: app update 7).
+            from preparation_user_sid import sid_changes
+            item["user_sid_changes"] = sid_changes(
+                plan.base.compatdata / "pfx", ctx.steam / "compatibilitytools.d" / plan.base.customization.directory,
+                ctx.environment)
         except (OSError, Invalid, TypeError, KeyError, ValueError) as error:
             blockers = ["unreadable:" + type(error).__name__]
         if blockers:
@@ -367,6 +381,9 @@ def show(ctx, listing):
             print(f"  {number}) " + _text(item["title"]) + f" [ID {item['app_id']}] を " + _text(listing["bundle"]) +
                   f" へ{verb}（今: " + _text(item["decision"]["source"]) + "）", file=output)
             print("     切り替えたあとの最初の起動は、prefixの更新で長くなることがあります。", file=output)
+            if item.get("user_sid_changes"):
+                from preparation_user_sid import SID_CHANGE_TEXT
+                print("     " + SID_CHANGE_TEXT, file=output)
         elif item["kind"] == "resume":
             from preparation_game_prefix import validate_game_config
             from preparation_one_pass import action_text
@@ -374,10 +391,13 @@ def show(ctx, listing):
             doing = "・".join(action_text(action, recipes) for action in item["plan"]["actions"]) or "照合だけ"
             print(f"  {number}) " + _text(item["title"]) + f" [ID {item['app_id']}] の準備を続きから進める（" +
                   _text(doing) + "）", file=output)
+            if item["plan"].get("user_sid"):
+                print("     利用者のSID（prefixに固定する値）: " + item["plan"]["user_sid"], file=output)
         else:
             profile = next(p for p in config["game_preparation"]["profiles"] if p["profile_id"] == item["plan"]["profile_id"])
             print(f"  {number}) " + _text(item["title"]) + f" [ID {item['app_id']}] を新しく準備する（" +
                   _text(profile["title"]) + "）", file=output)
+            print("     利用者のSID（prefixに固定する値）: " + item["plan"]["user_sid"], file=output)
             if item["plan"].get("uses_softdenchi", True):
                 print("     準備が終わったら起動して、ソフト電池の認証をしてください。", file=output)
             for title in item.get("also_matches", []):
@@ -1356,6 +1376,10 @@ def interactive_workflow(directory, renderer, config=None, *, input_stream=None,
     stream = sys.stdin if input_stream is None else input_stream
     output = sys.stdout if output_stream is None else output_stream
     environment = os.environ if environment is None else environment
+    # Without proot (design: app update 8): fstat owners as stat shows them, and the script folder
+    # (pwd -P) inside the runtime.
+    adjust_owner_view(environment)
+    directory = guest_path(directory, environment)
     options = {"input_stream": stream, "output_stream": output, "environment": environment,
                "steam": steam, "settings": settings, "home": home, "runtime_root": runtime_root}
     require(selection.operational_layout(config), "operational bundle required")
@@ -1365,10 +1389,29 @@ def interactive_workflow(directory, renderer, config=None, *, input_stream=None,
         return interactive_entry(entry, directory, renderer, config, **options)
 
 
+def refused_here(output, environment=None):
+    """Preparing new games and writes that need preparing again afterwards run only under proot as an
+    ordinary user (design: app update 7, 8): without proot, or with getuid() 0 (a fake root under
+    proot), the user SID cannot be computed. Says so and returns True when refused."""
+    import preparation_common
+    if without_proot(environment):
+        reason = "「proot なしで実行」がオンです"
+    elif preparation_common.root_user():
+        reason = "利用者番号が0（root）です（sudo・su などの下）"
+    else:
+        return False
+    print("この操作はできません：" + reason + "。", file=output)
+    print("「proot なしで実行」をオフにし、通常の利用者のセッションで実行してください。何も変更していません。", file=output)
+    return True
+
+
 def interactive_entry(entry, directory, renderer, config, **options):
     """The four scripts of 1.0.0, one use each."""
     require(entry in ENTRIES, "unknown entry")
     if entry == "prepare":
+        import sys
+        if refused_here(options.get("output_stream") or sys.stdout, options.get("environment")):
+            return 1, None
         return interactive_batch(directory, renderer, config, **options)
     if entry == "status":
         from preparation_status import interactive_status
@@ -1377,6 +1420,9 @@ def interactive_entry(entry, directory, renderer, config, **options):
         from preparation_diagnose import interactive_diagnose
         return interactive_diagnose(directory, renderer, config, **options)
     return recovery(directory, renderer, config, **options)
+
+
+REFUSED_WITHOUT_PROOT = ("1", "4", "7", "10", "11", "12", "13")
 
 
 def recovery(directory, renderer, config, **options):
@@ -1395,8 +1441,16 @@ def recovery(directory, renderer, config, **options):
     print("8. 割り当てをそろえ直す（途中で止まった・3つの設定が食い違うゲームを、1つの準備用Protonにそろえる）", file=output)
     print("9. ゲームの変化を受け入れる（実行ファイルか登録の名前が変わったゲーム。prefixと認証は変えません）", file=output)
     print("10. 準備用Protonを整理する（使っていないものを消す・中身が合わないものを置き直す）", file=output)
+    print("11. 利用者のSIDの値を書く（準備済みで値のないゲーム。prootの下の通常の利用者だけ。ゲームは起動しません）", file=output)
+    print("12. 控えからリンクを戻す（「proot なしで実行」のあと。ld.so・libc.so.6 は権限だけ。prootの下の通常の利用者だけ）", file=output)
+    print("13. 控えから ProgramData の記述子（user.wine.sd）と権限を書き戻す（prootの下の通常の利用者だけ）", file=output)
     print("q. 取消", file=output)
     answer = stream.readline(32).strip()
+    # These prepare a game, write its SID value (11) or put back what the run without proot changed
+    # (12, 13; design: app update 10), or delete or set aside what only preparing again
+    # restores; 7 and 10 also continue an earlier run as soon as they open (design: app update 8).
+    if answer in REFUSED_WITHOUT_PROOT and refused_here(output, options.get("environment")):
+        return 1, None
     if answer == "1":
         from preparation_one_pass import interactive_one_pass
         return interactive_one_pass(directory, renderer, config, **options)
@@ -1425,5 +1479,12 @@ def recovery(directory, renderer, config, **options):
     if answer == "10":
         from preparation_slot_cleanup import interactive_cleanup
         return interactive_cleanup(directory, renderer, config, **options)
+    if answer == "11":
+        from preparation_user_sid import interactive_add_value
+        return interactive_add_value(directory, renderer, config, **options)
+    if answer in ("12", "13"):
+        import preparation_native_backup as native
+        action = native.interactive_put_back_links if answer == "12" else native.interactive_put_back_descriptors
+        return action(directory, renderer, config, **options)
     print("取り消しました。", file=output)
     return 0, None

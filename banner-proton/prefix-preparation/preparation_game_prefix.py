@@ -351,9 +351,9 @@ def plan_game_prefix(*, config, directory, renderer, source, games, key, profile
 class GamePrefixSession(trial.TrialSession):
     scope, records, id_prefix = SCOPE, RECORDS, ID_PREFIX
 
-    def __init__(self, plan, store, refresh, confirmed_digest, stop_check):
+    def __init__(self, plan, store, refresh, confirmed_digest, stop_check, user_sid=None):
         require(isinstance(plan, GamePrefixPlan), "trusted game prefix plan required")
-        super().__init__(plan.trial, store, refresh, confirmed_digest, stop_check)
+        super().__init__(plan.trial, store, refresh, confirmed_digest, stop_check, user_sid)
         self.record["profile"] = {"profile_id": plan.profile["profile_id"], "revision": plan.profile["revision"],
                                   "profile_digest": plan.profile_digest, "exe_sha256": plan.exe["sha256"],
                                   "exe_size": plan.exe["size"], "selection": plan.selection, **plan.registration}
@@ -437,8 +437,12 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
 
         print("配布物・準備用tool全体・runtime識別・登録EXE・未作成prefixを照合しています（Wineは起動しません）。", file=output, flush=True)
         plan = refresh()
+        # Computed before the initialization and kept in the record; written after it (design: app update 7).
+        from preparation_user_sid import SID_FILE, required_sid, write_value
+        user_sid = required_sid(environment)
         preview = plan.summary()
         print("新規prefix: " + selection._text(preview["prefix"]), file=output)
+        print("利用者のSID（prefixに固定する値）: " + user_sid, file=output)
         print("作品プロファイル: " + selection._text(preview["profile"]["title"]) + "（" +
               ("手動選択・EXEの既知ハッシュなし" if plan.selection == "operator-selected-unverified" else "EXEハッシュ一致") + "）",
               file=output)
@@ -448,7 +452,8 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
             print(NON_ASCII_NOTE, file=output)
         print(f"出荷時prefix見積 {plan.trial.baseline_bytes / 1024**2:.1f} MiB + 余裕1 GiB。実増分の上限は未測定です。", file=output)
         print("実行: 準備用Proton run cmd.exe /d /c exit 0（ゲーム・installerは起動しません。依存導入・割り当ても行いません）", file=output)
-        print("新規prefix、専用work/HOME、私有記録/lock、設定の協調lock、結果JSONを書きます。既存prefix・ゲームフォルダーは変更しません。", file=output)
+        print("新規prefix（初期化のあとに利用者のSIDの値 " + SID_FILE + "）、専用work/HOME、私有記録/lock、設定の協調lock、"
+              "結果JSONを書きます。既存prefix・ゲームフォルダーは変更しません。", file=output)
         print("すべてのゲーム・Wineを終了してから続行してください。他namespaceの停止は保証できません。", file=output)
         drift = plan.trial.placement.installation.runtime.drift
         selection.print_drift(drift, output)
@@ -462,7 +467,8 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
         lock = hashlib.sha256(str(plan.compatdata).encode()).hexdigest()
         with PrivateStore(management, create=True) as store, store.locked(lock), droiddeck_lock(settings):
             require(not unfinished_redo(store, key), "redo of this game unfinished; open recovery.sh 7")
-            session = GamePrefixSession(plan, store, refresh, plan.digest, ProcessStopCheck(plan.compatdata))
+            session = GamePrefixSession(plan, store, refresh, plan.digest, ProcessStopCheck(plan.compatdata),
+                                        user_sid=user_sid)
             session.start()
             while True:
                 stage = "game-prefix-wait"
@@ -472,10 +478,17 @@ def interactive_game_prefix(directory, renderer, config, *, input_stream=None, o
                 print("未完了です。強制終了していません。さらに待つ場合は1、記録を残して戻る場合はq: ", end="", file=output, flush=True)
                 if stream.readline(32).strip() != "1":
                     break
+            sid_written = False
+            if outcome["status"] == "initialized-unverified":
+                # A stop here leaves the record with its SID; recovery.sh 1 resumes with this write.
+                stage = "game-prefix-user-sid"
+                sid_written = write_value(plan.compatdata / "pfx", user_sid,
+                                          identity=session.record["wineprefix_identity"]) == "written"
         report = {"mode": "game-prefix-initialization-result", "scope": SCOPE, "tool_version": VERSION, "initialization": outcome,
                   "runtime_drift": list(drift),
                   "planned_scope": preview, "prefix_created": plan.compatdata.exists(), "wine_launch_attempted": True,
                   "binding_written": False, "dependencies_installed": False, "preparation_complete": False,
+                  "user_sid_written": sid_written,
                   "writes": [{"scope": "new-game-prefix", "path": str(plan.compatdata)},
                              {"scope": "new-private-work-home", "path": str(plan.trial.work.parent)},
                              {"scope": "private-journal-and-locks", "path": str(management)},
