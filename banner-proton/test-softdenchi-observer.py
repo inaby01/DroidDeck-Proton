@@ -19,14 +19,21 @@ SOURCE = Path(__file__).resolve().parent.parent
 DIST = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else SOURCE
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(DIST))
+import softdenchi_observer
 from softdenchi_observer import (
     SOFTDENCHI_PROXY,
     Observer,
     Process,
     ProxyCleanup,
     Tracker,
+    cleanup_enabled,
+    executable_identity,
     image_path,
+    loader_identities,
+    observer_wanted,
+    pidfd_open,
     pidfd_preflight,
+    pidfd_send_signal,
     read_stat,
     snapshot,
 )
@@ -336,7 +343,7 @@ class SnapshotTests(unittest.TestCase):
         output = io.StringIO()
         with patch("softdenchi_observer.snapshot", return_value=({}, 0)), \
                 patch("os.kill", side_effect=AssertionError("must not signal")):
-            observer = Observer({"WINEPREFIX": "/test/pfx"}, "/games/launch.exe", output)
+            observer = Observer({"WINEPREFIX": "/test/pfx", "PROTON_SOFTDENCHI_CLEANUP": "0"}, "/games/launch.exe", output)
             observer.start()
             observer.stop()
         events = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()]
@@ -795,8 +802,28 @@ class CleanupTests(unittest.TestCase):
                 patch.object(signal, "pidfd_send_signal", create=True), \
                 patch("softdenchi_observer.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
             self.assertTrue(pidfd_preflight()["available"])
-        self.assertIn("pidfd_send_signal(fd,0,None,0)", run.call_args.args[0][2])
+        self.assertIn("o.pidfd_send_signal(fd,0)", run.call_args.args[0][2])
+        self.assertIn(repr(str(DIST)), run.call_args.args[0][2])
         self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
+
+    @unittest.skipUnless(callable(getattr(os, "pidfd_open", None)), "needs pidfd")
+    def test_preflight_helper_uses_glibc_when_python_answers_enosys(self):
+        # The helper runs in a Python whose pidfd calls answer ENOSYS, as under DroidDeck's hook.
+        with tempfile.TemporaryDirectory() as folder:
+            starter = Path(folder) / "python"
+            starter.write_text(
+                "#!" + sys.executable + " -IB\n"
+                "import errno, os, signal, sys\n"
+                "def enosys(*arguments):\n"
+                "    raise OSError(errno.ENOSYS, 'hooked')\n"
+                "os.pidfd_open = signal.pidfd_send_signal = enosys\n"
+                "exec(compile(sys.argv[2], '<helper>', 'exec'), {'__name__': '__main__'})\n")
+            starter.chmod(0o755)
+            with patch.object(softdenchi_observer.sys, "executable", str(starter)):
+                result = pidfd_preflight()
+        function, _ = softdenchi_observer._libc("pidfd_open", lambda c: (c.c_int, c.c_uint))
+        self.assertEqual(result["available"], function is not None, result)
 
 
 class EndToEndTests(unittest.TestCase):
@@ -890,8 +917,190 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(self.attempt(found, self.remove), 2)
 
 
+class DefaultsTests(unittest.TestCase):
+    def test_cleanup_is_on_unless_zero(self):
+        self.assertTrue(cleanup_enabled({}))
+        self.assertTrue(cleanup_enabled({"PROTON_SOFTDENCHI_CLEANUP": "1"}))
+        self.assertTrue(cleanup_enabled({"PROTON_SOFTDENCHI_CLEANUP": ""}))
+        self.assertFalse(cleanup_enabled({"PROTON_SOFTDENCHI_CLEANUP": "0"}))
+
+    def test_observer_is_wanted_for_cleanup_or_observation(self):
+        self.assertTrue(observer_wanted({}))
+        self.assertFalse(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0"}))
+        self.assertFalse(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0", "PROTON_SOFTDENCHI_OBSERVE": "0"}))
+        self.assertTrue(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0", "PROTON_SOFTDENCHI_OBSERVE": "1"}))
+
+    def test_observer_without_flag_cleans_up(self):
+        observer = Observer({"WINEPREFIX": "/test/pfx"}, "/games/launch.exe", io.StringIO())
+        self.assertTrue(observer.cleanup_enabled)
+        self.assertIsNotNone(observer.cleaner)
+        observer = Observer({"WINEPREFIX": "/test/pfx", "PROTON_SOFTDENCHI_CLEANUP": "0"}, "/games/launch.exe",
+                            io.StringIO())
+        self.assertIsNone(observer.cleaner)
+
+
+class NativePidfdTests(unittest.TestCase):
+    """Python's pidfd calls answer ENOSYS under DroidDeck's hook; glibc's are tried then only."""
+
+    def native(self, result=7, number=0):
+        calls = []
+
+        def function(*arguments):
+            calls.append(arguments)
+            return result
+        ctypes = SimpleNamespace(get_errno=lambda: number)
+        return calls, patch("softdenchi_observer._libc", return_value=(function, ctypes))
+
+    def test_enosys_uses_glibc(self):
+        calls, native = self.native(9)
+        with patch.object(os, "pidfd_open", create=True, side_effect=OSError(errno.ENOSYS, "no")), native:
+            self.assertEqual(pidfd_open(42), 9)
+        self.assertEqual(calls, [(42, 0)])
+        calls, native = self.native(0)
+        with patch.object(signal, "pidfd_send_signal", create=True, side_effect=OSError(errno.ENOSYS, "no")), native:
+            pidfd_send_signal(5, signal.SIGTERM)
+        self.assertEqual(calls, [(5, signal.SIGTERM, None, 0)])
+
+    def test_python_success_does_not_touch_glibc(self):
+        with patch.object(os, "pidfd_open", create=True, return_value=3), \
+                patch.object(signal, "pidfd_send_signal", create=True) as sent, \
+                patch("softdenchi_observer._libc", side_effect=AssertionError("glibc only on ENOSYS")):
+            self.assertEqual(pidfd_open(42), 3)
+            pidfd_send_signal(3, 0)
+        sent.assert_called_once_with(3, 0, None, 0)
+
+    def test_other_errors_are_raised_unchanged(self):
+        with patch.object(os, "pidfd_open", create=True, side_effect=ProcessLookupError(errno.ESRCH, "gone")), \
+                patch("softdenchi_observer._libc", side_effect=AssertionError("glibc only on ENOSYS")), \
+                self.assertRaises(ProcessLookupError):
+            pidfd_open(42)
+        with patch.object(signal, "pidfd_send_signal", create=True, side_effect=PermissionError(errno.EPERM, "no")), \
+                patch("softdenchi_observer._libc", side_effect=AssertionError("glibc only on ENOSYS")), \
+                self.assertRaises(PermissionError):
+            pidfd_send_signal(3, 0)
+
+    def test_missing_symbol_keeps_enosys(self):
+        error = OSError(errno.ENOSYS, "no")
+        with patch.object(os, "pidfd_open", create=True, side_effect=error), \
+                patch("softdenchi_observer._libc", return_value=(None, None)), \
+                self.assertRaises(OSError) as raised:
+            pidfd_open(42)
+        self.assertIs(raised.exception, error)
+
+    def test_glibc_failure_carries_its_errno(self):
+        _, native = self.native(-1, errno.ESRCH)
+        with patch.object(signal, "pidfd_send_signal", create=True, side_effect=OSError(errno.ENOSYS, "no")), native, \
+                self.assertRaises(ProcessLookupError):
+            pidfd_send_signal(5, signal.SIGTERM)
+        _, native = self.native(-1, errno.ENOSYS)
+        with patch.object(os, "pidfd_open", create=True, side_effect=OSError(errno.ENOSYS, "no")), native, \
+                self.assertRaises(OSError) as raised:
+            pidfd_open(42)
+        self.assertEqual(raised.exception.errno, errno.ENOSYS)
+
+    def test_glibc_wrappers_exist_or_are_absent_without_crashing(self):
+        # The real lookup: present on glibc 2.36 and later, None elsewhere; never raises.
+        function, _ = softdenchi_observer._libc("pidfd_open", lambda c: (c.c_int, c.c_uint))
+        self.assertTrue(function is None or callable(function))
+
+    def test_cleanup_sends_through_the_wrappers(self):
+        self.assertIn("pidfd_open(p.pid)", Path(softdenchi_observer.__file__).read_text())
+
+
+class WithoutProotIdentityTests(unittest.TestCase):
+    """Under DDNATV_ROOT /proc/PID/exe stats as the loader; readlink names the program."""
+
+    def setUp(self):
+        isolate_own_pid(self)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.loader = self.root / "ld.so"
+        self.loader.write_bytes(b"loader")
+        self.program = self.root / "program"
+        self.program.write_bytes(b"program")
+
+    def entry(self, pid, target, link=None):
+        directory = SnapshotTests.make_process(None, self.root, pid, "/test/pfx")
+        # exe as the hook shows it: readlink gives the program, stat gives the loader.
+        (directory / "exe").symlink_to(self.loader if link is None else link)
+        return directory, target
+
+    def test_no_ddnatv_root_keeps_the_stat_of_exe(self):
+        self.assertIsNone(loader_identities({"DDNATV_EXEC": str(self.loader)}))
+        directory, _ = self.entry(100001, self.program)
+        _, _, error, identity = executable_identity(directory, {})
+        info = self.loader.stat()
+        self.assertEqual((error, identity), ("", f"{info.st_dev}:{info.st_ino}"))
+
+    def test_loaders_include_ddnatv_exec_and_skip_missing(self):
+        with patch.object(softdenchi_observer, "GUEST_LOADERS", (str(self.root / "missing"),)):
+            found = loader_identities({"DDNATV_ROOT": "/r", "DDNATV_EXEC": str(self.loader)})
+        self.assertEqual(len(found), 1)
+        self.assertTrue(os.path.samestat(found[0], self.loader.stat()))
+
+    def test_program_path_is_the_identity(self):
+        directory = self.root / "100001"
+        directory.mkdir()
+        (directory / "exe").symlink_to(self.program)
+        path, _, error, identity = executable_identity(directory, {}, [self.loader.stat()])
+        info = self.program.stat()
+        self.assertEqual((path, error, identity), (str(self.program), "", f"{info.st_dev}:{info.st_ino}"))
+
+    def test_program_path_is_used_while_exe_stats_as_the_loader(self):
+        directory = self.root / "100001"
+        directory.mkdir()
+        (directory / "exe").symlink_to(self.program)
+        loader = self.loader.stat()
+        real_stat = Path.stat
+
+        def hooked(path, *arguments, **keywords):
+            return loader if path.name == "exe" else real_stat(path, *arguments, **keywords)
+        with patch.object(Path, "stat", hooked):
+            _, native, error, identity = executable_identity(directory, {"helper": str(self.program)}, [loader])
+        info = self.program.stat()
+        self.assertEqual((native, error, identity), ("helper", "", f"{info.st_dev}:{info.st_ino}"))
+
+    def test_loader_path_is_not_an_identity(self):
+        directory = self.root / "100001"
+        directory.mkdir()
+        (directory / "exe").symlink_to(self.loader)
+        _, native, error, identity = executable_identity(directory, {str(self.loader): self.loader},
+                                                         [self.loader.stat()])
+        self.assertEqual((native, error, identity), ("", "executable_is_loader", ""))
+
+    def test_snapshot_compares_owners_by_fstat_of_proc_entries(self):
+        SnapshotTests.make_process(None, self.root, 100001, "/test/pfx")
+        SnapshotTests.make_process(None, self.root, 100002, "/test/pfx")
+        (self.root / "4194305").mkdir()
+        owners = {"4194305": 10000, "100001": 10000, "100002": 10001}
+        loaders = [self.loader.stat()]
+        # getuid() is 0 under the hook; the owner comes from this process's own /proc entry.
+        with patch("softdenchi_observer._directory_owner", side_effect=lambda path: owners[Path(path).name]), \
+                patch.object(Path, "stat", side_effect=AssertionError("stat reports owner 0 without proot")), \
+                patch.object(os, "getuid", return_value=0):
+            found, unreadable = snapshot("/test/pfx", self.root, {}, loaders=loaders)
+        self.assertEqual((set(found), unreadable), ({(100001, 123)}, 0))
+
+    def test_real_directory_owner(self):
+        self.assertEqual(softdenchi_observer._directory_owner(self.root), os.fstat(os.open(self.root, os.O_RDONLY)).st_uid)
+        with self.assertRaises(OSError):
+            softdenchi_observer._directory_owner(self.loader)
+
+    def test_observer_records_the_mode(self):
+        output = io.StringIO()
+        with patch("softdenchi_observer.snapshot", return_value=({}, 0)) as snap, \
+                patch("softdenchi_observer.pidfd_preflight", return_value={"available": False}):
+            observer = Observer({"WINEPREFIX": "/test/pfx", "DDNATV_ROOT": "/r"}, "/games/launch.exe", output)
+            observer.start()
+            observer.stop()
+        self.assertIsNotNone(snap.call_args.kwargs["loaders"])
+        self.assertIn('"without_proot": true', output.getvalue())
+
+
 class LauncherTests(unittest.TestCase):
     def run_launcher(self, enabled, run_proc, cleanup="0", real_log=False, stderr=None):
+        """cleanup None leaves PROTON_SOFTDENCHI_CLEANUP out of the environment."""
         tree = ast.parse((DIST / "proton").read_text())
         session = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Session")
         method = next(node for node in session.body if isinstance(node, ast.FunctionDef) and node.name == "run")
@@ -903,8 +1112,10 @@ class LauncherTests(unittest.TestCase):
             exec(compile(ast.Module(body=[log_def], type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
         # Execute only Session.run from the checked-out (or packaged) trusted source.
         exec(compile(ast.Module(body=[method], type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
-        session = SimpleNamespace(env={"PROTON_SOFTDENCHI_OBSERVE": enabled, "WINEPREFIX": "/test/pfx",
-                                       "PROTON_SOFTDENCHI_CLEANUP": cleanup},
+        env = {"PROTON_SOFTDENCHI_OBSERVE": enabled, "WINEPREFIX": "/test/pfx"}
+        if cleanup is not None:
+            env["PROTON_SOFTDENCHI_CLEANUP"] = cleanup
+        session = SimpleNamespace(env=env,
                                   remote_debug_cmd=None, log_file=io.StringIO(), cmdlineappend=[], run_proc=run_proc)
         self.log = session.log_file
         with patch.dict(os.environ, {}, clear=True), \
@@ -915,6 +1126,20 @@ class LauncherTests(unittest.TestCase):
     def test_disabled_observer_is_not_constructed(self):
         with patch("softdenchi_observer.Observer", side_effect=AssertionError("must stay disabled")):
             self.assertEqual(self.run_launcher("0", lambda _: 7), 7)
+
+    def test_cleanup_is_on_without_the_flag(self):
+        observer = unittest.mock.MagicMock()
+        with patch("softdenchi_observer.Observer", return_value=observer) as made:
+            self.assertEqual(self.run_launcher("0", lambda _: 7, cleanup=None), 7)
+        observer.start.assert_called_once()
+        self.assertNotIn("PROTON_SOFTDENCHI_CLEANUP", made.call_args.args[0])
+
+    def test_cleanup_zero_with_observe_starts_observer_only(self):
+        observer = unittest.mock.MagicMock()
+        with patch("softdenchi_observer.Observer", return_value=observer) as made:
+            self.assertEqual(self.run_launcher("1", lambda _: 7, cleanup="0"), 7)
+        observer.start.assert_called_once()
+        self.assertFalse(cleanup_enabled(made.call_args.args[0]))
 
     def test_cleanup_flag_alone_starts_monitor_and_records_returncode(self):
         observer = unittest.mock.MagicMock()

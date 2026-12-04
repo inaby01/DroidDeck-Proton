@@ -3005,22 +3005,24 @@ class Session:
             except Exception:  # noqa: BLE001, S110 -- see above
                 pass
 
-        if (self.env.get("PROTON_SOFTDENCHI_OBSERVE") == "1"
-                or self.env.get("PROTON_SOFTDENCHI_CLEANUP") == "1"):
-            try:
-                from softdenchi_observer import Observer
-                observer = Observer(self.env, sys.argv[2] if len(sys.argv) > 2 else "",
-                                    self.log_file if self.log_file is not None else sys.stderr,
-                                    mirror=sys.stderr, wineserver_path=g_proton.wineserver_bin)
+        # SdProxy cleanup is on unless PROTON_SOFTDENCHI_CLEANUP is "0"; with it off, the observer
+        # still runs when PROTON_SOFTDENCHI_OBSERVE is "1" (softdenchi_observer.observer_wanted).
+        try:
+            import softdenchi_observer
+            if softdenchi_observer.observer_wanted(self.env):
+                observer = softdenchi_observer.Observer(
+                    self.env, sys.argv[2] if len(sys.argv) > 2 else "",
+                    self.log_file if self.log_file is not None else sys.stderr,
+                    mirror=sys.stderr, wineserver_path=g_proton.wineserver_bin)
                 observer.start()
-            except Exception as exc:
-                observer_note("SoftDenchi observer could not start: " + type(exc).__name__)
-                if observer is not None:
-                    try:
-                        observer.stop()
-                    except Exception as stop_exc:  # noqa: BLE001 -- diagnostics must not block the launch
-                        observer_note("SoftDenchi observer could not stop: " + type(stop_exc).__name__)
-                observer = None
+        except Exception as exc:
+            observer_note("SoftDenchi observer could not start: " + type(exc).__name__)
+            if observer is not None:
+                try:
+                    observer.stop()
+                except Exception as stop_exc:  # noqa: BLE001 -- diagnostics must not block the launch
+                    observer_note("SoftDenchi observer could not stop: " + type(stop_exc).__name__)
+            observer = None
         rc = None
         try:
             rc = self.run_proc(adverb + argv + sys.argv[2:] + self.cmdlineappend)

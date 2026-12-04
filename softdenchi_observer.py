@@ -1,4 +1,4 @@
-"""Process observations, with separately enabled experimental SdProxy cleanup."""
+"""Process observations and SdProxy cleanup (on unless PROTON_SOFTDENCHI_CLEANUP is "0")."""
 
 import errno
 import json
@@ -83,14 +83,39 @@ SUMMARY_BYTES = 16384
 GAME_ABSENCE_GRACE = 2
 
 
-def executable_identity(entry, references):
+# DroidDeck's run without proot ("NativeGuest") starts every guest program through the
+# runtime's loader (or DDNATV_EXEC on Android 10 and later), so /proc/PID/exe stats as the
+# loader for every process. Its hook reports the program path from readlink when that program
+# is mapped, so under DDNATV_ROOT the identity is the stat of that path, and a path that is a
+# loader itself means the program is not known.
+GUEST_LOADERS = ("/lib/ld-linux-aarch64.so.1", "/usr/lib/ld-linux-aarch64.so.1")
+
+
+def loader_identities(env):
+    """The loaders' stats when running without proot, or None when not."""
+    if "DDNATV_ROOT" not in env:
+        return None
+    found = []
+    for path in (*GUEST_LOADERS, env.get("DDNATV_EXEC", "")):
+        if not path:
+            continue
+        try:
+            found.append(os.stat(path))
+        except OSError:
+            continue
+    return found
+
+
+def executable_identity(entry, references, loaders=None):
     """Verify a native helper by executable inode, never by argv[0] alone."""
     executable = entry / "exe"
     try:
         path = os.readlink(executable)
-        identity = executable.stat()
+        identity = executable.stat() if loaders is None else os.stat(path)
     except OSError as exc:
         return "", "", type(exc).__name__, ""
+    if loaders is not None and any(os.path.samestat(identity, loader) for loader in loaders):
+        return path, "", "executable_is_loader", ""
     executable_id = f"{identity.st_dev}:{identity.st_ino}"
     for program, reference in references.items():
         try:
@@ -112,13 +137,59 @@ def native_reference_status():
     return result
 
 
+def _libc(name, argtypes):
+    """glibc's own wrapper, or None. Python's pidfd calls use syscall(), which DroidDeck's hook
+    answers with ENOSYS when it runs without proot; glibc's functions go through."""
+    import ctypes
+    try:
+        function = getattr(ctypes.CDLL(None, use_errno=True), name)
+    except (OSError, AttributeError):
+        return None, ctypes
+    function.argtypes = argtypes(ctypes)
+    function.restype = ctypes.c_int
+    return function, ctypes
+
+
+def _native_call(name, argtypes, arguments, error):
+    function, ctypes = _libc(name, argtypes)
+    if function is None:
+        raise error
+    result = function(*arguments)
+    if result < 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+    return result
+
+
+def pidfd_open(pid):
+    """os.pidfd_open, and glibc's pidfd_open only when Python's answers ENOSYS."""
+    try:
+        return os.pidfd_open(pid, 0)
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            raise
+        return _native_call("pidfd_open", lambda c: (c.c_int, c.c_uint), (pid, 0), exc)
+
+
+def pidfd_send_signal(descriptor, signum):
+    """signal.pidfd_send_signal, and glibc's only when Python's answers ENOSYS."""
+    try:
+        signal.pidfd_send_signal(descriptor, signum, None, 0)
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            raise
+        _native_call("pidfd_send_signal", lambda c: (c.c_int, c.c_int, c.c_void_p, c.c_uint),
+                     (descriptor, signum, None, 0), exc)
+
+
 def pidfd_preflight():
     # Isolate unsupported/blocked syscalls (including a possible SIGSYS) from
     # Proton. The helper probes only itself with signal 0, then exits.
     if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
         return {"available": False, "reason": "pidfd_api_unavailable"}
-    code = ("import os,signal; fd=os.pidfd_open(os.getpid(),0); "
-            "signal.pidfd_send_signal(fd,0,None,0); os.close(fd)")
+    code = ("import os,sys; sys.path.insert(0," + repr(os.path.dirname(os.path.abspath(__file__)))
+            + "); import softdenchi_observer as o; fd=o.pidfd_open(os.getpid()); "
+            "o.pidfd_send_signal(fd,0); os.close(fd)")
     try:
         result = subprocess.run([sys.executable, "-c", code], timeout=5,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -127,17 +198,30 @@ def pidfd_preflight():
     return {"available": result.returncode == 0, "returncode": result.returncode}
 
 
-def snapshot(prefix, proc=Path("/proc"), native_references=None):
-    """Read only selected env keys and argv[0]; never log full env or arguments."""
+def _directory_owner(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        return os.fstat(descriptor).st_uid
+    finally:
+        os.close(descriptor)
+
+
+def snapshot(prefix, proc=Path("/proc"), native_references=None, loaders=None):
+    """Read only selected env keys and argv[0]; never log full env or arguments.
+
+    loaders is loader_identities() when running without proot. There getuid() is 0 and stat
+    reports owner 0 for every process, so /proc entries are compared by fstat with this
+    process's own entry instead (fstat reports the real owner)."""
     found = {}
     unreadable = 0
     expected = os.path.realpath(prefix)
     references = NATIVE_AUXILIARIES if native_references is None else native_references
+    owner = _directory_owner(proc / str(os.getpid())) if loaders is not None else os.getuid()
     for entry in proc.iterdir():
         if not entry.name.isdecimal() or int(entry.name) == os.getpid():
             continue
         try:
-            if entry.stat().st_uid != os.getuid():
+            if (entry.stat().st_uid if loaders is None else _directory_owner(entry)) != owner:
                 continue
             before = read_stat(stat_of(entry / "stat"))
             if before[0] in {"Z", "X"}:
@@ -150,7 +234,7 @@ def snapshot(prefix, proc=Path("/proc"), native_references=None):
             if b"WINEPREFIX" not in env or os.path.realpath(env[b"WINEPREFIX"]) != expected:
                 continue
             raw = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
-            executable, native_program, executable_error, executable_id = executable_identity(entry, references)
+            executable, native_program, executable_error, executable_id = executable_identity(entry, references, loaders)
             after = read_stat(stat_of(entry / "stat"))
             if after[2] != before[2] or after[0] in {"Z", "X"} or not raw:
                 unreadable += 1
@@ -551,9 +635,7 @@ class ProxyCleanup:
         if reason:
             self.reject(reason)
             return
-        open_pidfd = getattr(os, "pidfd_open", None)
-        send = getattr(signal, "pidfd_send_signal", None)
-        if not callable(open_pidfd) or not callable(send):
+        if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
             self.unavailable = True
             self.reject("pidfd_api_unavailable")
             return
@@ -562,7 +644,7 @@ class ProxyCleanup:
             # Pin every selected kernel process, then re-read /proc. PID reuse
             # after that read cannot redirect a pidfd to a replacement process.
             for key, p in targets.items():
-                descriptors[key] = open_pidfd(p.pid, 0)
+                descriptors[key] = pidfd_open(p.pid)
             for key, p in targets.items():
                 fresh, unreadable = self.reader(self.prefix)
                 for event in self.tracker.update(fresh, unreadable, time.monotonic()):
@@ -590,7 +672,7 @@ class ProxyCleanup:
                 if self.stopped():
                     self.reject("observer_stopping")
                     break
-                send(descriptors[key], signal.SIGTERM, None, 0)
+                pidfd_send_signal(descriptors[key], signal.SIGTERM)
                 self.attempted = True
                 self.sent_at = now
                 self.signalled.append(key)
@@ -616,6 +698,15 @@ class ProxyCleanup:
                    "decision": self.tracker.last_decision})
 
 
+def cleanup_enabled(env):
+    return env.get("PROTON_SOFTDENCHI_CLEANUP", "1") != "0"
+
+
+def observer_wanted(env):
+    """proton starts the observer when cleanup is on, or when only observing is asked for."""
+    return cleanup_enabled(env) or env.get("PROTON_SOFTDENCHI_OBSERVE") == "1"
+
+
 class Observer:
     def __init__(self, env, target, output, mirror=None, wineserver_path=None):
         self.prefix = env["WINEPREFIX"]
@@ -628,14 +719,17 @@ class Observer:
         self.launcher_returned_at = None
         # (processes, unreadable, wall, elapsed, kind), replaced as one value after each read.
         self.last_observation = None
-        self.cleanup_enabled = env.get("PROTON_SOFTDENCHI_CLEANUP") == "1"
+        # Cleanup is on unless PROTON_SOFTDENCHI_CLEANUP is "0" (proton starts the observer
+        # under the same condition).
+        self.cleanup_enabled = cleanup_enabled(env)
+        self.loaders = loader_identities(env)
         self.cleaner = (ProxyCleanup(self.prefix, self.tracker, self.emit, self.stop_event.is_set,
                                     reader=lambda prefix: self.observe(prefix, "pre_send"),
                                     wineserver_path=wineserver_path)
                         if self.cleanup_enabled else None)
 
     def observe(self, prefix, kind):
-        processes, unreadable = snapshot(prefix)
+        processes, unreadable = snapshot(prefix, loaders=self.loaders)
         self.last_observation = (processes, unreadable, time.time(), time.monotonic(), kind)
         return processes, unreadable
 
@@ -668,6 +762,7 @@ class Observer:
             self.cleaner.unavailable = True
         self.emit({"event": "start", "observe_only": not self.cleanup_enabled, "poll_seconds": 1,
                    "cleanup_enabled": self.cleanup_enabled,
+                   "without_proot": self.loaders is not None,
                    "cleanup_preflight": preflight,
                    "pidfd_available": callable(getattr(os, "pidfd_open", None))
                                       and callable(getattr(signal, "pidfd_send_signal", None)),
