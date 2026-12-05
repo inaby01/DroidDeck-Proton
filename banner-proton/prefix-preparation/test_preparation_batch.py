@@ -374,6 +374,39 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
             _, report, output = self.first_screen('1\n')
         self.assertEqual([(item['kind'], item['outcome']) for item in report['items']], [('resume', 'done')], output)
 
+    def test_without_proot_a_record_without_a_sid_resumes_only_with_the_value(self):
+        # A 1.3.0 record: only the new condition (not the record's SID) stops it.
+        import preparation_user_sid as user_sid
+        sid = user_sid.current_sid(self.environment)[0]
+        self.initialize()
+        self.without_proot()
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            _, _, output = self.first_screen('q\n')
+            self.assertNotIn('続きから進める', output)
+            self.assertIn('user-sid-missing', output.split('しないこと', 1)[1])
+            user_sid.write_value(self.game_compat / 'pfx', sid)
+            _, report, output = self.first_screen('1\n')
+        self.assertEqual([(item['kind'], item['outcome']) for item in report['items']], [('resume', 'done')], output)
+
+    def test_without_proot_a_value_gone_after_the_list_stops_the_resume_before_wine(self):
+        import preparation_user_sid as user_sid
+        sid = user_sid.current_sid(self.environment)[0]
+        self.initialize()
+        user_sid.write_value(self.game_compat / 'pfx', sid)
+        self.without_proot()
+        original = batch.build
+
+        def listed(ctx):
+            listing = original(ctx)
+            (self.game_compat / 'pfx' / user_sid.SID_FILE).unlink()
+            return listing
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True), \
+                unittest.mock.patch.object(batch, 'build', side_effect=listed):
+            _, report, output, spawned = self.run_menu('y\n', self.menu)
+        entry = next(item for item in report['items'] if item['kind'] == 'resume')
+        self.assertEqual((entry['outcome'], entry.get('reason')), ('skipped', 'user-sid-missing'), output)
+        self.assertEqual(spawned, [])
+
     def test_an_initialized_game_is_resumed_by_the_batch(self):
         self.initialize()
         _, _, output = self.first_screen('q\n')
