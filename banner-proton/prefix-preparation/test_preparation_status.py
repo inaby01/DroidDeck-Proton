@@ -188,6 +188,24 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
                       '（recovery.sh の2・3・5・8はこのゲームで止まります）\n'
                       '  値は、prootの下の通常の利用者のセッションで recovery.sh の11を使うと書けます。\n', output)
 
+    def test_without_proot_or_as_user_id_0_the_next_step_is_the_resume_stop_of_prepare_sh(self):
+        import preparation_common
+        import preparation_user_sid as user_sid
+        self.initialize()  # A record without a SID (1.3.0) and no value in the prefix.
+        environment = self.environment
+        with patch.object(user_sid, 'proton_reads_value', return_value=True):
+            self.environment = dict(environment, DDNATV_ROOT='/nonexistent-native-root')
+            _, report, output = self.status()
+            self.assertEqual((self.entry(report)['next']['stage'], self.entry(report)['next']['reason']),
+                             ('user-sid', 'user-sid-missing'))
+            self.assertNotIn('prepare.sh で続きから進めます', output)
+            self.assertIn(user_sid.BLOCKER_TEXT['user-sid-missing'] + user_sid.ADD_TEXT, output)
+            self.environment = environment
+            with patch.object(preparation_common, 'root_user', return_value=True):
+                _, report, output = self.status()
+            self.assertEqual(self.entry(report)['next']['reason'], 'user-sid-root-user')
+            self.assertNotIn('prepare.sh で続きから進めます', output)
+
     def test_bound_game_with_a_missing_file_stops_in_both(self):
         self.use_folder_dependency()
         dll = self.f.exe.parent / 'mfc42.dll'

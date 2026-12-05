@@ -941,12 +941,14 @@ def _all_compatdata(steam):
 
 def _hold_prefix(compatdata, held):
     """Lock ``pfx`` as DroidDeck's ``heal_shared_data`` does (flock, exclusive) without waiting; the
-    descriptor is added to ``held``. False when another holds it; True when locked or absent."""
+    descriptor is added to ``held``. False when another holds it; True when locked or not opened."""
     import fcntl
     try:
         fd = os.open(Path(compatdata) / "pfx", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return True  # Nothing to put back there ("parent" for each item).
+    except OSError:
+        # Absent, a link or unreadable: nothing is written there (each item is "parent" or "unreadable"
+        # when it is opened folder by folder), and the other games go on.
+        return True
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

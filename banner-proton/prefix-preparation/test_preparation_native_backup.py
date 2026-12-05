@@ -70,13 +70,17 @@ class DescriptorTests(Fixture):
         self.assertEqual(backup.descriptors(self.prefix)["status"], "not-a-folder")
 
     def test_a_folder_on_the_way_that_is_a_link_is_not_backed_up(self):
-        drive = self.prefix / "pfx/drive_c"
-        drive.rename(self.root / "drive_c-moved")
-        drive.symlink_to(self.root / "drive_c-moved")  # Else another place's values would be kept for 42.
-        found = backup.descriptors(self.prefix)
-        self.assertEqual(found, {"status": "parent-link", "items": [], "unread": 0})
-        manifest = {**FolderTests.manifest(self), "descriptors": {"42": found}}
-        self.assertEqual(backup.incomplete(manifest), ["descriptors-42"])
+        for folder in (self.prefix, self.prefix / "pfx", self.prefix / "pfx/drive_c"):
+            with self.subTest(folder=folder.name):
+                moved = self.root / (folder.name + "-moved")
+                folder.rename(moved)
+                folder.symlink_to(moved)  # Else another place's values would be kept for 42.
+                found = backup.descriptors(self.prefix)
+                folder.unlink()
+                moved.rename(folder)
+                self.assertEqual(found, {"status": "parent-link", "items": [], "unread": 0})
+                manifest = {**FolderTests.manifest(self), "descriptors": {"42": found}}
+                self.assertEqual(backup.incomplete(manifest), ["descriptors-42"])
 
     @unittest.skipIf(os.geteuid() == 0, "root enters any folder")
     def test_a_folder_that_cannot_be_entered_is_counted(self):
@@ -608,6 +612,53 @@ class DescriptorOperationTests(Fixture):
         _, report, output = self.run13("1\n1\n")
         self.assertEqual(report["status"], "done", output)
         self.assertEqual(self.value("Vendor/file.bin"), SD)
+
+    def test_a_prefix_that_cannot_be_opened_is_named_and_the_other_games_go_on(self):
+        self.mark("Vendor/file.bin", mode=0o640)
+        found = backup.descriptors(self.prefix)
+        os.removexattr(self.data / "Vendor/file.bin", backup.WINE_SD)
+        other = self.prefix.parent / "43"
+        (other / "elsewhere").mkdir(parents=True)
+        (other / "pfx").symlink_to(other / "elsewhere")  # Not locked, not written: "parent" for each item.
+        script = self.root / "script-43"
+        script.mkdir(mode=0o700)
+        backup.save(script, self.home, FolderTests.manifest(self, descriptors={"42": found, "43": found}), {})
+        status, report, output = run_operation("descriptors", script, "1\n1\n", self.home)
+        self.assertEqual((status, report["status"]), (2, "done"), output)
+        self.assertEqual(report["result"]["42"]["counts"], {"same": 1, "restored": 1})
+        self.assertEqual(set(report["result"]["43"]["counts"]), {"parent"})
+        self.assertEqual(self.value("Vendor/file.bin"), SD)
+
+    def test_the_prefix_stays_locked_while_its_items_are_written(self):
+        import fcntl
+        original, tried = backup.put_back_descriptors, []
+
+        def written(prefix, items, apply=True):
+            if apply:
+                fd = os.open(Path(prefix) / "pfx", os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+                tried.append(prefix)
+            return original(prefix, items, apply)
+        with patch.object(backup, "put_back_descriptors", side_effect=written):
+            _, report, output = self.run13("1\n1\n")
+        self.assertEqual((report["status"], len(tried)), ("done", 1), output)
+        fd = os.open(self.prefix / "pfx", os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # Let go afterwards.
+
+    def test_a_result_near_the_limit_is_saved_with_the_counts_only(self):
+        import preparation_common
+        os.setxattr(self.data / "Vendor/file.bin", backup.WINE_SD, OTHER_SD)
+        with patch.object(preparation_common, "MAX_REPORT", (64 << 10) + 1):
+            _, report, output = self.run13("1\n1\n")
+        self.assertIs(report["items_left_out_for_size"], True, output)
+        self.assertEqual(report["result"]["42"]["items"], [])
+        self.assertEqual(report["result"]["42"]["items_not_listed"], 1)
+        self.assertEqual(report["result"]["42"]["counts"], {"same": 1, "different": 1})
 
     def test_a_result_too_large_keeps_only_the_counts(self):
         items = [{"path": "あ" * 200 + str(number), "result": "different"} for number in range(1000)]

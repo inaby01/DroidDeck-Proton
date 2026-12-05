@@ -388,6 +388,21 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
             _, report, output = self.first_screen('1\n')
         self.assertEqual([(item['kind'], item['outcome']) for item in report['items']], [('resume', 'done')], output)
 
+    def test_as_user_id_0_under_proot_a_resume_is_listed_as_not_done(self):
+        import preparation_common
+        import preparation_user_sid as user_sid
+        sid = user_sid.current_sid(self.environment)[0]
+        self.initialize()
+        user_sid.write_value(self.game_compat / 'pfx', sid)  # Even with the value: Wine would run as user 0.
+        before = self.protected()
+        with unittest.mock.patch.object(preparation_common, 'root_user', return_value=True), \
+                unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            status, report, output, spawned = self.run_menu('y\n', self.menu)
+        self.assertNotIn('続きから進める', output)
+        self.assertIn('[ID 42]: 利用者番号が0（root）のため', output.split('しないこと', 1)[1])
+        self.assertEqual((status, report, spawned), (0, None, []), output)
+        self.assertEqual(before, self.protected())
+
     def test_without_proot_a_value_gone_after_the_list_stops_the_resume_before_wine(self):
         import preparation_user_sid as user_sid
         sid = user_sid.current_sid(self.environment)[0]

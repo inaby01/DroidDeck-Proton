@@ -40,7 +40,13 @@ from preparation_prefix_dll import (
 from preparation_prefix_dll import HANDLER as PREFIX_DLL
 from preparation_processes import ProcessStopCheck
 from preparation_store import PrivateStore
-from preparation_user_sid import SID_FILE, current_sid, kept_blocker, write_value
+from preparation_user_sid import (
+    SID_FILE,
+    computable,
+    current_sid,
+    kept_blocker,
+    write_value,
+)
 
 MODE = "one-pass-game-preparation-result"
 SCOPE = "registered-game-one-pass-preparation"
@@ -481,6 +487,14 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
                                 accepted_exes=accepted_exes)
         if found:
             return stopped(*found)
+        stage.append("user-sid")
+        base = plan_recheck(record=record, record_sha256=record_digest, source=source, games=games, records=RECORDS,
+                            **common, **extra)
+        found = resume_sid_stop(record, base.compatdata,
+                                safe_path(common["steam"]) / "compatibilitytools.d" / base.customization.directory,
+                                common["environment"], common["config"])
+        if found:
+            return stopped("user-sid", *found)
         stage.append("binding-history")
         history = []
         if os.path.lexists(management):
@@ -598,6 +612,31 @@ SID_TEXT = {
     "machine-id-unreadable": "/etc/machine-id の先頭16文字を読めないか、16進数でないため、利用者のSIDを計算できません。"
                              "何も変更していません。",
 }
+
+
+def resume_sid_stop(record, compatdata, slot, environment, config):
+    """Why a resume does not go on for the user SID (design: app update 7, 8): ``(reason, text)`` or None.
+    Menu 1 and ``prepare.sh`` stop on it and the status check shows it, from this one place."""
+    from preparation_user_sid import ADD_TEXT, BLOCKER_TEXT, launch_blockers
+    user_sid = record.get("user_sid")
+    if user_sid is not None and kept_blocker(record, compatdata / "pfx") is not None:
+        # The value is written only when the SID computed again is the record's.
+        computed, reason = current_sid(environment)
+        if computed is None:
+            return "user-sid-" + reason, SID_TEXT[reason]
+        if computed != user_sid:
+            return "user-sid-changed", sid_changed_text(config)
+    if computable(environment) == "root-user":
+        # A fake root under proot (sudo, su): Wine would run as user 0, as recovery.sh 1 refuses.
+        return "user-sid-root-user", SID_TEXT["root-user"]
+    if without_proot(environment):
+        # Without proot a resume starts Wine and assigns this Proton: as for recovery.sh 5, the value
+        # must be in the prefix and the Proton must read it.
+        blockers = launch_blockers(record, compatdata / "pfx", slot, environment)
+        if blockers:
+            return blockers[0], ("".join(BLOCKER_TEXT[code] for code in blockers) +
+                                 (ADD_TEXT if "user-sid-missing" in blockers else ""))
+    return None
 
 
 def sid_changed_text(config):
@@ -867,17 +906,11 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
         # missing one is written only when the SID computed again is the record's (checked below).
         stage = "user-sid"
         user_sid = record.get("user_sid") if record is not None else None
-        sid_stop = None
-        if label == "新規" or user_sid is not None:
+        if label == "新規":
             computed, reason = current_sid(environment)
-            if label == "新規":
-                if computed is None:
-                    raise Stopped(stage, "user-sid-" + reason, SID_TEXT[reason])
-                user_sid = computed
-            elif computed is None:
-                sid_stop = ("user-sid-" + reason, SID_TEXT[reason])
-            elif computed != user_sid:
-                sid_stop = ("user-sid-changed", sid_changed_text(config))
+            if computed is None:
+                raise Stopped(stage, "user-sid-" + reason, SID_TEXT[reason])
+            user_sid = computed
 
         def refresh_init():
             return plan_game_prefix(source=source, games=catalog(), key=key, profile_id=profile_id, inventory=inventory,
@@ -897,17 +930,10 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             proton = _proton(base.inventory, base.customization, base.runtime, base.tool_writes)
             paths = [str(base.compatdata), str(base.work), str(base.private_home)]
             compatdata = base.compatdata
-            if sid_stop is not None and kept_blocker(record, compatdata / "pfx") is not None:
-                raise Stopped("user-sid", *sid_stop)
-            if without_proot(environment):
-                # Without proot a resume starts Wine and assigns this Proton: as for recovery.sh 5, the value
-                # must be in the prefix and the Proton must read it (design: app update 7, 8).
-                from preparation_user_sid import ADD_TEXT, BLOCKER_TEXT, launch_blockers
-                blockers = launch_blockers(record, compatdata / "pfx",
-                                           steam / "compatibilitytools.d" / proton["directory"], environment)
-                if blockers:
-                    raise Stopped("user-sid", blockers[0], "".join(BLOCKER_TEXT[code] for code in blockers) +
-                                  (ADD_TEXT if "user-sid-missing" in blockers else ""))
+            found = resume_sid_stop(record, compatdata, steam / "compatibilitytools.d" / proton["directory"],
+                                    environment, config)
+            if found:
+                raise Stopped("user-sid", *found)
         binding = plan_binding(steam, settings, key, proton["directory"])
         stage = "binding-history"
         if os.path.lexists(management):

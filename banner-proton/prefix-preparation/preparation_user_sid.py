@@ -315,7 +315,7 @@ def sid_changes(pfx, slot, environment=None, machine_id=None):
 
 
 BLOCKER_TEXT = {
-    "user-sid-missing": "記録にある利用者のSIDの値が、prefixにありません（または違う値です）。",
+    "user-sid-missing": "prefixに、利用者のSIDの正しい値がありません（値がないか、読めないか、違う値です）。",
     "proton-ignores-user-sid": "「proot なしで実行」がオンで、このProtonは利用者のSIDの値を読みません。",
 }
 SID_CHANGE_TEXT = ("このprefixの利用者のSIDの値は、今のSIDと違います。このProtonは値を読まないので、"
