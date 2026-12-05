@@ -69,6 +69,15 @@ class DescriptorTests(Fixture):
         self.data.symlink_to(self.root / "moved")
         self.assertEqual(backup.descriptors(self.prefix)["status"], "not-a-folder")
 
+    def test_a_folder_on_the_way_that_is_a_link_is_not_backed_up(self):
+        drive = self.prefix / "pfx/drive_c"
+        drive.rename(self.root / "drive_c-moved")
+        drive.symlink_to(self.root / "drive_c-moved")  # Else another place's values would be kept for 42.
+        found = backup.descriptors(self.prefix)
+        self.assertEqual(found, {"status": "parent-link", "items": [], "unread": 0})
+        manifest = {**FolderTests.manifest(self), "descriptors": {"42": found}}
+        self.assertEqual(backup.incomplete(manifest), ["descriptors-42"])
+
     @unittest.skipIf(os.geteuid() == 0, "root enters any folder")
     def test_a_folder_that_cannot_be_entered_is_counted(self):
         (self.data / "Vendor").chmod(0)
@@ -586,6 +595,32 @@ class DescriptorOperationTests(Fixture):
         self.assertEqual(report["native_backup"], {"status": "input-unreadable", "error_class": "OSError"})
         self.assertIn("入力を読めませんでした", output.getvalue())
 
+    def test_a_prefix_locked_by_droiddeck_stops_before_writing(self):
+        import fcntl
+        fd = os.open(self.prefix / "pfx", os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)  # As heal_shared_data holds it while it changes ProgramData.
+        _, report, output = self.run13("1\n1\n")
+        self.assertEqual((report["status"], report["stage"]), ("stopped", "native-descriptors-write"), output)
+        self.assertIn("game prefix in use: 42", report["reason"])
+        self.assertIsNone(self.value("Vendor/file.bin"))
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        _, report, output = self.run13("1\n1\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertEqual(self.value("Vendor/file.bin"), SD)
+
+    def test_a_result_too_large_keeps_only_the_counts(self):
+        items = [{"path": "あ" * 200 + str(number), "result": "different"} for number in range(1000)]
+        part = {"counts": {"different": 1000}, "items": items, "items_not_listed": 5}
+        report = {"preview": {"42": dict(part)}, "result": {"42": dict(part, items=list(items))}}
+        backup._fit(report)
+        self.assertEqual(report["result"]["42"], {"counts": {"different": 1000}, "items": [], "items_not_listed": 1005})
+        self.assertEqual(report["preview"]["42"]["items"], [])
+        self.assertIs(report["items_left_out_for_size"], True)
+        small = {"result": {"42": {"counts": {"different": 1}, "items": items[:1], "items_not_listed": 0}}}
+        backup._fit(small)
+        self.assertEqual((small["result"]["42"]["items"], "items_left_out_for_size" in small), (items[:1], False))
+
     def test_without_a_backup_nothing_is_asked(self):
         status, report, output = run_operation("descriptors", self.root, "", self.home)
         self.assertEqual((status, report), (0, None))
@@ -669,6 +704,36 @@ class LinkOperationTests(LinkTests):
         _, report, output = self.run12("1\n1\n")
         self.assertEqual((report["status"], report["reason"]), ("stopped", "library folders unreadable"), output)
         self.assertTrue((self.runtime / backup.NATIVE_LINKS).exists())
+
+    def test_a_library_added_after_the_confirmation_is_checked_under_the_lock(self):
+        import io
+        library = self.runtime.parent / "sd"
+        (library / "steamapps/compatdata/77").mkdir(parents=True)
+        vdf = self.runtime / "root/.local/share/Steam/steamapps/libraryfolders.vdf"
+
+        class Answers(io.StringIO):
+            def readline(self, size=-1):
+                line = super().readline(size)
+                if self.tell() == len(self.getvalue()):  # The confirmation: an SD card is added meanwhile.
+                    vdf.write_text('"libraryfolders"\n{\n "1"\n {\n  "path" "' + str(library) + '"\n }\n}\n')
+                return line
+        with patch.object(backup, "_clear", side_effect=lambda folder, proc_root: folder.name != "77"):
+            _, report, output = run_operation("links", self.script, "", self.runtime / "root",
+                                              stream=Answers("1\n1\n"), runtime_root=self.runtime)
+        self.assertEqual((report["status"], report["stage"]), ("stopped", "native-links-write"), output)
+        self.assertIn("game prefix in use: 77", report["reason"])
+        self.assertTrue((self.runtime / backup.NATIVE_LINKS).exists())
+
+    def test_a_library_list_that_cannot_be_used_is_unreadable(self):
+        steam = self.runtime.parent / "steam"
+        (steam / "steamapps").mkdir(parents=True)
+        vdf = steam / "steamapps/libraryfolders.vdf"
+        vdf.write_text('"libraryfolders"\n{\n "contentstatsid" "-1"\n "0"\n {\n  "path" "/x"\n }\n}\n')
+        self.assertEqual(backup.library_folders(steam), ([steam, Path("/x")], True))
+        for text in ('"libraryfolders" "x"\n', '"libraryfolders"\n{\n "0"\n {\n  "path" "x"\n }\n}\n',
+                     '"libraryfolders"\n{\n "0" "x"\n}\n'):
+            vdf.write_text(text)
+            self.assertFalse(backup.library_folders(steam)[1], text)
 
     def test_a_running_game_stops_before_writing(self):
         from preparation_processes import ProcessStopCheck

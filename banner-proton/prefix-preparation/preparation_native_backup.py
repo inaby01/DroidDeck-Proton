@@ -96,6 +96,13 @@ def descriptors(prefix):
     {"status", "items": [{"path", "kind", "value", "mode"}], "unread": n}. Only entries holding the
     attribute are kept; a folder that cannot be entered is counted in ``unread``."""
     root = Path(prefix) / SHARED_DATA
+    # As 13 opens it: no folder on the way may be a link (else another place's values would be kept).
+    for folder in [Path(prefix)] + [Path(prefix).joinpath(*SHARED_DATA.split("/")[:end]) for end in (1, 2)]:
+        try:
+            if stat.S_ISLNK(os.lstat(folder).st_mode):
+                return {"status": "parent-link", "items": [], "unread": 0}
+        except FileNotFoundError:
+            return {"status": "missing", "items": [], "unread": 0}
     try:
         info = os.lstat(root)
     except FileNotFoundError:
@@ -535,10 +542,15 @@ def library_folders(steam):
         return folders, False
     try:
         entries = Document(raw).node(("libraryfolders",)).value
-        for entry in entries.values() if type(entries) is dict else ():
+        require(type(entries) is dict, "library list not a block")
+        for key, entry in entries.items():
+            if not key.isdecimal():
+                continue  # Other keys (such as contentstatsid) name no library.
             value = entry.value.get("path") if type(entry.value) is dict else None
             path = value.value if value is not None else None
-            if type(path) is str and path.startswith("/") and Path(path) not in folders:
+            # A library whose path cannot be used is not left out silently: the list is unreadable then.
+            require(type(path) is str and path.startswith("/"), "library path unusable")
+            if Path(path) not in folders:
                 folders.append(Path(path))
     except FAILURES:
         return folders, False
@@ -868,6 +880,22 @@ def _compact(kind, found):
     return {folder: part(results) for folder, results in found.items()}
 
 
+def _fit(report):
+    """Keep the result JSON under its limit (with room for what saving adds): when it would not fit, the
+    listed items are left out and only their counts stay (the screen listed them all)."""
+    import json
+
+    from preparation_common import MAX_REPORT
+    if len(json.dumps(report, ensure_ascii=True, indent=2).encode()) <= MAX_REPORT - (64 << 10):
+        return
+    for key in ("preview", "result"):
+        for part in (report.get(key) or {}).values():
+            if type(part) is dict and "items" in part:
+                part["items_not_listed"] += len(part["items"])
+                part["items"] = []
+    report["items_left_out_for_size"] = True
+
+
 def _choose(directory, home, stream, output):
     names = listed(directory)
     if not names:
@@ -909,6 +937,26 @@ def _all_compatdata(steam):
             continue
         found += [base / name for name in names]
     return found
+
+
+def _hold_prefix(compatdata, held):
+    """Lock ``pfx`` as DroidDeck's ``heal_shared_data`` does (flock, exclusive) without waiting; the
+    descriptor is added to ``held``. False when another holds it; True when locked or absent."""
+    import fcntl
+    try:
+        fd = os.open(Path(compatdata) / "pfx", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return True  # Nothing to put back there ("parent" for each item).
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    except BaseException:
+        os.close(fd)
+        raise
+    held.append(fd)
+    return True
 
 
 def _clear(compatdata, proc_root):
@@ -972,13 +1020,23 @@ def _operation(kind, directory, renderer, config, *, input_stream=None, output_s
             selection._private_report_directory(home, [steam, settings])
             lock = _hashlib.sha256(("native-backup:" + kind).encode()).hexdigest()
             with PrivateStore(management, create=True) as store, store.locked(lock):
-                busy = [folder.name for folder in folders if not _clear(folder, proc_root)]
-                require(not busy, "game prefix in use: " + ",".join(busy))
                 if kind == "links":
-                    done = put_back_links(runtime_root, manifest)
-                else:
-                    done = {folder: put_back_descriptors(base / folder, entry["items"])
-                            for folder, entry in manifest["descriptors"].items()}
+                    folders = _all_compatdata(steam)  # Listed again: a library or game may have been added.
+                held = []
+                try:
+                    busy = [folder.name for folder in folders if not _clear(folder, proc_root)]
+                    if kind != "links":
+                        # DroidDeck's heal_shared_data holds this lock while it changes ProgramData.
+                        busy += [folder.name for folder in folders if not _hold_prefix(folder, held)]
+                    require(not busy, "game prefix in use: " + ",".join(sorted(set(busy))))
+                    if kind == "links":
+                        done = put_back_links(runtime_root, manifest)
+                    else:
+                        done = {folder: put_back_descriptors(base / folder, entry["items"])
+                                for folder, entry in manifest["descriptors"].items()}
+                finally:
+                    for fd in held:
+                        os.close(fd)
             report.update(status="done", result=_compact(kind, done), writes=[{"scope": "native-" + kind + "-put-back"}])
             if kind == "links" and done["marker"] == "not-removable":
                 # The marker could not be removed now: nothing was put back.
@@ -994,6 +1052,7 @@ def _operation(kind, directory, renderer, config, *, input_stream=None, output_s
             report["writes"] = [{"scope": "native-" + kind + "-partial-preserve-and-inspect"}]
         print("検査停止: " + selection._text(report["check"]) + " / " +
               selection._text(str(report["reason"] or report["error_class"])), file=output)
+    _fit(report)
     try:
         saved, _ = selection.save_selection_result(directory, home, report, [steam, settings])
     except (OSError, ValueError):

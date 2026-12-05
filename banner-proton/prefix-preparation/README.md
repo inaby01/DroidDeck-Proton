@@ -294,22 +294,25 @@ not the SID it computes there (user ID 0), and widen modes, under `ProgramData`.
   is a new folder `native-backups/native-backup-<time>-<hex>` next to the script (shared storage),
   never overwritten, named on screen with the SHA-256 of its `manifest.json`. That digest is also
   kept below home (`.local/state/droiddeck-prefix-preparation/native-backups/`); 12 and 13 use a
-  backup only when its manifest still has it. What could not be read is listed, and such a backup
-  is shown as incomplete (as is one whose runtime version could not be read). It is refused without
-  proot, as user ID 0, or when DroidDeck's markers of the rewrite are present; an answer that
-  cannot be read makes no backup.
+  backup only when its manifest still has it. The descriptors of a prefix with a link on the way to
+  `ProgramData` are not backed up, and a library list with an entry it cannot use counts as
+  unreadable. What could not be read is listed, and such a backup is shown as incomplete (as is one
+  whose runtime version could not be read). It is refused without proot, as user ID 0, or when
+  DroidDeck's markers of the rewrite are present; an answer that cannot be read makes no backup.
 - `recovery.sh` 12 removes DroidDeck's marker `etc/droiddeck/native-symlinks` first (stops, with
-  nothing put back, when it cannot), then puts back each link whose current relative target names the same place as the
-  backup's, and the modes of loader files whose content still equals the backup. With another
-  runtime version it puts back only links under `root/`. 13 puts back each `user.wine.sd` that is
-  missing (adding the owner's write bit for the write, as DroidDeck does when it removes one), and
-  the mode; another value is left and named. It opens the prefix down to `ProgramData` one folder
-  at a time without following a link. A game with any item not put back should not be started.
-  Both refuse without proot or as user ID 0, show what they would do, ask, and under the store lock
-  check that no game prefix is in use (12: every library's `compatdata`; 13: the backup's games)
-  and write; an error in one item is named and the rest goes on. Links are replaced through a
-  new link and a rename; no item is created. The result JSON keeps the counts and up to 1000 items
-  that are not as expected; the screen lists them all.
+  nothing put back, when it cannot), then puts back each link whose current relative target names
+  the same place as the backup's, and the modes of loader files whose content still equals the
+  backup. With another runtime version it puts back only links under `root/`. 13 puts back each
+  `user.wine.sd` that is missing (adding the owner's write bit for the write, as DroidDeck does when
+  it removes one), and the mode; another value is left and named. It opens the prefix down to
+  `ProgramData` one folder at a time without following a link. A game with any item not put back
+  should not be started. Both refuse without proot or as user ID 0, show what they would do, ask,
+  and under the store lock check that no game prefix is in use (12: every library's `compatdata`,
+  listed again there; 13: the backup's games, each `pfx` also locked as DroidDeck's
+  `heal_shared_data` locks it) and write; an error in one item is named and the rest goes on. Links
+  are replaced through a new link and a rename; no item is created. The result JSON keeps the counts
+  and up to 1000 items that are not as expected (only the counts when even that would not fit); the
+  screen lists them all.
 
 ## Replacing an earlier tool version
 
