@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 
 from preparation_assets import digest_json, exe_identity, inspect_assets_from_folder
-from preparation_common import VERSION, Invalid, require, safe_path
+from preparation_common import VERSION, Invalid, require, safe_path, without_proot
 from preparation_game_prefix import (
     NON_ASCII_NOTE,
     PROCESS_BLOCKER,
@@ -899,6 +899,15 @@ def interactive_one_pass(directory, renderer, config, *, input_stream=None, outp
             compatdata = base.compatdata
             if sid_stop is not None and kept_blocker(record, compatdata / "pfx") is not None:
                 raise Stopped("user-sid", *sid_stop)
+            if without_proot(environment):
+                # Without proot a resume starts Wine and assigns this Proton: as for recovery.sh 5, the value
+                # must be in the prefix and the Proton must read it (design: app update 7, 8).
+                from preparation_user_sid import ADD_TEXT, BLOCKER_TEXT, launch_blockers
+                blockers = launch_blockers(record, compatdata / "pfx",
+                                           steam / "compatibilitytools.d" / proton["directory"], environment)
+                if blockers:
+                    raise Stopped("user-sid", blockers[0], "".join(BLOCKER_TEXT[code] for code in blockers) +
+                                  (ADD_TEXT if "user-sid-missing" in blockers else ""))
         binding = plan_binding(steam, settings, key, proton["directory"])
         stage = "binding-history"
         if os.path.lexists(management):

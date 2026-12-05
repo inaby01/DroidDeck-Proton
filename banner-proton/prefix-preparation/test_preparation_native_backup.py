@@ -702,7 +702,8 @@ class LinkOperationTests(LinkTests):
         self.assertIn("game prefix in use: 77", report["reason"])
         (steam / "steamapps/libraryfolders.vdf").write_bytes(b"\xff")  # A list that cannot be read stops.
         _, report, output = self.run12("1\n1\n")
-        self.assertEqual((report["status"], report["reason"]), ("stopped", "library folders unreadable"), output)
+        self.assertEqual((report["status"], report["stage"], report["reason"]),
+                         ("stopped", "native-links-check", "library folders unreadable"), output)  # Before asking.
         self.assertTrue((self.runtime / backup.NATIVE_LINKS).exists())
 
     def test_a_library_added_after_the_confirmation_is_checked_under_the_lock(self):

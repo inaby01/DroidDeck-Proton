@@ -399,16 +399,12 @@ class EntryTests(unittest.TestCase):
         return batch.interactive_entry(entry, "/x", None, {}, input_stream=stream, output_stream=self.output,
                                        environment=environment)
 
-    def test_prepare_is_refused_before_anything(self):
-        with patch.object(batch, "interactive_batch", side_effect=AssertionError("refused first")):
-            self.assertEqual(self.run_entry("prepare", "", WITHOUT), (1, None))
-            with patch.object(os, "getuid", return_value=0):
-                self.assertEqual(self.run_entry("prepare", "", {}), (1, None))
-        self.assertIn("proot なしで実行", self.output.getvalue())
-        self.assertIn("利用者番号が0", self.output.getvalue())
-        if os.getuid() != 0:
-            with patch.object(batch, "interactive_batch", return_value=(0, None)) as ran:
-                self.assertEqual(self.run_entry("prepare", "", {}), (0, None))
+    def test_prepare_is_not_refused_as_a_whole(self):
+        # New games are left out by the list itself (design: app update 8; test_preparation_batch).
+        for environment in (WITHOUT, {}):
+            with self.subTest(environment=environment), \
+                    patch.object(batch, "interactive_batch", return_value=(0, None)) as ran:
+                self.assertEqual(self.run_entry("prepare", "", environment), (0, None))
             ran.assert_called_once()
 
     def test_recovery_refuses_its_writing_operations(self):

@@ -45,6 +45,11 @@ STAGE_TEXT = {
     "binding": "設定（3つのファイル）の書き換え",
 }
 SKIP_TEXT = {
+    # The SID is computed only under proot as an ordinary user (design: app update 7, 8).
+    "user-sid-without-proot": "「proot なしで実行」がオンのため、利用者のSIDを計算できず、準備を進めません"
+                              "（オフにし、通常の利用者のセッションで prepare.sh を実行すると準備できます）",
+    "user-sid-root-user": "利用者番号が0（root）のため、利用者のSIDを計算できず、準備を進めません"
+                          "（通常の利用者のセッションで prepare.sh を実行してください）",
     "no-record-prefix-exists": "ツールの記録がなく、prefixがあります",
     "non-ascii-path": "EXEのパスに日本語などが含まれます（まとめての実行では準備しません。recovery.sh の1で準備できます）",
     "profile-not-automatic": "自動で選べる作品プロファイルがありません（recovery.sh の1で選んでください）",
@@ -322,8 +327,10 @@ def build(ctx):
 
 def _skip_text(reason, next_step=None):
     if reason.startswith("move-blocked:"):
-        return ("移すと途中で止まる状態です（" + reason.removeprefix("move-blocked:") + "）。"
-                "status.shで確かめてください")
+        from preparation_user_sid import BLOCKER_TEXT
+        codes = reason.removeprefix("move-blocked:")
+        notes = "".join(BLOCKER_TEXT[code] for code in codes.split(",") if code in BLOCKER_TEXT)
+        return "移すと途中で止まる状態です（" + codes + "）。" + notes + "status.shで確かめてください"
     if reason.startswith("unreadable:"):
         return "記録や設定を読めません（" + reason.removeprefix("unreadable:") + "）。status.shで確かめてください"
     if reason in SKIP_TEXT:
@@ -1390,9 +1397,9 @@ def interactive_workflow(directory, renderer, config=None, *, input_stream=None,
 
 
 def refused_here(output, environment=None):
-    """Preparing new games and writes that need preparing again afterwards run only under proot as an
-    ordinary user (design: app update 7, 8): without proot, or with getuid() 0 (a fake root under
-    proot), the user SID cannot be computed. Says so and returns True when refused."""
+    """recovery.sh's operations that prepare a game, add a value or need preparing again afterwards run
+    only under proot as an ordinary user (design: app update 7, 8): without proot, or with getuid() 0 (a
+    fake root under proot), the user SID cannot be computed. Says so and returns True when refused."""
     import preparation_common
     if without_proot(environment):
         reason = "「proot なしで実行」がオンです"
@@ -1409,9 +1416,9 @@ def interactive_entry(entry, directory, renderer, config, **options):
     """The four scripts of 1.0.0, one use each."""
     require(entry in ENTRIES, "unknown entry")
     if entry == "prepare":
-        import sys
-        if refused_here(options.get("output_stream") or sys.stdout, options.get("environment")):
-            return 1, None
+        # Not refused as a whole (design: app update 8): without proot (or as user ID 0) new games are
+        # listed under "not done" (the SID cannot be computed); placing, moving and resuming go on with
+        # the conditions of design 7.
         return interactive_batch(directory, renderer, config, **options)
     if entry == "status":
         from preparation_status import interactive_status

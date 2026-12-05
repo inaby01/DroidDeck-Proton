@@ -541,9 +541,8 @@ class EntryTests(StatusMixin, ONE['OnePassTests']):
         import subprocess
         selection = ONE['GAME']['DEP']['TRIAL']['BASE']['selection']
         for entry, answer, expected, absent in (
-                # The script runs in its own process, so a test run as root sees the refusal (design: app update 7).
-                ('prepare', 'n\n', '利用者番号が0（root）です' if os.getuid() == 0 else
-                 '配布物・準備用Proton・登録済みのゲームを照合しています', '1. 1本だけ準備する'),
+                # Not refused as a whole, as root too (design: app update 8): only new games are left out.
+                ('prepare', 'n\n', '配布物・準備用Proton・登録済みのゲームを照合しています', '1. 1本だけ準備する'),
                 ('recovery', 'q\n', '1. 1本だけ準備する', 'この内容で実行しますか？'),
                 ('status', '', 'ゲームの状態を確認します', 'この内容で実行しますか？'),
                 ('diagnose', '', 'DroidDeckの中の環境を測り', 'この内容で実行しますか？')):

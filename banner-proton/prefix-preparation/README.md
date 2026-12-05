@@ -260,9 +260,11 @@ DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real
 - read the added-games list under `/data/user/0` through `/data/data` when the former is that link;
 - use glibc's `pidfd_open`/`pidfd_send_signal` when Python's answer `ENOSYS`.
 
-- Preparing new games (`prepare.sh`, `recovery.sh` 1 and 4) and the writes that need preparing
-  again afterwards (`recovery.sh` 7 and 10), 11, 12 and 13 run only under proot as an ordinary
-  user. Without proot, or as user ID 0, they say so and change nothing.
+- `recovery.sh` 1 and 4 (preparing a game), the writes that need preparing again afterwards
+  (`recovery.sh` 7 and 10), 11, 12 and 13 run only under proot as an ordinary user. Without proot,
+  or as user ID 0, they say so and change nothing. `prepare.sh` still places the Proton and moves
+  games there; it lists new games under what it does not do, and resumes a game only when the
+  prefix has the value and the Proton reads it (as for `recovery.sh` 5).
 - A preparation (one pass and `recovery.sh` 4) computes the SID before the initialization, keeps it
   in the initialization record (`user_sid`) and writes it to the prefix as `pfx/.softdenchi-user-sid`.
   A preparation Proton that ships `softdenchi_user_sid_support` uses that value when it runs

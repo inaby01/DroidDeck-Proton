@@ -329,6 +329,51 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         self.assertNotIn('続きから進める', output)
         self.assertIn('user-sid-changed', output.split('しないこと', 1)[1])  # Already on the list, not at the run.
 
+    def without_proot(self):
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+
+    def test_without_proot_or_as_user_id_0_a_new_game_is_listed_as_not_done(self):
+        # prepare.sh is not refused as a whole (design: app update 8): new games only.
+        before = self.protected()
+        import preparation_common
+        for text, root in (('「proot なしで実行」がオンのため、利用者のSIDを計算できず、準備を進めません', False),
+                           ('利用者番号が0（root）のため、利用者のSIDを計算できず、準備を進めません', True)):
+            environment = self.environment
+            if not root:
+                self.without_proot()
+            with unittest.mock.patch.object(preparation_common, 'root_user', return_value=root):
+                status, report, output = self.first_screen('1\n')
+            self.environment = environment
+            self.assertEqual((status, report), (0, None), output)
+            self.assertIn('[ID 42]: ' + text, output.split('しないこと', 1)[1])
+            self.assertNotIn('を新しく準備する', output)
+        self.assertEqual(before, self.protected())
+        self.assertFalse(self.game_compat.exists())
+
+    def test_without_proot_a_resume_needs_the_value_and_a_proton_that_reads_it(self):
+        import functools
+
+        import preparation_game_prefix
+        import preparation_user_sid as user_sid
+        sid = user_sid.current_sid(self.environment)[0]
+        with unittest.mock.patch.object(preparation_game_prefix, 'GamePrefixSession',
+                                        functools.partial(preparation_game_prefix.GamePrefixSession, user_sid=sid)):
+            self.initialize()
+        user_sid.write_value(self.game_compat / 'pfx', sid)
+        self.without_proot()
+        before = self.protected()
+        _, _, output = self.first_screen('q\n')
+        self.assertNotIn('続きから進める', output)  # It would start Wine with a Proton that ignores the value.
+        self.assertIn(user_sid.BLOCKER_TEXT['proton-ignores-user-sid'], output.split('しないこと', 1)[1])
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            (self.game_compat / 'pfx' / user_sid.SID_FILE).unlink()
+            _, _, output = self.first_screen('q\n')
+            self.assertIn('「proot なしで実行」がオンのため、利用者のSIDを計算できず', output.split('しないこと', 1)[1])
+            self.assertEqual(before, self.protected())
+            user_sid.write_value(self.game_compat / 'pfx', sid)
+            _, report, output = self.first_screen('1\n')
+        self.assertEqual([(item['kind'], item['outcome']) for item in report['items']], [('resume', 'done')], output)
+
     def test_an_initialized_game_is_resumed_by_the_batch(self):
         self.initialize()
         _, _, output = self.first_screen('q\n')
@@ -599,6 +644,17 @@ class MoveBatchTests(BatchFixture, UPDATE['MoveFixture'], ONE['OnePassTests']):
         self.assertEqual(self.selection()['kind'], 'bound')
         self.assertIn('最初の起動が長くなることがあります', output)
 
+    def test_without_proot_a_move_needs_a_proton_that_reads_the_value(self):
+        import preparation_user_sid as user_sid
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        _, _, output = self.first_screen('q\n')
+        self.assertIn('移すと途中で止まる状態です（proton-ignores-user-sid）。' + user_sid.BLOCKER_TEXT['proton-ignores-user-sid'],
+                      output.split('しないこと', 1)[1])
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            _, report, output = self.first_screen('1\n')
+        self.assertEqual([(item['kind'], item['outcome']) for item in report['items']], [('move', 'done')], output)
+        self.assertEqual(self.selection()['kind'], 'bound')
+
     def test_slot_not_replaced_by_this_bundle_is_not_moved(self):
         self.config['supersedes'] = []
         _, _, output = self.first_screen('1\n')
@@ -703,6 +759,16 @@ class PlacementBatchTests(BatchFixture, ONE['OnePassTests']):
         self.assertIn('置く確認に使った登録: Example [ID 42]', output)
         self.assertIn('[ID 42] を新しく準備する', output.split('新しいProtonを置きました', 1)[1])
         self.assertIn('取り消しました（新しいProtonは置いたままです）', output)
+        self.assertFalse(self.game_compat.exists())
+
+    def test_without_proot_the_proton_is_placed_and_new_games_are_not_prepared(self):
+        slot = self.f.steam / 'compatibilitytools.d' / update.bundle_directory(self.config)
+        shutil.rmtree(slot)
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        _, report, output = self.first_screen('1\n')
+        self.assertTrue(slot.is_dir(), output)  # Placing starts no Wine and needs no SID (design: app update 8).
+        self.assertEqual(report['placement']['confirmation'], '42')
+        self.assertIn('利用者のSIDを計算できず', output.split('新しいProtonを置きました', 1)[1])
         self.assertFalse(self.game_compat.exists())
 
     def test_a_stop_in_the_list_after_placement_is_saved_with_its_reason(self):
