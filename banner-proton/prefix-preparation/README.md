@@ -12,7 +12,7 @@ game's own entries in DroidDeck's three settings files (with backups), the remov
 prefix (`recovery.sh` 7 only), and the removal or in-place replacement of a preparation Proton
 (`recovery.sh` 10 only); existing prefixes are never adopted.
 
-Current version: 1.4.0 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 1.4.1 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -289,34 +289,51 @@ Turning the option on lets DroidDeck rewrite the runtime once (`NativeGuest.prep
 absolute link in the runtime becomes relative, except targets under `/proc /dev /sys /sdcard /storage
 /data /system /vendor /apex /system_ext /product /odm /linkerconfig /mnt`, and `ld.so` and
 `libc.so.6` are replaced by patched copies with wider modes. Nothing undoes this when it is turned
-off. A game start without proot also lets `heal_shared_data` remove `user.wine.sd` whose owner is
-not the SID it computes there (user ID 0), and widen modes, under `ProgramData`.
+off. With the same runtime version, turning it on again rewrites almost nothing: the relinking
+stops while `etc/droiddeck/native-symlinks` holds the installed version, the patch leaves patched
+call sites alone and writes no file when nothing is left to patch, and the library folders' list
+is written again only when its signature changed. A game start without proot also lets
+`heal_shared_data` remove `user.wine.sd` whose owner is not the SID it computes there (user ID 0),
+and widen modes, under `ProgramData`.
 
-- `diagnose.sh` offers, at its end and only when `backup` is typed, a backup of what the option
-  rewrites: those links, the loader files (copies and modes), `zenity` of each slot, `dosdevices`
-  of every library, and `user.wine.sd` with modes under `ProgramData` of the registered games. It
-  is a new folder `native-backups/native-backup-<time>-<hex>` next to the script (shared storage),
-  never overwritten, named on screen with the SHA-256 of its `manifest.json`. That digest is also
-  kept below home (`.local/state/droiddeck-prefix-preparation/native-backups/`); 12 and 13 use a
-  backup only when its manifest still has it. The descriptors of a prefix with a link on the way to
-  `ProgramData` are not backed up, and a library list with an entry it cannot use counts as
-  unreadable. What could not be read is listed, and such a backup is shown as incomplete (as is one
-  whose runtime version could not be read). It is refused without proot, as user ID 0, or when
-  DroidDeck's markers of the rewrite are present; an answer that cannot be read makes no backup.
-- `recovery.sh` 12 removes DroidDeck's marker `etc/droiddeck/native-symlinks` first (stops, with
-  nothing put back, when it cannot), then puts back each link whose current relative target names
-  the same place as the backup's, and the modes of loader files whose content still equals the
-  backup. With another runtime version it puts back only links under `root/`. 13 puts back each
-  `user.wine.sd` that is missing (adding the owner's write bit for the write, as DroidDeck does when
-  it removes one), and the mode; another value is left and named. It opens the prefix down to
-  `ProgramData` one folder at a time without following a link. A game with any item not put back
-  should not be started. Both refuse without proot or as user ID 0, show what they would do, ask,
-  and under the store lock check that no game prefix is in use (12: every library's `compatdata`,
-  listed again there; 13: the backup's games, each `pfx` also locked as DroidDeck's
-  `heal_shared_data` locks it) and write; an error in one item is named and the rest goes on. Links
-  are replaced through a new link and a rename; no item is created. The result JSON keeps the counts
-  and up to 1000 items that are not as expected (only the counts when even that would not fit); the
-  screen lists them all.
+- `diagnose.sh` offers, at its end and only when `b` is typed (`backup` up to 1.4.0), a backup of
+  what the option rewrites: those links, the loader files (copies, modes and modification times),
+  `zenity` of each slot, `dosdevices` of every library, `user.wine.sd` with modes under
+  `ProgramData` of the registered games, and DroidDeck's markers of the rewrite (`native-symlinks`,
+  `native-runpath-signature`, `zz-droiddeck-native.conf`: absent, or their SHA-256, size and text;
+  read without following a link, also for a folder on the way). The backup is the state to come back
+  to, also when DroidDeck already prepared the runtime for the option (its markers present; a marker
+  that cannot be read makes the backup incomplete). It is a new folder
+  `native-backups/native-backup-<time>-<hex>` next to the script (shared storage), never
+  overwritten, named on screen with the SHA-256 of its `manifest.json`. That digest is also kept
+  below home (`.local/state/droiddeck-prefix-preparation/native-backups/`); 12 and 13 use a backup
+  only when its manifest still has it. The descriptors of a prefix with a link on the way to
+  `ProgramData` are not backed up, a library list with an entry it cannot use counts as
+  unreadable, and so does a loader file that cannot be checked for another reason than its
+  absence (no access to a folder on the way, a loop of links). What could not be read is listed, and such a backup is shown as incomplete (as is one
+  whose runtime version could not be read). Do not turn the option on after an incomplete backup:
+  nothing has been changed, and the backup is made again once what is listed can be read. It is
+  refused without proot or as user ID 0; an answer that cannot be read makes no backup.
+- `recovery.sh` 12 removes DroidDeck's marker `etc/droiddeck/native-symlinks` first (a link itself,
+  not what it names) when the backup did not have it or could not read it, or had it with other
+  content (stops, with nothing put back, when it cannot, also when a folder on the way is a link); a
+  marker the backup had with the same content is left. It shows whether `zz-droiddeck-native.conf`
+  is there and, when the backup read it, whether it has the same content; it never changes it. It
+  then puts back each link whose current relative target names the same place as the backup's, and
+  the modes of loader files whose content still equals the backup. With another runtime version it
+  puts back only links under `root/`. 13 puts back each `user.wine.sd` that is missing (adding the
+  owner's write bit for the write, as DroidDeck does when it removes one), and the mode; another
+  value is left and named. It opens the prefix down to `ProgramData` one folder at a time without
+  following a link. A game with any item not put back should not be started. When a backup is
+  chosen, both check each copy under `copies/` against the SHA-256 its manifest keeps and name the
+  ones that differ, are missing or cannot be read: only a copy shown as the same is used to put
+  `ld.so`, `libc.so.6` or `zenity` back by hand (it can still change after the check). Both refuse
+  without proot or as user ID 0, show what they would do, ask, and under the store lock check that
+  no game prefix is in use (12: every library's `compatdata`, listed again there; 13: the backup's
+  games, each `pfx` also locked as DroidDeck's `heal_shared_data` locks it) and write; an error in
+  one item is named and the rest goes on. Links are replaced through a new link and a rename; no
+  item is created. The result JSON keeps the counts and up to 1000 items that are not as expected
+  (only the counts when even that would not fit); the screen lists them all.
 
 ## Replacing an earlier tool version
 
@@ -331,6 +348,11 @@ not the SID it computes there (user ID 0), and widen modes, under `ProgramData`.
   screen may be wrong. A confirmation that would be the first write of a newer version says so.
   1.3.0 writes the same records as 1.2.0; after its first write 1.2.0 only reads. 1.4.0 writes
   initialization records of version 2 (with `user_sid`), which 1.3.0 and earlier do not read.
+  1.4.1 writes the same records as 1.4.0; after its first write 1.4.0 only reads. A backup made
+  by `diagnose.sh` is not a write to the store, and neither is `recovery.sh` 12 or 13: they put
+  back what the option rewrote from a backup and leave `"writer"` as it is, so 1.4.0 can still
+  write after them. 1.4.0 does not read 1.4.1's backups (schema 2), and 1.4.1 does not use
+  1.4.0's (schema 1): make the backup again with 1.4.1.
 
 ## What a preparation does
 

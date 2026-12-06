@@ -796,9 +796,9 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.script('status', '')
         digest = self.config['payload']['sha512'][:12]
         first = output.split('\n', 1)[0]
-        self.assertIn('ツール 1.4.0 / 束: ' + self.config['payload']['archive'], first)
+        self.assertIn('ツール 1.4.1 / 束: ' + self.config['payload']['archive'], first)
         self.assertIn(digest, first)
-        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.0', 'archive': self.config['payload']['archive'],
+        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.1', 'archive': self.config['payload']['archive'],
                                                      'sha512_prefix': digest})
 
     def test_a_droiddeck_update_is_shown_and_a_prepared_game_stays_ready(self):

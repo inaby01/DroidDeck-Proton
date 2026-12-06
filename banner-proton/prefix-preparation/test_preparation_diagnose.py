@@ -52,17 +52,20 @@ class DiagnoseTests(unittest.TestCase):
         self.assertNotIn("DUMMY_PROTOCOL_SECRET", json.dumps(report))
         self.assertNotIn(str(self.root), json.dumps(report))
 
-    def test_a_backup_before_running_without_proot_needs_its_own_word(self):
+    def test_a_backup_before_running_without_proot_needs_its_own_letter(self):
         import preparation_native_backup as backup
-        status, text, report = self.run_diagnose(answer="y\n")
-        self.assertEqual(status, 2)
-        self.assertIn("控えを作る場合は backup と入力してください", text)
-        self.assertNotIn("native_backup", report)
-        self.assertFalse((self.work / "share" / backup.BACKUP_ROOT).exists())
+        # Enter alone, the "1" and "y" of other confirmations, and 1.4.0's word make no backup.
+        for answer in ("\n", "1\n", "y\n", "B\n", "backup\n"):
+            with self.subTest(answer=answer):
+                status, text, report = self.run_diagnose(answer=answer)
+                self.assertEqual(status, 2)
+                self.assertIn("控えを作る場合は b と入力してください", text)
+                self.assertNotIn("native_backup", report)
+                self.assertFalse((self.work / "share" / backup.BACKUP_ROOT).exists())
         (self.root / ".version").write_text("1.0")  # As DroidDeck's runtime has (a missing one is incomplete).
         with patch("preparation_common.root_user", return_value=False):
-            _, text, report = self.run_diagnose(answer="backup\n")
-            _, _, again = self.run_diagnose(answer="backup\n")
+            _, text, report = self.run_diagnose(answer="b\n")
+            _, _, again = self.run_diagnose(answer="b\n")
         found = report["native_backup"]
         self.assertEqual(found["status"], "saved", text)
         self.assertTrue(report["writes_other_than_result"])
@@ -75,16 +78,27 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(backup.listed(self.work / "share"), sorted([found["name"], again["native_backup"]["name"]]))
         self.assertEqual(backup.load(self.work / "share", self.work / "home", found["name"])[1], found["manifest_sha256"])
         self.assertNotIn(str(self.root), json.dumps(report))
+        self.assertEqual(found["summary"]["native_state"], dict.fromkeys(backup.NATIVE_STATE, "absent"))
+        # DroidDeck already prepared the runtime for the option: backed up as it is, with its markers
+        # (design: app update 10, review of 2026-12-06).
         (self.root / backup.NATIVE_CONF).parent.mkdir(parents=True, exist_ok=True)
         (self.root / backup.NATIVE_CONF).write_text("\n")
+        (self.root / backup.NATIVE_LINKS).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / backup.NATIVE_LINKS).write_text("1.0/2")
         with patch("preparation_common.root_user", return_value=False):
-            _, text, report = self.run_diagnose(answer="backup\n")
-        self.assertEqual(report["native_backup"], {"status": "refused", "reason": "native-rewrite-present"})
+            _, text, report = self.run_diagnose(answer="b\n")
+        self.assertEqual(report["native_backup"]["status"], "saved", text)
+        self.assertEqual(report["native_backup"]["summary"]["native_state"],
+                         {"native_symlinks": "read", "runpath_signature": "absent", "native_conf": "read"})
+        self.assertIn("本体の「proot なし」の準備の印: native-symlinks あり、native-runpath-signature なし、"
+                      "zz-droiddeck-native.conf あり", text)
+        manifest, _ = backup.load(self.work / "share", self.work / "home", report["native_backup"]["name"])
+        self.assertEqual(manifest["native_state"]["native_symlinks"]["text"], "1.0/2")
+        _, text, report = self.run_diagnose(environment={**self.environment, "DDNATV_ROOT": "/data/x"}, answer="b\n")
+        self.assertEqual(report["native_backup"], {"status": "refused", "reason": "without-proot"})
         self.assertFalse(report["writes_other_than_result"])
         self.assertIn("控えは作りません", text)
-        _, _, report = self.run_diagnose(environment={**self.environment, "DDNATV_ROOT": "/data/x"}, answer="backup\n")
-        self.assertEqual(report["native_backup"]["reason"], "without-proot")
-        self.assertEqual(len(backup.listed(self.work / "share")), 2)
+        self.assertEqual(len(backup.listed(self.work / "share")), 3)
 
     def test_a_changed_script_is_named_as_a_difference_and_the_tool_check_passes(self):
         name = "usr/local/bin/droiddeck-proton-run"

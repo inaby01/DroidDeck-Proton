@@ -4,6 +4,7 @@
 import base64
 import errno
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -196,8 +197,8 @@ class PutBackTests(Fixture):
 class FolderTests(Fixture):
     def manifest(self, **change):
         return {"schema_version": backup.SCHEMA, "mode": backup.MODE, "runtime_version": {"status": "read", "version": "1"},
-                "links": {"status": "read", "items": []}, "loader_files": [], "zenity": [], "descriptors": {},
-                "dosdevices": {}, **change}
+                "links": {"status": "read", "items": []}, "loader_files": [], "loader_unchecked": [], "zenity": [],
+                "descriptors": {}, "dosdevices": {}, "native_state": {key: {"status": "absent"} for key in backup.NATIVE_STATE}, **change}
 
     def setUp(self):
         super().setUp()
@@ -246,9 +247,18 @@ class FolderTests(Fixture):
         name, _ = backup.save(self.script, self.home, self.manifest(), {})
         path = self.script / backup.BACKUP_ROOT / name / backup.MANIFEST
         record = self.records / (name + ".sha256")
-        for change in ({"schema_version": 2}, {"name": "other"}, {"links": {"items": [{"path": "../x", "target": "/a"}]}},
+        loader = {"path": "usr/lib/libc.so.6", "real_path": "usr/lib/libc.so.6", "sha256": "0" * 64, "mode": 0o755,
+                  "copy": "0-libc.so.6"}
+        state = {key: {"status": "absent"} for key in backup.NATIVE_STATE}
+        for change in ({"schema_version": 1}, {"name": "other"}, {"links": {"items": [{"path": "../x", "target": "/a"}]}},
                        {"links": {"items": [{"path": "a", "target": "relative"}]}},
-                       {"descriptors": {"42": {"items": [{"path": "a", "kind": "fifo", "value": "", "mode": 0}]}}}):
+                       {"descriptors": {"42": {"items": [{"path": "a", "kind": "fifo", "value": "", "mode": 0}]}}},
+                       # 1.4.0's shapes: no native state, loader files without their time.
+                       {"native_state": None}, {"loader_files": [loader]},
+                       {"native_state": {**state, "native_symlinks": {"status": "read"}}},
+                       {"native_state": {**state, "native_conf": {"status": "absent", "text": ""}}},
+                       {"native_state": {"native_symlinks": {"status": "absent"}}},
+                       {"loader_unchecked": None}, {"loader_unchecked": ["etc/passwd"]}):
             with self.subTest(change=change):
                 raw = json.dumps({**self.manifest(name=name), **change}).encode()
                 path.chmod(0o600)
@@ -261,21 +271,20 @@ class FolderTests(Fixture):
             with self.subTest(name=bad), self.assertRaises(Invalid):
                 backup.load(self.script, self.home, bad)
 
-    def test_refused_without_proot_as_root_or_after_a_rewrite(self):
+    def test_refused_without_proot_or_as_root_but_not_for_the_markers(self):
         runtime = self.root / "runtime"
         (runtime / "etc/droiddeck").mkdir(parents=True)
         with patch("preparation_common.root_user", return_value=False):
-            self.assertIsNone(backup.refusal(runtime, {}))
-            self.assertEqual(backup.refusal(runtime, {"DDNATV_ROOT": "/r"}), "without-proot")
-            for marker in backup.MARKERS:
-                with self.subTest(marker=marker):
-                    path = runtime / marker
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.symlink_to("/nowhere")  # Present even as a dangling link.
-                    self.assertEqual(backup.refusal(runtime, {}), "native-rewrite-present")
-                    path.unlink()
+            self.assertIsNone(backup.refusal({}))
+            self.assertEqual(backup.refusal({"DDNATV_ROOT": "/r"}), "without-proot")
+            for relative in backup.NATIVE_STATE.values():
+                path = runtime / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x")
+            # A runtime DroidDeck already prepared for the option is backed up as it is (review of 2026-12-06).
+            self.assertIsNone(backup.refusal({}))
         with patch("preparation_common.root_user", return_value=True):
-            self.assertEqual(backup.refusal(runtime, {}), "root-user")
+            self.assertEqual(backup.refusal({}), "root-user")
 
 
 class ReadTests(Fixture):
@@ -341,9 +350,9 @@ class LinkTests(unittest.TestCase):
         (self.runtime / "proc").mkdir()
         (self.runtime / "proc/self").symlink_to("/usr")  # A bound folder is never entered.
         self.links = backup.relinked_links(self.runtime)
-        self.loaders, self.copies = backup.loader_files(self.runtime)
+        self.loaders, self.copies, _ = backup.loader_files(self.runtime)
         self.manifest = {"runtime_version": {"status": "read", "version": "1.0"}, "links": self.links,
-                         "loader_files": self.loaders}
+                         "loader_files": self.loaders, "native_state": backup.native_state(self.runtime)}
 
     def relink(self):
         """What relinkAbsoluteSymlinks and the seccomp patch do."""
@@ -449,7 +458,8 @@ class LinkTests(unittest.TestCase):
         (self.runtime / backup.NATIVE_CONF).parent.mkdir(parents=True)
         (self.runtime / backup.NATIVE_CONF).write_text("\n")
         done = backup.put_back_links(self.runtime, self.manifest)
-        self.assertEqual((done["same_version"], done["native_conf"]), (False, True))
+        self.assertEqual((done["same_version"], done["native_conf"], done["native_conf_backup"]),
+                         (False, "present", "absent"))
         self.assertEqual({item["path"]: item["result"] for item in done["links"]}, {
             "etc/alternatives/editor": "other-version",
             "root/.local/share/Steam/steamapps/compatdata/42/pfx/dosdevices/z:": "restored",
@@ -491,6 +501,172 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(backup.incomplete({**manifest, "runtime_version": {"status": "unreadable"},
                                             "links": {"status": "read", "items": []}, "descriptors": {},
                                             "zenity": []}), ["runtime-version-unreadable"])
+
+    def prepared(self):
+        """A runtime DroidDeck prepared for the option once (12-04 on the device), then backed up."""
+        self.relink()
+        conf = self.runtime / backup.NATIVE_CONF
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text("/usr/lib/x\n")
+        (self.runtime / backup.NATIVE_SIGNATURE).write_text("1,2,3,4,5")
+        (self.drives / "z:").unlink()
+        (self.drives / "z:").symlink_to("/")  # Made again under proot after the preparation: absolute.
+        self.links = backup.relinked_links(self.runtime)
+        self.loaders, self.copies, _ = backup.loader_files(self.runtime)
+        self.manifest = {"runtime_version": {"status": "read", "version": "1.0"}, "links": self.links,
+                         "loader_files": self.loaders, "native_state": backup.native_state(self.runtime)}
+
+    def test_the_markers_and_the_loader_times_are_kept_in_the_backup(self):
+        self.assertEqual(self.manifest["native_state"], {key: {"status": "absent"} for key in backup.NATIVE_STATE})
+        self.prepared()
+        state = self.manifest["native_state"]
+        self.assertEqual({key: entry["status"] for key, entry in state.items()},
+                         dict.fromkeys(backup.NATIVE_STATE, "read"))
+        self.assertEqual((state["native_symlinks"]["text"], state["native_symlinks"]["size"]), ("1.0/2", 5))
+        self.assertEqual(state["native_conf"]["sha256"], hashlib.sha256(b"/usr/lib/x\n").hexdigest())
+        loader = self.runtime / "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+        os.utime(loader, ns=(1_700_000_000_123_456_789, 1_700_000_000_123_456_789))
+        loaders, _, _ = backup.loader_files(self.runtime)
+        self.assertEqual(loaders[0]["mtime_ns"], 1_700_000_000_123_456_789)
+        lines = backup.summary_lines({**FolderTests.manifest(self), **self.manifest, "loader_files": loaders})
+        self.assertIn("  usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 の更新日時: " +
+                      backup._local_time(1_700_000_000_123_456_789), lines)
+        self.assertIn("本体の「proot なし」の準備の印: native-symlinks あり、native-runpath-signature あり、"
+                      "zz-droiddeck-native.conf あり", lines)
+        self.assertEqual(backup.summary({**FolderTests.manifest(self), **self.manifest, "loader_files": loaders})[
+            "loader_times"][0], {"real_path": "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+                                 "mtime_ns": 1_700_000_000_123_456_789})
+
+    def test_a_marker_that_cannot_be_read_makes_the_backup_incomplete(self):
+        marker = self.runtime / backup.NATIVE_LINKS
+        marker.parent.mkdir(parents=True)
+        marker.symlink_to("/nowhere")  # Not followed.
+        (self.runtime / backup.NATIVE_SIGNATURE).mkdir()
+        state = backup.native_state(self.runtime)
+        self.assertEqual({key: entry["status"] for key, entry in state.items()},
+                         {"native_symlinks": "unreadable", "runpath_signature": "unreadable", "native_conf": "absent"})
+        self.assertEqual(backup.incomplete({**FolderTests.manifest(self), "native_state": state}),
+                         ["native-state-native_symlinks", "native-state-runpath_signature"])
+
+    def test_a_loader_that_cannot_be_checked_makes_the_backup_incomplete(self):
+        # Only a candidate that is not there is left out (Codex review of 1.4.1, 4).
+        libc = self.runtime / "usr/lib/libc.so.6"
+        libc.unlink()
+        libc.symlink_to("libc.so.6")  # A loop of links: stat fails, though not because it is missing.
+        _, _, unchecked = backup.loader_files(self.runtime)
+        self.assertEqual(unchecked, ["usr/lib/libc.so.6"])
+        real_stat = os.stat
+
+        def denied(path, *args, **kwargs):
+            if str(path).endswith("usr/lib/ld-linux-aarch64.so.1"):
+                raise PermissionError(13, "no access to a folder on the way")
+            return real_stat(path, *args, **kwargs)
+        with patch.object(backup.os, "stat", denied):
+            items, _, unchecked = backup.loader_files(self.runtime)
+        self.assertEqual(unchecked, ["usr/lib/ld-linux-aarch64.so.1", "usr/lib/libc.so.6"])
+        self.assertEqual([item["real_path"] for item in items], ["usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+                                                                  "usr/lib/aarch64-linux-gnu/libc.so.6"])
+        self.assertEqual(backup.incomplete({**FolderTests.manifest(self), "loader_unchecked": unchecked}),
+                         ["loader-usr/lib/ld-linux-aarch64.so.1", "loader-usr/lib/libc.so.6"])
+        libc.unlink()  # Not there: left out, as before.
+        self.assertEqual(backup.loader_files(self.runtime)[2], [])
+
+    def test_a_marker_behind_a_linked_folder_is_neither_read_nor_removed(self):
+        # Every folder on the way is opened without following a link (Fable review of 1.4.1, L5).
+        elsewhere = self.runtime.parent / "elsewhere"
+        (elsewhere / "droiddeck").mkdir(parents=True)
+        (elsewhere / "droiddeck/native-symlinks").write_text("1.0/2")
+        (elsewhere / "droiddeck/native-runpath-signature").write_text("1")
+        (elsewhere / "ld.so.conf.d").mkdir()
+        (elsewhere / "ld.so.conf.d/zz-droiddeck-native.conf").write_text("\n")
+        (self.runtime / "etc/droiddeck").symlink_to(elsewhere / "droiddeck")
+        (self.runtime / "etc/ld.so.conf.d").symlink_to(elsewhere / "ld.so.conf.d")
+        state = backup.native_state(self.runtime)
+        self.assertEqual({key: entry["status"] for key, entry in state.items()},
+                         dict.fromkeys(backup.NATIVE_STATE, "unreadable"))
+        relinked = self.targets()
+        for apply in (False, True):
+            found = backup.put_back_links(self.runtime, self.manifest, apply=apply)
+            self.assertEqual((found["marker"], found["links"], found["loader_files"], found["native_conf"]),
+                             ("not-removable", [], [], "unreadable"))
+        self.assertEqual((elsewhere / "droiddeck/native-symlinks").read_text(), "1.0/2")
+        self.assertEqual(self.targets(), relinked)
+
+    def test_the_conf_now_is_compared_with_the_backup_and_left_as_it_is(self):
+        self.prepared()
+        conf = self.runtime / backup.NATIVE_CONF
+
+        def shown(found):
+            output = io.StringIO()
+            backup._print("links", found, output)
+            return next(line for line in output.getvalue().splitlines() if line.startswith(backup.NATIVE_CONF))
+        found = backup.put_back_links(self.runtime, self.manifest, apply=False)
+        self.assertEqual(found["native_conf"], "same")
+        self.assertEqual(shown(found), backup.NATIVE_CONF + ": あります（控えと同じ中身）")
+        conf.write_text("/usr/lib/y\n")
+        found = backup.put_back_links(self.runtime, self.manifest)
+        self.assertEqual(found["native_conf"], "different")
+        self.assertEqual(shown(found), backup.NATIVE_CONF + ": あります（控えと中身が違います）")
+        self.assertEqual(conf.read_text(), "/usr/lib/y\n")  # Not changed.
+        conf.unlink()
+        found = backup.put_back_links(self.runtime, self.manifest)
+        self.assertEqual(shown(found), backup.NATIVE_CONF + ": ありません（控えにはありました）")
+        self.assertFalse(conf.exists())  # Not created.
+        conf.write_text("\n")
+        for kept, text in (("absent", "あります（控えにはありませんでした）"), ("unreadable", "あります（控えでは読めませんでした）")):
+            manifest = {**self.manifest, "native_state": {**self.manifest["native_state"],
+                                                          "native_conf": {"status": kept}}}
+            found = backup.put_back_links(self.runtime, manifest, apply=False)
+            self.assertEqual((found["native_conf"], found["native_conf_backup"]), ("present", kept))
+            self.assertEqual(shown(found), backup.NATIVE_CONF + ": " + text)
+
+    def test_a_marker_the_backup_kept_is_left_in_place_while_it_is_the_same(self):
+        self.prepared()
+        marker = self.runtime / backup.NATIVE_LINKS
+        preview = backup.put_back_links(self.runtime, self.manifest, apply=False)
+        done = backup.put_back_links(self.runtime, self.manifest)
+        for found in (preview, done):
+            self.assertEqual((found["marker"], found["marker_now"], found["native_conf"]), ("kept", "same", "same"))
+            self.assertEqual({item["result"] for item in found["links"] + found["loader_files"]}, {"same"})
+        self.assertEqual(marker.read_text(), "1.0/2")
+        marker.unlink()
+        found = backup.put_back_links(self.runtime, self.manifest)
+        self.assertEqual((found["marker"], found["marker_now"]), ("absent", "absent"))
+        self.assertFalse(marker.exists())  # Nothing is created.
+
+    def test_a_marker_kept_with_other_content_is_removed_before_the_links(self):
+        # DroidDeck relinked for another runtime version: left, the marker would keep it from relinking
+        # the links put back here (Fable review of 1.4.1, M1).
+        self.prepared()
+        self.relink()
+        marker = self.runtime / backup.NATIVE_LINKS
+        marker.write_text("2.0/2")
+        (self.runtime / ".version").write_text("2.0")
+        preview = backup.put_back_links(self.runtime, self.manifest, apply=False)
+        self.assertEqual((preview["marker"], preview["marker_now"]), ("removed", "different"))
+        self.assertTrue(marker.exists())
+        done = backup.put_back_links(self.runtime, self.manifest)
+        self.assertEqual((done["marker"], done["marker_now"], done["same_version"]), ("removed", "different", False))
+        self.assertFalse(marker.exists())
+        self.assertEqual({item["path"]: item["result"] for item in done["links"]},
+                         {"root/.local/share/Steam/steamapps/compatdata/42/pfx/dosdevices/z:": "restored"})
+        marker.mkdir()  # Unreadable now, and not removable: nothing is put back.
+        found = backup.put_back_links(self.runtime, self.manifest)
+        self.assertEqual((found["marker"], found["marker_now"], found["links"]), ("not-removable", "unreadable", []))
+
+    def test_a_link_made_relative_with_the_same_marker_is_put_back_and_the_marker_kept(self):
+        # DroidDeck 0.7.11 does not relink while the marker is the installed version + "/2" (NativeGuest.kt
+        # 160-163): turning the option on again with the same version leaves the links as they are
+        # (test_a_marker_the_backup_kept_is_left_in_place_while_it_is_the_same). Here a link was made
+        # relative some other way while the marker stayed the same (Codex review of 1.4.1, 8).
+        self.prepared()
+        before = {item["path"]: item["target"] for item in self.links["items"]}
+        self.assertEqual(list(before), ["root/.local/share/Steam/steamapps/compatdata/42/pfx/dosdevices/z:"])
+        self.relink()
+        done = backup.put_back_links(self.runtime, self.manifest)
+        self.assertEqual(done["marker"], "kept")
+        self.assertEqual({item["result"] for item in done["links"]}, {"restored"})
+        self.assertEqual({path: os.readlink(self.runtime / path) for path in before}, before)
 
     def test_a_marker_that_cannot_be_removed_puts_nothing_back(self):
         self.relink()
@@ -689,6 +865,14 @@ class LinkOperationTests(LinkTests):
     test_a_marker_that_cannot_be_removed_puts_nothing_back = None
     test_an_error_in_one_link_is_named_and_the_rest_goes_on = None
     test_an_incomplete_backup_says_so = None
+    test_the_markers_and_the_loader_times_are_kept_in_the_backup = None
+    test_a_marker_that_cannot_be_read_makes_the_backup_incomplete = None
+    test_a_marker_the_backup_kept_is_left_in_place_while_it_is_the_same = None
+    test_a_marker_kept_with_other_content_is_removed_before_the_links = None
+    test_a_link_made_relative_with_the_same_marker_is_put_back_and_the_marker_kept = None
+    test_a_marker_behind_a_linked_folder_is_neither_read_nor_removed = None
+    test_a_loader_that_cannot_be_checked_makes_the_backup_incomplete = None
+    test_the_conf_now_is_compared_with_the_backup_and_left_as_it_is = None
 
     def setUp(self):
         super().setUp()
@@ -713,6 +897,64 @@ class LinkOperationTests(LinkTests):
         self.assertFalse((self.runtime / backup.NATIVE_LINKS).exists())
         self.assertIn("本体の印 " + backup.NATIVE_LINKS + ": 消しました", output)
         self.assertIn("違う: usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", output)  # The patched loader.
+        self.assertIn("写し: 2件とも控えと同じ（ld.so・libc.so.6・zenity を手で上書きするときに使えます）", output)
+        self.assertEqual(report["copies"], {"counts": {"same": 2}, "items": []})
+
+    def test_copies_changed_in_shared_storage_are_named_before_any_use(self):
+        # The manifest is checked against the private record; the copies are checked against the manifest
+        # (Codex review of 1.4.1, medium 2).
+        copies = self.script / backup.BACKUP_ROOT / self.name / backup.COPIES
+        loader, libc = sorted(item["copy"] for item in self.loaders)
+        (copies / loader).chmod(0o600)
+        (copies / loader).write_bytes(b"replaced")
+        (copies / libc).unlink()
+        (copies / libc).symlink_to(copies / loader)  # Not followed.
+        status, report, output = self.run12("1\nq\n")
+        self.assertEqual((status, report), (0, None), output)
+        self.assertIn("写し: 2件のうち2件が控えと合いません。合わない写しは上書きに使わないでください", output)
+        self.assertIn("控えと違います: copies/" + loader + "（usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1）", output)
+        self.assertIn("読めません: copies/" + libc + "（usr/lib/aarch64-linux-gnu/libc.so.6）", output)
+        (copies / libc).unlink()
+        status, report, output = self.run12("1\n1\n")
+        self.assertEqual((status, report["status"]), (2, "done"), output)
+        self.assertEqual(report["copies"]["counts"], {"different": 1, "missing": 1})
+        self.assertEqual([item["result"] for item in report["copies"]["items"]], ["different", "missing"])
+        self.assertEqual(backup.copy_checks(self.script, "native-backup-none", {"loader_files": self.loaders,
+                                                                                "zenity": []}),
+                         [{"copy": item["copy"], "path": item["real_path"], "result": "missing"}
+                          for item in self.loaders])
+
+    def test_a_marker_that_is_a_link_is_removed_without_touching_what_it_names(self):
+        # Codex review of 1.4.1, medium 1: a link is removed itself; recovery goes on.
+        elsewhere = self.runtime.parent / "elsewhere"
+        elsewhere.write_text("1.0/2")
+        marker = self.runtime / backup.NATIVE_LINKS
+        for target in (elsewhere, self.runtime.parent / "nowhere"):
+            marker.unlink()
+            marker.symlink_to(target)
+            status, report, output = self.run12("1\n1\n")
+            self.assertEqual((status, report["status"], report["result"]["marker"]), (2, "done", "removed"), output)
+            self.assertFalse(os.path.lexists(marker))
+            self.assertEqual(elsewhere.read_text(), "1.0/2")
+            self.assertEqual(self.targets(), self.before)
+            self.relink()
+
+    def test_a_kept_marker_is_left_and_a_link_made_relative_with_it_put_back_after_a_confirmation(self):
+        # As test_a_link_made_relative_with_the_same_marker_is_put_back_and_the_marker_kept, through 12's
+        # entry: DroidDeck itself does not relink while this marker is there (Codex review of 1.4.1, 8).
+        self.prepared()
+        name, _ = backup.save(self.script, self.runtime / "root", {**FolderTests.manifest(self), **self.manifest},
+                              self.copies)
+        self.relink()
+        number = backup.listed(self.script).index(name) + 1  # Two backups in the same second: any order.
+        status, report, output = self.run12(f"{number}\n1\n")
+        self.assertEqual((status, report["status"], report["backup"]), (2, "done", name), output)
+        self.assertIn("本体の印 " + backup.NATIVE_LINKS + ": 控えと同じ中身なので残します", output)
+        self.assertIn("本体の印 " + backup.NATIVE_LINKS + ": 控えと同じ中身なので残しました", output)
+        self.assertIn("本体の「proot なし」の準備の印: native-symlinks あり", output)
+        self.assertEqual((report["result"]["marker"], report["result"]["marker_now"]), ("kept", "same"))
+        self.assertEqual(report["result"]["links"]["counts"], {"restored": 1})
+        self.assertEqual((self.runtime / backup.NATIVE_LINKS).read_text(), "1.0/2")
 
     def test_a_marker_that_cannot_be_removed_is_reported_without_asking(self):
         (self.runtime / backup.NATIVE_LINKS).unlink()

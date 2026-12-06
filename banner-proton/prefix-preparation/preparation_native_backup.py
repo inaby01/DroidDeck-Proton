@@ -1,9 +1,11 @@
 """Backups taken before "run without proot" is turned on, and the operations that put back what it
 changes (design: app update 10, P5).
 
-The backup is made only by diagnose.sh's own choice, under proot, before the option was ever turned
-on (or after everything was put back): never with DDNATV_ROOT, and never while DroidDeck's markers of
-a rewrite are in the runtime. Each backup is a new folder in the script folder (shared storage, so the
+The backup is made only by diagnose.sh's own choice, under proot as an ordinary user, never with
+DDNATV_ROOT. It is the state to come back to, and it may be one DroidDeck already prepared for the
+option (its markers present): turned on again with the same runtime version, DroidDeck rewrites
+almost nothing then, so the backup keeps the markers it found, and the links' operation leaves a
+marker the backup had in place. Each backup is a new folder in the script folder (shared storage, so the
 file app can read the copies); an earlier one is never replaced. Shared storage is open to other
 writers, so the SHA-256 of each manifest is also kept in a private folder below home, and a backup is
 used only when its manifest still has that digest. The operations that put things back
@@ -31,11 +33,15 @@ PRIVATE_RECORDS = (".local", "state", "droiddeck-prefix-preparation", "native-ba
 NAME_PREFIX = "native-backup-"
 MANIFEST = "manifest.json"
 COPIES = "copies"
-SCHEMA = 1
+SCHEMA = 2
 MODE = "native-backup-result"
 NATIVE_LINKS = "etc/droiddeck/native-symlinks"
 NATIVE_CONF = "etc/ld.so.conf.d/zz-droiddeck-native.conf"
-MARKERS = (NATIVE_LINKS, NATIVE_CONF)
+NATIVE_SIGNATURE = "etc/droiddeck/native-runpath-signature"
+# What DroidDeck's preparation for the option leaves (NativeGuest.kt at 0.7.11): the relink marker
+# (relinkAbsoluteSymlinks), the library folders' list and its signature (syncLibraryDirs).
+NATIVE_STATE = {"native_symlinks": NATIVE_LINKS, "runpath_signature": NATIVE_SIGNATURE, "native_conf": NATIVE_CONF}
+MAX_STATE = 64 * 1024
 ZENITY = "protonfixes/files/bin/zenity"
 WINE_SD = "user.wine.sd"
 SHARED_DATA = "pfx/drive_c/ProgramData"
@@ -75,16 +81,14 @@ def _open_parent(root_fd, relative):
     return _descend(root_fd, parts[:-1]), parts[-1]
 
 
-def refusal(runtime_root, environment=None):
-    """Why a backup cannot be made now, or None (design: app update 10, step 0)."""
+def refusal(environment=None):
+    """Why a backup cannot be made now, or None (design: app update 10, step 0 and its review of
+    2026-12-06: DroidDeck's markers no longer refuse it, they are kept in the backup)."""
     if without_proot(environment):
         return "without-proot"
     import preparation_common
     if preparation_common.root_user():
         return "root-user"
-    for marker in MARKERS:
-        if os.path.lexists(Path(runtime_root) / marker):
-            return "native-rewrite-present"
     return None
 
 
@@ -264,7 +268,17 @@ def _write_new(directory_fd, name, data):
 
 def _read_regular(path, limit):
     """(bytes, mode) of a regular file reached without following its last component."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    data, info = _read_regular_info(path, limit)
+    return data, stat.S_IMODE(info.st_mode)
+
+
+def _read_regular_info(path, limit):
+    """(bytes, stat) of a regular file reached without following its last component."""
+    return _read_open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), limit)
+
+
+def _read_open(fd, limit):
+    """(bytes, stat) of the regular file open as ``fd`` (closed here)."""
     try:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_size <= limit, "not a regular file of the expected size")
@@ -276,7 +290,7 @@ def _read_regular(path, limit):
             size += len(chunk)
             require(size <= limit, "file grew while reading")
             chunks.append(chunk)
-        return b"".join(chunks), stat.S_IMODE(info.st_mode)
+        return b"".join(chunks), info
     finally:
         os.close(fd)
 
@@ -420,6 +434,57 @@ def load(directory, home, name):
     return manifest, digest
 
 
+def copy_checks(directory, name, manifest):
+    """Each copy in the backup's ``copies/`` against the SHA-256 its manifest (checked against the private
+    record) keeps: "same", "different", "missing" or "unreadable". Shared storage is open to other
+    writers, and the loaders and zenity are put back by hand from these copies (Codex review of 1.4.1,
+    medium 2). Read only; a copy can still be changed after this check."""
+    wanted = [(item["copy"], item["real_path"], item["sha256"]) for item in manifest["loader_files"]]
+    wanted += [(item["copy"], item["slot"] + "/" + item["path"], item["sha256"])
+               for item in manifest["zenity"] if item.get("status") == "read"]
+    if not wanted:
+        return []
+    root_fd = _backup_root(directory, False)
+    try:
+        copies_fd = _descend(root_fd, [name, COPIES])
+    except FileNotFoundError:
+        return [{"copy": copy, "path": path, "result": "missing"} for copy, path, _ in wanted]
+    except FAILURES:
+        return [{"copy": copy, "path": path, "result": "unreadable"} for copy, path, _ in wanted]
+    finally:
+        os.close(root_fd)
+    found = []
+    try:
+        for copy, path, sha256 in wanted:
+            try:
+                fd = os.open(copy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=copies_fd)
+                data, _ = _read_open(fd, MAX_COPY)
+            except FileNotFoundError:
+                result = "missing"
+            except FAILURES:
+                result = "unreadable"
+            else:
+                result = "same" if hashlib.sha256(data).hexdigest() == sha256 else "different"
+            found.append({"copy": copy, "path": path, "result": result})
+    finally:
+        os.close(copies_fd)
+    return found
+
+
+COPY_TEXT = {"different": "控えと違います", "missing": "ありません", "unreadable": "読めません"}
+
+
+def copy_lines(checks):
+    """The screen lines of ``copy_checks``."""
+    if not checks:
+        return ["写し: 対象なし"]
+    odd = [item for item in checks if item["result"] != "same"]
+    if not odd:
+        return [f"写し: {len(checks)}件とも控えと同じ（ld.so・libc.so.6・zenity を手で上書きするときに使えます）"]
+    return [f"写し: {len(checks)}件のうち{len(odd)}件が控えと合いません。合わない写しは上書きに使わないでください"] + [
+        "  " + COPY_TEXT[item["result"]] + ": " + COPIES + "/" + item["copy"] + "（" + item["path"] + "）" for item in odd]
+
+
 def _mode(value):
     return type(value) is int and 0 <= value <= 0o7777
 
@@ -428,8 +493,21 @@ def validate(manifest, name):
     """The shape of a manifest this tool wrote (anything else: nothing is put back)."""
     require(type(manifest) is dict and manifest.get("schema_version") == SCHEMA and manifest.get("mode") == MODE
             and manifest.get("name") == name, "unsupported backup")
-    for key in ("runtime_version", "links", "loader_files", "zenity", "descriptors", "dosdevices"):
+    for key in ("runtime_version", "links", "loader_files", "loader_unchecked", "zenity", "descriptors",
+                "dosdevices", "native_state"):
         require(key in manifest, "backup part missing: " + key)
+    require(type(manifest["loader_unchecked"]) is list and
+            all(path in LOADER_PATHS for path in manifest["loader_unchecked"]), "invalid backup loader files")
+    require(type(manifest["native_state"]) is dict and set(manifest["native_state"]) == set(NATIVE_STATE),
+            "invalid backup native state")
+    for entry in manifest["native_state"].values():
+        require(type(entry) is dict and entry.get("status") in ("absent", "read", "unreadable"), "invalid backup native state")
+        if entry["status"] == "read":
+            require(set(entry) == {"status", "sha256", "size", "text"} and
+                    re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) is not None and type(entry["size"]) is int and
+                    type(entry["text"]) is str, "invalid backup native state")
+        else:
+            require(set(entry) == {"status"}, "invalid backup native state")
     require(type(manifest["links"]) is dict and type(manifest["links"].get("items")) is list, "invalid backup links")
     for item in manifest["links"]["items"]:
         require(type(item) is dict and set(item) == {"path", "target"} and _relative(item["path"]) == item["path"]
@@ -437,8 +515,9 @@ def validate(manifest, name):
                 "invalid backup link")
     require(type(manifest["loader_files"]) is list, "invalid backup loader files")
     for item in manifest["loader_files"]:
-        require(type(item) is dict and set(item) == {"path", "real_path", "sha256", "mode", "copy"} and
+        require(type(item) is dict and set(item) == {"path", "real_path", "sha256", "mode", "copy", "mtime_ns"} and
                 _relative(item["real_path"]) == item["real_path"] and _mode(item["mode"]) and
+                type(item["mtime_ns"]) is int and
                 re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is not None, "invalid backup loader file")
     require(type(manifest["descriptors"]) is dict, "invalid backup descriptors")
     for folder, entry in manifest["descriptors"].items():
@@ -508,23 +587,62 @@ def relinked_links(runtime_root):
 
 
 def loader_files(runtime_root):
-    """(items, copies) of the files the seccomp patch rewrites, once per real file."""
+    """(items, copies, unchecked) of the files the seccomp patch rewrites, once per real file. A candidate
+    is left out only when it is not there; one that cannot be checked (no access to a folder on the way, a
+    loop of links) is named in unchecked, which makes the backup incomplete (Codex review of 1.4.1, 4)."""
     root = Path(runtime_root)
-    items, copies, seen = [], {}, set()
+    items, copies, seen, unchecked = [], {}, set(), []
     for index, path in enumerate(LOADER_PATHS):
-        if not os.path.exists(root / path):
+        try:
+            os.stat(root / path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unchecked.append(path)
             continue
         real = os.path.realpath(root / path)
         relative = _relative(os.path.relpath(real, os.path.realpath(root)))
         if relative in seen:
             continue
         seen.add(relative)
-        data, mode = _read_regular(root / relative, MAX_COPY)
+        data, info = _read_regular_info(root / relative, MAX_COPY)
         copy = str(index) + "-" + posixpath.basename(relative)
         copies[copy] = data
-        items.append({"path": path, "real_path": relative, "sha256": hashlib.sha256(data).hexdigest(), "mode": mode,
-                      "copy": copy})
-    return items, copies
+        # The time tells whether DroidDeck's seccomp patch replaced the file (it writes a new file).
+        items.append({"path": path, "real_path": relative, "sha256": hashlib.sha256(data).hexdigest(),
+                      "mode": stat.S_IMODE(info.st_mode), "copy": copy, "mtime_ns": info.st_mtime_ns})
+    return items, copies, unchecked
+
+
+def _state_entry(root_fd, relative):
+    """One of DroidDeck's markers: absent, read (with its SHA-256, size and text) or unreadable (a link,
+    also as a folder on the way, another kind, too large, an error). Every folder on the way and the file
+    are opened without following a link, as the links and loader files are (Fable review of 1.4.1, L5)."""
+    try:
+        parent, name = _open_parent(root_fd, relative)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+        finally:
+            os.close(parent)
+        data, _ = _read_open(fd, MAX_STATE)
+    except FileNotFoundError:
+        return {"status": "absent"}
+    except FAILURES:
+        return {"status": "unreadable"}
+    return {"status": "read", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+            "text": data.decode("utf-8", "replace")}
+
+
+def native_state(runtime_root):
+    """What DroidDeck's preparation for the option left in the runtime (``_state_entry`` for each)."""
+    try:
+        root_fd = os.open(runtime_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FAILURES:
+        return {key: {"status": "unreadable"} for key in NATIVE_STATE}
+    try:
+        return {key: _state_entry(root_fd, relative) for key, relative in NATIVE_STATE.items()}
+    finally:
+        os.close(root_fd)
 
 # --- what the backup reads besides the descriptors ----------------------------------------------------
 
@@ -617,18 +735,16 @@ def zenity_files(steam):
 # --- making a backup (diagnose.sh) ----------------------------------------------------------------------
 
 
-BACKUP_WORD = "backup"
+BACKUP_WORD = "b"
 REFUSAL_TEXT = {"without-proot": "「proot なしで実行」がオンです",
-                "root-user": "利用者番号が0（root）です",
-                "native-rewrite-present": "本体の「proot なし」の書き換えの印（" + NATIVE_LINKS + " か " + NATIVE_CONF +
-                                          "）があります。オンのあとで戻しきっていません"}
+                "root-user": "利用者番号が0（root）です"}
 
 
 def collect(runtime_root, steam, games):
     """(manifest, copies) of everything the option rewrites that can be read now (read only)."""
     from preparation_update_check import prefixes, runtime_version
     links = relinked_links(runtime_root)
-    loaders, copies = loader_files(runtime_root)
+    loaders, copies, unchecked = loader_files(runtime_root)
     zenity, zenity_copies = zenity_files(steam)
     copies.update(zenity_copies)
     found = {}
@@ -639,7 +755,8 @@ def collect(runtime_root, steam, games):
                 found[form] = {"app_id": key, **descriptors(path)}
     manifest = {"schema_version": SCHEMA, "mode": MODE, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "runtime_version": runtime_version(runtime_root), "links": links, "loader_files": loaders,
-                "zenity": zenity, "descriptors": found,
+                "loader_unchecked": unchecked,
+                "native_state": native_state(runtime_root), "zenity": zenity, "descriptors": found,
                 "descriptors_scope": "unreadable-registrations" if games is None else
                 "unlisted-compatdata" if listed_prefixes is None else "registered-games",
                 "dosdevices": dosdevices(steam)}
@@ -654,6 +771,10 @@ def incomplete(manifest):
         found.append("runtime-version-" + str(manifest["runtime_version"].get("status")))
     if manifest["links"]["status"] != "read":
         found.append("links-" + manifest["links"]["status"])
+    # Whether the marker was there decides what the links' operation does with it.
+    found += ["loader-" + path for path in manifest.get("loader_unchecked", ())]
+    found += ["native-state-" + key for key, entry in sorted(manifest["native_state"].items())
+              if entry["status"] == "unreadable"]
     if manifest.get("descriptors_scope", "registered-games") != "registered-games":
         found.append("descriptors-" + manifest["descriptors_scope"])
     found += ["descriptors-" + folder for folder, entry in sorted(manifest["descriptors"].items())
@@ -665,7 +786,7 @@ def incomplete(manifest):
 
 
 def offer_backup(report, *, stream, output, directory, home, runtime_root, environment, steam, games):
-    """diagnose.sh's own choice: a backup only when the operator types the word (design: app update 10)."""
+    """diagnose.sh's own choice: a backup only when its letter is typed (design: app update 10)."""
     print(file=output)
     print("「proot なしで実行」をオンにする前の控えを作る場合は " + BACKUP_WORD + " と入力してください"
           "（それ以外は作りません）: ", end="", file=output, flush=True)
@@ -677,7 +798,7 @@ def offer_backup(report, *, stream, output, directory, home, runtime_root, envir
         return
     if answer != BACKUP_WORD:
         return
-    reason = refusal(runtime_root, environment)
+    reason = refusal(environment)
     if reason is not None:
         report["native_backup"] = {"status": "refused", "reason": reason}
         print("控えは作りません：" + REFUSAL_TEXT[reason] + "。", file=output)
@@ -705,7 +826,18 @@ def summary(manifest):
             "links_status": manifest["links"]["status"], "loader_files": len(manifest["loader_files"]),
             "zenity": len([item for item in manifest["zenity"] if item["status"] == "read"]),
             "descriptors": descriptors_count,
-            "descriptors_scope": manifest.get("descriptors_scope"), "incomplete": incomplete(manifest)}
+            "descriptors_scope": manifest.get("descriptors_scope"), "incomplete": incomplete(manifest),
+            # In NATIVE_STATE's order: a manifest read back has its keys sorted.
+            "native_state": {key: manifest["native_state"][key]["status"] for key in NATIVE_STATE},
+            "loader_times": [{"real_path": item["real_path"], "mtime_ns": item["mtime_ns"]}
+                             for item in manifest["loader_files"]]}
+
+
+STATE_TEXT = {"absent": "なし", "read": "あり", "unreadable": "読めません"}
+
+
+def _local_time(nanoseconds):
+    return time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(nanoseconds // 1_000_000_000))
 
 
 def summary_lines(manifest):
@@ -714,6 +846,11 @@ def summary_lines(manifest):
              f"ランタイム内の絶対パスのリンク: {found['links']}件" +
              ("" if found["links_status"] == "read" else "（一部を読めません）"),
              f"ld.so・libc.so.6: {found['loader_files']}件 / zenity: {found['zenity']}件",
+             *("  " + item["real_path"] + " の更新日時: " + _local_time(item["mtime_ns"])
+               for item in found["loader_times"]),
+             "本体の「proot なし」の準備の印: " + "、".join(
+                 posixpath.basename(NATIVE_STATE[key]) + " " + STATE_TEXT[status]
+                 for key, status in found["native_state"].items()),
              "ProgramData の記述子: " + ("、".join(f"{folder} {count}件" for folder, count in found["descriptors"].items())
                                        or "対象なし")]
     scope = manifest.get("descriptors_scope")
@@ -800,39 +937,73 @@ def _put_back_loader(root_fd, item, apply):
         os.close(fd)
 
 
+def _state_now(root_fd, relative, kept):
+    """A marker now against the backup's entry: "absent", "unreadable", "same" or "different" (the
+    backup read it), "present" (the backup had none or could not read it). Read only."""
+    now = _state_entry(root_fd, relative)
+    if now["status"] != "read":
+        return now["status"]
+    if kept["status"] != "read":
+        return "present"
+    return "same" if now["sha256"] == kept["sha256"] else "different"
+
+
+def _take_marker(root_fd, result, apply):
+    """Remove the relink marker the backup did not have (a check only says it would): "stop" when it
+    cannot be removed, so nothing is put back."""
+    try:
+        parent, name = _open_parent(root_fd, NATIVE_LINKS)
+    except FileNotFoundError:
+        result["marker"] = "absent"
+        return None
+    except OSError:  # A folder on the way is a link or another kind: the marker cannot be reached.
+        result["marker"] = "not-removable"
+        return "stop"
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        # A link is removed itself, never what it names (Codex review of 1.4.1, medium 1).
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            result["marker"] = "not-removable"
+            return "stop"
+        if apply:
+            os.unlink(name, dir_fd=parent)
+            os.fsync(parent)
+        result["marker"] = "removed"
+    except FileNotFoundError:
+        result["marker"] = "absent"
+    except OSError:
+        result["marker"] = "not-removable"
+        return "stop"
+    finally:
+        os.close(parent)
+    return None
+
+
 def put_back_links(runtime_root, manifest, apply=True):
     """Remove DroidDeck's relink marker first (or stop), then put back the links and the loader files'
-    modes. With another runtime version only the links in ``root/`` are put back (design: app update 10)."""
+    modes. With another runtime version only the links in ``root/`` are put back (design: app update 10).
+    A marker the backup kept, still with the same content, is part of the state to come back to: it is
+    left in place (design: app update 10, review of 2026-12-06). With other content (DroidDeck relinked
+    for another runtime version) it is removed like one the backup did not have: left, it would keep
+    DroidDeck from relinking the links put back here."""
     from preparation_update_check import runtime_version
     now = runtime_version(runtime_root)
     same = now["status"] == "read" and now == manifest["runtime_version"]
-    result = {"runtime_version": now.get("version"), "same_version": same,
-              "native_conf": os.path.lexists(Path(runtime_root) / NATIVE_CONF), "links": [], "loader_files": []}
+    state = manifest.get("native_state") or {}
+    kept = state.get("native_symlinks") or {"status": "absent"}
+    conf = state.get("native_conf") or {"status": "absent"}
+    result = {"runtime_version": now.get("version"), "same_version": same, "native_conf_backup": conf["status"],
+              "links": [], "loader_files": []}
     root_fd = os.open(runtime_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        try:
-            parent, name = _open_parent(root_fd, NATIVE_LINKS)
-        except FileNotFoundError:
-            parent = None
-        if parent is None:
-            result["marker"] = "absent"
-        else:
-            try:
-                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISREG(info.st_mode):
-                    result["marker"] = "not-removable"
-                    return result  # Left, it would keep DroidDeck from relinking: nothing is put back.
-                if apply:
-                    os.unlink(name, dir_fd=parent)
-                    os.fsync(parent)
-                result["marker"] = "removed"
-            except FileNotFoundError:
-                result["marker"] = "absent"
-            except OSError:
-                result["marker"] = "not-removable"
-                return result
-            finally:
-                os.close(parent)
+        # Shown only: the conf is not changed here (design: app update 10, order of putting back 1).
+        result["native_conf"] = _state_now(root_fd, NATIVE_CONF, conf)
+        if kept["status"] == "read":
+            result["marker_now"] = _state_now(root_fd, NATIVE_LINKS, kept)
+        if result.get("marker_now") == "same":
+            result["marker"] = "kept"
+        elif _take_marker(root_fd, result, apply) == "stop":
+            return result  # Left, it would keep DroidDeck from relinking: nothing is put back.
         for item in manifest["links"]["items"]:
             if same or item["path"].startswith("root/"):
                 result["links"].append(_each(item["path"], _put_back_link, root_fd, item, apply))
@@ -855,6 +1026,11 @@ RESULT_TEXT = {"restored": "戻した", "same": "同じ", "different": "違う",
                "parent": "途中がリンク", "unreadable": "読めない", "not-writable": "書けない", "not-a-link": "リンクでない",
                "other-target": "ほかの先", "other-version": "版が違うので触れない", "failed": "失敗"}
 NORMAL = ("same", "restored", "other-version")
+CONF_TEXT = {"absent": "ありません", "unreadable": "読めません", "same": "あります（控えと同じ中身）",
+             "different": "あります（控えと中身が違います）", "present": "あります"}
+CONF_BACKUP_TEXT = {("absent", "read"): "（控えにはありました）", ("present", "absent"): "（控えにはありませんでした）",
+                    ("present", "unreadable"): "（控えでは読めませんでした）"}
+MARKER_NOW_TEXT = {"different": "控えと違います", "unreadable": "読めません"}
 MAX_LISTED = 1000
 
 
@@ -911,9 +1087,10 @@ def _choose(directory, home, stream, output):
     name = names[int(answer) - 1]
     manifest, digest = load(directory, home, name)
     print("控え: " + name + " / ハッシュ: " + digest + "（記録したものと同じかを確かめてください）", file=output)
-    for line in summary_lines(manifest):
+    checks = copy_checks(directory, name, manifest)
+    for line in summary_lines(manifest) + copy_lines(checks):
         print("  " + line, file=output)
-    return name, manifest, digest
+    return name, manifest, digest, checks
 
 
 def refusal_here(environment):
@@ -996,8 +1173,11 @@ def _operation(kind, directory, renderer, config, *, input_stream=None, output_s
         chosen = _choose(directory, home, stream, output)
         if chosen is None:
             return 0, None
-        name, manifest, digest = chosen
-        report.update(backup=name, backup_sha256=digest)
+        name, manifest, digest, checks = chosen
+        report.update(backup=name, backup_sha256=digest,
+                      copies={"counts": {result: sum(item["result"] == result for item in checks)
+                                         for result in sorted({item["result"] for item in checks})},
+                              "items": [item for item in checks if item["result"] != "same"][:MAX_LISTED]})
         base = steam / "steamapps/compatdata"
         if kind == "links":
             stage = "native-links-check"
@@ -1069,9 +1249,15 @@ def _print(kind, found, output, done=False):
         print("ランタイムの版: " + str(found["runtime_version"] or "読めません") +
               ("（控えと同じ）" if found["same_version"] else "（控えと違います。root/ の中のリンクだけを戻し、"
                                                        "ld.so・libc.so.6 には触れません）"), file=output)
-        print(NATIVE_CONF + ": " + ("あります" if found["native_conf"] else "ありません"), file=output)
-        print("本体の印 " + NATIVE_LINKS + ": " + {"absent": "ありません", "removed": "消しました" if done else "消します",
-                                                  "not-removable": "消せません"}[found["marker"]], file=output)
+        print(NATIVE_CONF + ": " + CONF_TEXT[found["native_conf"]] +
+              CONF_BACKUP_TEXT.get((found["native_conf"], found["native_conf_backup"]), ""), file=output)
+        if found["marker"] == "kept":
+            print("本体の印 " + NATIVE_LINKS + ": 控えと同じ中身なので" + ("残しました" if done else "残します"), file=output)
+        else:
+            print("本体の印 " + NATIVE_LINKS + ": " + {"absent": "ありません", "removed": "消しました" if done else "消します",
+                                                      "not-removable": "消せません"}[found["marker"]] +
+                  ("（控えにありましたが、今の中身は" + MARKER_NOW_TEXT[found["marker_now"]] + "）"
+                   if found.get("marker_now") not in (None, "absent") else ""), file=output)
         print("リンク: " + _counts(found["links"]), file=output)
         print("ld.so・libc.so.6 の権限: " + _counts(found["loader_files"]), file=output)
         for item in found["links"] + found["loader_files"]:

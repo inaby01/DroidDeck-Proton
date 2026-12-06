@@ -1161,7 +1161,7 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
         self.forget_manifest()
         _, _, output = self.first_screen('1\n')
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.0')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.1')
         self.forget_manifest()
         _, _, output = self.first_screen('q\n')
         self.assertIn('この内容で実行しますか', output)
