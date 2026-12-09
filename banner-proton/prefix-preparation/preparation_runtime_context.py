@@ -17,6 +17,7 @@ from pathlib import Path
 from preparation_assets import digest_json
 from preparation_common import (
     NATIVE_HOOK,
+    NATIVE_LSE_EMULATOR,
     guest_path,
     read_bytes,
     require,
@@ -240,7 +241,10 @@ def plan_runtime_environment(root, audited_report, parent_environment=None):
     if without_proot(parent):
         # Without proot the runtime names host paths and adds its hook, which re-adds itself in
         # every child (design: app update 8). What is passed on stays the same.
-        items = [item for item in (guest_path(item, parent) for item in items) if item != NATIVE_HOOK]
+        # 0.8.0 may list its LSE emulator too, which the hook also adds in every child: first in the
+        # runtime's spelling, and again in DDNATV_ROOT's when the session's list stays (1.4.2).
+        items = [item for item in (guest_path(item, parent) for item in items)
+                 if item not in (NATIVE_HOOK, NATIVE_LSE_EMULATOR)]
     require(set(items) <= {input_library,session_library}, "unknown inherited preload")
     inherited_audit = parent.get("LD_AUDIT","")
     require(not inherited_audit or selected.get("PROOT_FP_KEY") and inherited_audit == audit_library, "unknown inherited audit hook")

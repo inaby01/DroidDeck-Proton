@@ -52,6 +52,12 @@ class BatchFixture:
             return manifest.state(store, update.bundle_directory(self.config))[0]
 
 
+def keep_prepare_open_without_proot(test):
+    """1.4.2 holds prepare.sh without proot at its entry (test_preparation_without_proot); what it does
+    there is kept for a later version and still tested here past that hold."""
+    test.enterContext(unittest.mock.patch.object(batch, 'held_without_proot', return_value=False))
+
+
 @unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
 class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
     """A registered game without a prefix is prepared with the automatic profile."""
@@ -331,12 +337,13 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
 
     def without_proot(self):
         self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        keep_prepare_open_without_proot(self)
 
     def test_without_proot_or_as_user_id_0_a_new_game_is_listed_as_not_done(self):
         # prepare.sh is not refused as a whole (design: app update 8): new games only.
         before = self.protected()
         import preparation_common
-        for text, root in (('「proot なしで実行」がオンのため、利用者のSIDを計算できず、準備を進めません', False),
+        for text, root in (('proot なしで動いているため、利用者のSIDを計算できず、準備を進めません', False),
                            ('利用者番号が0（root）のため、利用者のSIDを計算できず、準備を進めません', True)):
             environment = self.environment
             if not root:
@@ -368,7 +375,7 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
             (self.game_compat / 'pfx' / user_sid.SID_FILE).unlink()
             _, _, output = self.first_screen('q\n')
-            self.assertIn('「proot なしで実行」がオンのため、利用者のSIDを計算できず', output.split('しないこと', 1)[1])
+            self.assertIn('proot なしで動いているため、利用者のSIDを計算できず', output.split('しないこと', 1)[1])
             self.assertEqual(before, self.protected())
             user_sid.write_value(self.game_compat / 'pfx', sid)
             _, report, output = self.first_screen('1\n')
@@ -695,6 +702,7 @@ class MoveBatchTests(BatchFixture, UPDATE['MoveFixture'], ONE['OnePassTests']):
     def test_without_proot_a_move_needs_a_proton_that_reads_the_value(self):
         import preparation_user_sid as user_sid
         self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        keep_prepare_open_without_proot(self)
         _, _, output = self.first_screen('q\n')
         self.assertIn('移すと途中で止まる状態です（proton-ignores-user-sid）。' + user_sid.BLOCKER_TEXT['proton-ignores-user-sid'],
                       output.split('しないこと', 1)[1])
@@ -735,6 +743,8 @@ class MoveBatchTests(BatchFixture, UPDATE['MoveFixture'], ONE['OnePassTests']):
         _, report, output = self.first_screen('2\n')
         entry = next(item for item in report['games'] if item['app_id'] == '42')
         self.assertTrue(entry['dependencies'], output)
+        # The process checks of the move plan are kept (Codex review of 1.4.2, low 6).
+        self.assertIn('move', {item['check'] for item in entry['process_observations']})
 
     def test_align_is_listed_and_run_keeping_the_screen_choice(self):
         games = json.loads(self.games_config.read_text())
@@ -813,6 +823,7 @@ class PlacementBatchTests(BatchFixture, ONE['OnePassTests']):
         slot = self.f.steam / 'compatibilitytools.d' / update.bundle_directory(self.config)
         shutil.rmtree(slot)
         self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        keep_prepare_open_without_proot(self)
         _, report, output = self.first_screen('1\n')
         self.assertTrue(slot.is_dir(), output)  # Placing starts no Wine and needs no SID (design: app update 8).
         self.assertEqual(report['placement']['confirmation'], '42')
@@ -1161,7 +1172,7 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
         self.forget_manifest()
         _, _, output = self.first_screen('1\n')
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.1')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.2')
         self.forget_manifest()
         _, _, output = self.first_screen('q\n')
         self.assertIn('この内容で実行しますか', output)

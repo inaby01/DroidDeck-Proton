@@ -107,6 +107,78 @@ class GuestPathTests(unittest.TestCase):
         self.assertEqual(common.guest_path(root + "/a", {"DDNATV_ROOT": root + "/"}), "/a")
         self.assertEqual(common.guest_path("/a", {"DDNATV_ROOT": ""}), "/a")
 
+    def test_strips_the_runtime_root_as_the_kernel_names_it_too(self):
+        # The hook names the libraries it adds with DDNATV_ROOT's links resolved (/data/user/0 is a link to
+        # /data/data), and nothing maps one to the other by name (1.4.2).
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        host = Path(os.path.realpath(temporary.name))
+        (host / "data/app/files/linuxfs").mkdir(parents=True)
+        (host / "user0").symlink_to(host / "data")
+        written, kernel = str(host / "user0/app/files/linuxfs"), str(host / "data/app/files/linuxfs")
+        environment = {"DDNATV_ROOT": written}
+        for root in (written, kernel):
+            with self.subTest(root=root):
+                self.assertEqual(common.guest_path(root + "/usr/lib/x.so", environment), "/usr/lib/x.so")
+                self.assertEqual(common.guest_path(root + "/usr/lib/x.so", {"DDNATV_ROOT": root + "/"}), "/usr/lib/x.so")
+                self.assertEqual(common.guest_path(root + "/x", {}), root + "/x")
+                self.assertEqual(common.guest_path(root + "x/usr", environment), root + "x/usr")
+                self.assertEqual(common.guest_path(root, environment), root)
+        self.assertEqual(common.guest_path(str(host / "data/app/files/other/x"), environment),
+                         str(host / "data/app/files/other/x"))
+        # The hook adds DDNATV_ROOT in the kernel's spelling where a program started without it, while the
+        # libraries the app named keep the link's spelling: either is the runtime.
+        self.assertEqual(common.guest_path(written + "/usr/lib/x.so", {"DDNATV_ROOT": kernel}), "/usr/lib/x.so")
+        self.assertEqual(common.guest_path(kernel + "/usr/lib/x.so", {"DDNATV_ROOT": kernel}), "/usr/lib/x.so")
+        # Only a leading part that resolves where the root does: not its folder, a sibling or the root itself.
+        for value in (str(host / "user0/app/files/x"), str(host / "user0/app/files/linuxfsx/usr"), written,
+                      "relative/path"):
+            with self.subTest(value=value):
+                self.assertEqual(common.guest_path(value, {"DDNATV_ROOT": kernel}), value)
+        # Not through a folder that is not there or "..": they would name any place (Codex review of 1.4.2, low 3).
+        for value in (written + "/missing/../usr/lib/x.so", written + "/./usr/lib/x.so", written + "//usr/lib/x.so"):
+            with self.subTest(value=value):
+                self.assertEqual(common.guest_path(value, {"DDNATV_ROOT": kernel}), value)
+        # The leading folders must be there: a root not there is not found under another spelling
+        # (Fable review of the Codex fixes of 1.4.2, medium 1).
+        missing = str(host / "data/app/files/absent")
+        self.assertEqual(common.guest_path(str(host / "user0/app/files/absent/usr"), {"DDNATV_ROOT": missing}),
+                         str(host / "user0/app/files/absent/usr"))
+        # A root that is not there keeps working by its name only.
+        self.assertEqual(common.guest_path("/missing/root/usr", {"DDNATV_ROOT": "/missing/root"}), "/usr")
+        self.assertEqual(common.guest_path(5, environment), 5)
+
+    def test_another_spelling_is_looked_for_in_up_to_32_leading_folders(self):
+        # Codex review of 1.4.2, low 4: 32 folders, not 31.
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        host = Path(os.path.realpath(temporary.name))
+        real = host / "root"
+        real.mkdir()
+        depth = len(host.parts) - 1  # folders of host itself
+        for count, expected in ((common.GUEST_PATH_MAX_DEPTH, "/usr"), (common.GUEST_PATH_MAX_DEPTH + 1, None)):
+            with self.subTest(count=count):
+                chain = host / ("c" + str(count))
+                folders = [chain] + [chain / "/".join("d" * (index + 1) for index in range(step))
+                                     for step in range(1, count - depth - 1)]
+                folders[-1].mkdir(parents=True)
+                link = folders[-1] / "link"
+                link.symlink_to(real)
+                self.assertEqual(len(link.parts) - 1, count)
+                value = str(link) + "/usr"
+                found = common.guest_path(value, {"DDNATV_ROOT": str(real)})
+                self.assertEqual(found, expected or value)
+
+    def test_a_root_under_a_link_to_its_own_folder_strips_the_longest_spelling(self):
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        folder = Path(os.path.realpath(temporary.name)) / "a"
+        folder.mkdir()
+        (folder / "b").symlink_to(".")
+        root = str(folder / "b")
+        self.assertEqual(common.guest_path(root + "/usr", {"DDNATV_ROOT": root}), "/usr")
+        self.assertEqual(common.guest_path(str(folder) + "/usr", {"DDNATV_ROOT": root}), "/usr")
+
 
 class Proc(unittest.TestCase):
     def setUp(self):
@@ -399,12 +471,17 @@ class EntryTests(unittest.TestCase):
         return batch.interactive_entry(entry, "/x", None, {}, input_stream=stream, output_stream=self.output,
                                        environment=environment)
 
-    def test_prepare_is_not_refused_as_a_whole(self):
-        # New games are left out by the list itself (design: app update 8; test_preparation_batch).
-        for environment in (WITHOUT, {}):
-            with self.subTest(environment=environment), \
+    def test_prepare_is_held_without_proot_only(self):
+        # 1.4.2 reads without proot for status.sh and diagnose.sh only; prepare.sh stopped at the runtime
+        # check up to 1.4.1 and stays stopped. As user ID 0 under proot new games are left out by the list
+        # itself (design: app update 8; test_preparation_batch).
+        with patch.object(batch, "interactive_batch", side_effect=AssertionError("held first")):
+            self.assertEqual(self.run_entry("prepare", "", WITHOUT), (1, None))
+        self.assertIn("この操作は、この版では proot なしでは行いません。何も変更していません。", self.output.getvalue())
+        for uid in (os.getuid(), 0):
+            with self.subTest(uid=uid), patch.object(os, "getuid", return_value=uid), \
                     patch.object(batch, "interactive_batch", return_value=(0, None)) as ran:
-                self.assertEqual(self.run_entry("prepare", "", environment), (0, None))
+                self.assertEqual(self.run_entry("prepare", "", {}), (0, None))
             ran.assert_called_once()
 
     def test_recovery_refuses_its_writing_operations(self):
@@ -423,10 +500,23 @@ class EntryTests(unittest.TestCase):
                     self.run_entry("recovery", answer, {})
                 ran.assert_called_once()
 
-    def test_recovery_other_operations_still_open(self):
-        # 2, 3, 5 and 8 check the SID value and the Proton themselves (design: app update 7).
-        targets = {"2": "preparation_proton_update.interactive_move", "3": "preparation_proton_update.interactive_revert",
-                   "5": "preparation_dependency_install.interactive_dependency_install",
+    def test_recovery_holds_what_the_runtime_check_stopped_without_proot(self):
+        # 2 and 5 went through the runtime check, which stopped them without proot up to 1.4.1 (1.4.2).
+        # As user ID 0 under proot they check the SID value and the Proton themselves (design: app update 7).
+        targets = {"2": "preparation_proton_update.interactive_move",
+                   "5": "preparation_dependency_install.interactive_dependency_install"}
+        for answer, target in targets.items():
+            with self.subTest(answer=answer), patch(target, side_effect=AssertionError("held first")):
+                self.assertEqual(self.run_entry("recovery", answer, WITHOUT), (1, None))
+            with self.subTest(answer=answer, proot=True), patch.object(os, "getuid", return_value=0), \
+                    patch(target, return_value=(0, None)) as ran:
+                self.run_entry("recovery", answer, {})
+            ran.assert_called_once()
+
+    def test_recovery_3_6_8_and_9_still_open(self):
+        # 3 and 9 use no runtime check; 6 and 8 hold their own parts that needed it (test_preparation_
+        # dependency_install, test_preparation_repair). All of them ran without proot in 1.4.1 too.
+        targets = {"3": "preparation_proton_update.interactive_revert",
                    "6": "preparation_dependency_install.interactive_dependency_reinspect",
                    "8": "preparation_repair.interactive_repair", "9": "preparation_identity.interactive_identity"}
         for answer, target in targets.items():

@@ -605,8 +605,9 @@ def evaluate_resume(*, record, record_digest, profile, recipes, softdenchi, sour
 
 
 SID_TEXT = {
-    "without-proot": "「proot なしで実行」がオンのため、利用者のSIDを計算できません。何も変更していません。"
-                     "オフにし、通常の利用者のセッションで実行してください。",
+    "without-proot": "proot なしで動いているため、利用者のSIDを計算できません。何も変更していません。"
+                     "0.7.11 では「proot なしで実行」をオフにし、通常の利用者のセッションで実行してください"
+                     "（0.8.0 以降は、この版ではできません）。",
     "root-user": "利用者番号が0（root）のため、利用者のSIDを計算できません。何も変更していません。"
                  "通常の利用者のセッションで実行してください。",
     "machine-id-unreadable": "/etc/machine-id の先頭16文字を読めないか、16進数でないため、利用者のSIDを計算できません。"

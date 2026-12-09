@@ -176,10 +176,13 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertIn('  prootなしで作った目印: あり（今の machine-id と違うか、読めません）\n', output)
         with patch.object(user_sid, 'without_proot', return_value=True):
             _, report, output = self.status()
-        self.assertEqual(report['run_mode'], {'mode': 'without-proot', 'current_sid': 'without-proot'})
-        self.assertIn('実行のしかた: proot なし（「proot なしで実行」がオン）。今の利用者のSIDは計算できません'
+        self.assertEqual(report['run_mode'], {'mode': 'without-proot', 'current_sid': 'without-proot',
+                                              'held_without_proot': True})
+        self.assertIn('実行のしかた: proot なし（0.7.11 の「proot なしで実行」がオン、または 0.8.0 以降）。今の利用者のSIDは計算できません'
                       '（proot なしで実行中）\n', output)
         self.assertIn('  利用者のSID: 値あり（今のSIDと比べられません：proot なしで実行中） / 記録: 値と同じSID\n', output)
+        # The next steps are those under proot: this version does not do them without proot (1.4.2).
+        self.assertIn(status.HELD_TEXT, output)
         (pfx / user_sid.SID_FILE).unlink()
         _, report, output = self.status()
         self.assertEqual((self.entry(report)['user_sid']['value'], self.entry(report)['user_sid']['record']),
@@ -277,6 +280,9 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         # The dependencies are judged with the verified bundle Proton; nothing is offered (design: lifecycle 4.1).
         self.assertEqual(entry['dependencies_basis'], 'bundle')
         self.assertIn('依存: ', output)
+        # Their process checks are kept too (1.4.2).
+        self.assertTrue(entry['process_observations'])
+        self.assertEqual({item['check'] for item in entry['process_observations']}, {'dependencies'})
         _, _, menu_output, _ = self.run_menu('1\nq\n')
         self.assertIn('今の割り当て: Other-Proton-Tool', menu_output)
 
@@ -303,10 +309,36 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
 
     def test_running_game_cannot_be_checked(self):
         self.initialize()
-        with patch('preparation_processes.ProcessStopCheck.check', return_value={'clear_in_view': False}):
+        # One that could not be read counts as running too; the counts stay in the result (1.4.2).
+        observed = {'clear_in_view': False, 'active_count': 0, 'unknown_count': 2, 'inspected_count': 5,
+                    'failure_stages': {'prefix-environment': 2}, 'scope': 'same-proc-directory-owner-as-self',
+                    'device_namespace_verified': False, 'observations': 2}
+        with patch('preparation_processes.ProcessStopCheck.check', return_value=observed):
             _, report, output = self.status()
         self.assertEqual(self.entry(report)['next'], {'next': 'undetermined', 'reason': 'game-running'})
+        self.assertEqual(self.entry(report)['process_observations'],
+                         [{'check': 'next-step', 'active_count': 0, 'unknown_count': 2, 'inspected_count': 5,
+                           'failure_stages': {'prefix-environment': 2}}])
         self.assertIn('確認できません（動作中または変化中）', output)
+        self.assertNotIn('prefix-environment', output)
+
+    def test_every_process_check_of_a_game_is_kept(self):
+        self.initialize()
+        _, report, _ = self.status()
+        observations = self.entry(report)['process_observations']
+        # The first check, then those of the next-step evaluation (a later one may stop it).
+        self.assertGreaterEqual(len(observations), 2)
+        for observation in observations:
+            self.assertEqual(set(observation), {'check', 'active_count', 'unknown_count', 'inspected_count', 'failure_stages'})
+            self.assertEqual((observation['check'], observation['active_count'], observation['unknown_count'],
+                              observation['failure_stages']), ('next-step', 0, 0, {}))
+            self.assertIs(type(observation['inspected_count']), int)
+        # A later check that sees the game running is kept too.
+        clear = {'clear_in_view': True, 'active_count': 0, 'unknown_count': 0, 'inspected_count': 3, 'failure_stages': {}}
+        running = dict(clear, clear_in_view=False, active_count=1)
+        with patch('preparation_processes.ProcessStopCheck.check', side_effect=[clear] + [running] * 20):
+            _, report, _ = self.status()
+        self.assertEqual([item['active_count'] for item in self.entry(report)['process_observations']][:2], [0, 1])
 
     def test_two_softdenchi_dependencies_are_satisfied_by_one_installation(self):
         recipes = self.config['game_preparation']['recipes']
@@ -796,9 +828,9 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.script('status', '')
         digest = self.config['payload']['sha512'][:12]
         first = output.split('\n', 1)[0]
-        self.assertIn('ツール 1.4.1 / 束: ' + self.config['payload']['archive'], first)
+        self.assertIn('ツール 1.4.2 / 束: ' + self.config['payload']['archive'], first)
         self.assertIn(digest, first)
-        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.1', 'archive': self.config['payload']['archive'],
+        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.2', 'archive': self.config['payload']['archive'],
                                                      'sha512_prefix': digest})
 
     def test_a_droiddeck_update_is_shown_and_a_prepared_game_stays_ready(self):
@@ -986,6 +1018,22 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertEqual((code, report['status'], report['games'], report['recorded_app_ids']), (2, 'reported', [], ['42']))
         self.assertEqual(self.slot(report)['contents'], 'match')
         self.assertIn('初期化の記録があるID: 42', output)
+
+
+class CountedStopCheckTests(unittest.TestCase):
+    def test_kept_up_to_a_bound_and_the_rest_counted(self):
+        # Codex review of 1.4.2, low 7: the result stays within its size.
+        observed = {'clear_in_view': True, 'active_count': 0, 'unknown_count': 0, 'inspected_count': 1,
+                    'failure_stages': {}}
+        seen = []
+        check = status.CountedStopCheck(Path('/nonexistent'), seen=seen, purpose='move')
+        with patch('preparation_processes.ProcessStopCheck.check', return_value=observed):
+            for _ in range(status.MAX_OBSERVATIONS + 3):
+                self.assertEqual(check.check(), observed)
+        self.assertEqual(len(seen), status.MAX_OBSERVATIONS + 1)
+        self.assertEqual(seen[0], {'check': 'move', 'active_count': 0, 'unknown_count': 0, 'inspected_count': 1,
+                                   'failure_stages': {}})
+        self.assertEqual(seen[-1], {'check': 'omitted', 'count': 3})
 
 
 if __name__ == '__main__':

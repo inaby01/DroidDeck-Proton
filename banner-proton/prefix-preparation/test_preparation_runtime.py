@@ -28,7 +28,7 @@ def elf(kind=3, machine=183, phoff=64, entsize=56, count=1, segment=1, offset=0,
     return bytes(raw)
 
 
-# Synthetic DroidDeck helpers in the shapes of 0.7.1 and 0.7.11 (design: app update 2): the setup
+# Synthetic DroidDeck helpers in the shapes of 0.7.1, 0.7.11 and 0.8.0 (design: app update 2): the setup
 # parts its extra_wrapper_sh inserts and the hook libraries its wrapper template names, in role order.
 FORMS = {
     "0.7.1": (("BL_DRIVER_QUERY_SKIP", "BL_DESKTOP_GPU_SETUP", "BL_DIRECTAUDIO_SETUP", "BL_GAME_CPUS_SETUP",
@@ -38,7 +38,13 @@ FORMS = {
                 "DD_GAME_CPUS_SETUP", "DD_IDTECH3_SETUP", "DD_VACDIAG_SETUP", "DD_COMPONENTS_SETUP", "DD_LIBPATH_SETUP",
                 "DD_STORE_SETUP"),
                ("libfakeinput.so", "libddsession.so", "libddaudit.so")),
+    # 0.8.0 adds the anticheat part first and fills the entry into two places (1.4.2).
+    "0.8.0": (("DD_ANTICHEAT_SETUP", "DD_BIONIC_PROOT_FALLBACK", "DD_DRIVER_QUERY_SKIP", "DD_DESKTOP_GPU_SETUP",
+               "DD_DIRECTAUDIO_SETUP", "DD_GAME_CPUS_SETUP", "DD_IDTECH3_SETUP", "DD_VACDIAG_SETUP", "DD_COMPONENTS_SETUP",
+               "DD_LIBPATH_SETUP", "DD_STORE_SETUP"),
+              ("libfakeinput.so", "libddsession.so", "libddaudit.so")),
 }
+FILLS = {"0.8.0": 2}  # Places the entry fills in the wrapper; 1 for the others.
 SLOT = 'here=$(dirname "$0")'
 
 
@@ -52,7 +58,8 @@ LIBRARIES = library_paths()
 def wrapper_template(form="0.7.1"):
     first, second, audit = FORMS[form][1]
     return ("#!/bin/bash\nverb=$1; shift\n" + SLOT + "\nfor fake in /usr/local/lib/" + first + " /usr/local/lib/" + second +
-            "; do\n  :\ndone\naudit=/usr/local/lib/" + audit + "\nif [ -n \"$audit\" ]; then :; fi\nentry=%s\n")
+            "; do\n  :\ndone\naudit=/usr/local/lib/" + audit + "\nif [ -n \"$audit\" ]; then :; fi\n" +
+            "fex=%s\n" * (FILLS.get(form, 1) - 1) + "entry=%s\n")
 
 
 def helper_source(form="0.7.1"):
@@ -63,7 +70,8 @@ def helper_source(form="0.7.1"):
                   EXTRA_COMPAT_TOOL_VDF='"compatibilitytools" {"compat_tools" {"%s" {"install_path" "." "display_name" "%s" "from_oslist" "windows" "to_oslist" "linux"}}}')
     source = "\n".join(name + " = " + repr(value) for name, value in values.items())
     source += "\nEXTRA_MANIFEST_VDF = " + repr('"manifest" {"commandline" "/%s %%verb%%"}') + " % EXTRA_WRAPPER\n"
-    source += ("\n\ndef extra_wrapper_sh(entry_point):\n    return (EXTRA_WRAPPER_SH % entry_point).replace(\n        " +
+    entry = "entry_point" if FILLS.get(form, 1) == 1 else "(" + ", ".join(["entry_point"] * FILLS[form]) + ")"
+    source += ("\n\ndef extra_wrapper_sh(entry_point):\n    return (EXTRA_WRAPPER_SH % " + entry + ").replace(\n        " +
                repr(SLOT) + ",\n        " + repr(SLOT + "\n") + " + " + " + ".join(parts) + ", 1)\n\n\n")
     return source + 'raise RuntimeError("source must never execute")\n'
 

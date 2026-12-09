@@ -284,6 +284,18 @@ class RepairToOtherSlotTests(BindingRecords, UPDATE['RevertTests']):
         self.assertEqual((self.selection()['kind'], self.selection()['reason'], self.selection()['batch']),
                          ('move', 'returned-from-this-slot', False))
 
+    def test_without_proot_only_the_earlier_slot_is_offered(self):
+        # As when the runtime check stopped it up to 1.4.1: not this bundle's Proton (1.4.2).
+        config = self.f.steam / 'config/config.vdf'
+        config.write_bytes(binding.patch_game_mapping(config.read_bytes(), '42', 'Other-Proton-Tool'))
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        before = self.protected()
+        _, _, output = self.repair('1\nq\n')
+        self.assertIn('このバンドルのProtonへはそろえられません（running without proot）', output)
+        self.assertIn('1. ' + self.old, output)
+        self.assertNotIn('. ' + self.bundle + '（このバンドル', output)
+        self.assertEqual(before, self.protected())
+
     def test_a_game_without_records_is_offered_no_earlier_slot(self):
         self.forget_bindings()
         config = self.f.steam / 'config/config.vdf'

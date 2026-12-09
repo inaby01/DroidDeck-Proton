@@ -316,11 +316,12 @@ def sid_changes(pfx, slot, environment=None, machine_id=None):
 
 BLOCKER_TEXT = {
     "user-sid-missing": "prefixに、利用者のSIDの正しい値がありません（値がないか、読めないか、違う値です）。",
-    "proton-ignores-user-sid": "「proot なしで実行」がオンで、このProtonは利用者のSIDの値を読みません。",
+    "proton-ignores-user-sid": "proot なしで動いていて、このProtonは利用者のSIDの値を読みません。",
 }
 SID_CHANGE_TEXT = ("このprefixの利用者のSIDの値は、今のSIDと違います。このProtonは値を読まないので、"
                    "ゲームは今のSIDで起動します（SIDが変わります）。")
-ADD_TEXT = "値は、「proot なしで実行」をオフにし、通常の利用者のセッションで recovery.sh の11を使うと書けます。"
+ADD_TEXT = ("値は、prootの下の通常の利用者のセッションで recovery.sh の11を使うと書けます（0.7.11 では「proot なしで実行」を"
+            "オフにします。0.8.0 以降はprootの下で動かないので、この版では書けません）。")
 
 
 def print_notes(blockers, output, sid_change=False):

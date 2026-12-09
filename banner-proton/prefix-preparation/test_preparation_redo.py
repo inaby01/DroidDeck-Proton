@@ -425,7 +425,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
         _, _, output = self.redo('y\nq\n')
         self.assertIn('前回消しきれなかったprefixを消しました（1件）', output)
         self.assertFalse(os.path.lexists(leftover))
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.1')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.2')
 
     def test_the_marker_is_claimed_before_a_leftover_removal_and_never_without_the_answer(self):
         self.initialize()
@@ -448,7 +448,7 @@ class RedoTests(BATCH['NewGameBatchTests']):
             raise OSError('power lost')
         with unittest.mock.patch.object(redo, '_remove_tree', side_effect=stops):
             self.redo('y\nq\n')
-        self.assertEqual(seen, ['1.4.1'])
+        self.assertEqual(seen, ['1.4.2'])
 
     def test_an_incomplete_removal_keeps_the_hidden_leftover_and_the_game_is_new(self):
         self.initialize()

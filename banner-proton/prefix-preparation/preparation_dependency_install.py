@@ -40,6 +40,7 @@ from preparation_common import (
     require,
     safe_path,
     unchanged,
+    without_proot,
 )
 from preparation_dependency_state import inspect_dependency_state
 from preparation_execution import plan_launch, require_no_bytecode_cache
@@ -1783,6 +1784,9 @@ def interactive_dependency_reinspect(directory, renderer, config, *, input_strea
         stop = ProcessStopCheck(compatdata)
         recheck_error = None
         try:
+            # Without proot only the state is read, as when the runtime check stopped it up to 1.4.1: no
+            # lock and no stop signal until running without proot is designed for writes (1.4.2).
+            require(not without_proot(environment), "running without proot: the state is only read")
             base = plan_recheck(record=record, record_sha256=digest, config=config, directory=directory, renderer=renderer,
                                 source=source, games=games, steam=steam, settings=settings, home=home,
                                 environment=environment, runtime_root=runtime_root)

@@ -18,8 +18,8 @@ TEMPLATES = ("EXTRA_WRAPPER", "EXTRA_WRAPPER_SH", "EXTRA_COMPAT_TOOL_VDF", "EXTR
 def render_templates(raw, tool_id, display):
     """The three files DroidDeck generates for a tool, from its helper source (``raw``). Raises when
     the helper does not have the shape they can be taken from."""
-    templates, parts = _templates(raw)
-    wrapper = _filled(templates["EXTRA_WRAPPER_SH"], "proton")
+    templates, parts, fills = _templates(raw)
+    wrapper = _filled(templates["EXTRA_WRAPPER_SH"], ("proton",) * fills)
     require(wrapper.count(WRAPPER_SLOT) == 1, "wrapper insertion point not found exactly once")
     wrapper = wrapper.replace(WRAPPER_SLOT, WRAPPER_SLOT + "\n" + "".join(templates[name] for name in parts), 1)
     files = {"droiddeck-proton-wrap": wrapper.encode("utf-8"),
@@ -53,9 +53,10 @@ WRAPPER_SLOT = 'here=$(dirname "$0")'  # Where the setup parts are inserted into
 
 
 def _composition(tree):
-    """The names of the setup parts DroidDeck's ``extra_wrapper_sh`` inserts after the slot, in order. Only
-    ``(EXTRA_WRAPPER_SH % entry).replace(SLOT, SLOT + "\\n" + A + B + ..., 1)`` is accepted (design: app
-    update 2.1)."""
+    """The names of the setup parts DroidDeck's ``extra_wrapper_sh`` inserts after the slot, in order, and
+    how many times the entry fills the wrapper. Only ``(EXTRA_WRAPPER_SH % entry).replace(SLOT, SLOT +
+    "\\n" + A + B + ..., 1)`` is accepted, the entry also as a tuple of it, as 0.8.0 fills two places with
+    ``% (entry, entry)`` (design: app update 2.1; 1.4.2)."""
     require(binding_counts(tree, ("extra_wrapper_sh",))["extra_wrapper_sh"] == 1, "wrapper composition not found exactly once")
     found = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "extra_wrapper_sh"]
     require(len(found) == 1, "wrapper composition not found exactly once")
@@ -69,8 +70,11 @@ def _composition(tree):
             isinstance(call.func, ast.Attribute) and call.func.attr == "replace", "unsupported wrapper composition")
     base = call.func.value
     require(isinstance(base, ast.BinOp) and isinstance(base.op, ast.Mod) and isinstance(base.left, ast.Name) and
-            base.left.id == "EXTRA_WRAPPER_SH" and isinstance(base.right, ast.Name) and
-            base.right.id == arguments.args[0].arg, "unsupported wrapper composition")
+            base.left.id == "EXTRA_WRAPPER_SH", "unsupported wrapper composition")
+    entries = base.right.elts if isinstance(base.right, ast.Tuple) else [base.right]
+    # Not empty: a template without a placeholder would be filled by an empty tuple (Codex review of 1.4.2, low 5).
+    require(entries and all(isinstance(entry, ast.Name) and entry.id == arguments.args[0].arg for entry in entries),
+            "unsupported wrapper composition")
     old, new, count = call.args
     require(isinstance(old, ast.Constant) and type(old.value) is str and old.value == WRAPPER_SLOT and
             isinstance(count, ast.Constant) and type(count.value) is int and count.value == 1,
@@ -82,17 +86,18 @@ def _composition(tree):
     require(isinstance(new, ast.Constant) and type(new.value) is str and new.value == WRAPPER_SLOT + "\n",
             "unsupported wrapper insertion")
     require(parts and len(set(parts)) == len(parts) and not set(parts) & set(TEMPLATES), "unsupported wrapper parts")
-    return parts
+    return parts, len(entries)
 
 
 def _templates(raw):
-    """The wrapper templates of DroidDeck's helper and the parts its composition inserts, judged by their
-    shape and not by the file's hash (design: lifecycle 3.2, app update 2.1). Parsed, never executed."""
+    """The wrapper templates of DroidDeck's helper, the parts its composition inserts and how many times the
+    entry fills the wrapper, judged by their shape and not by the file's hash (design: lifecycle 3.2, app
+    update 2.1). Parsed, never executed."""
     tree = helper_tree(raw)
-    parts = _composition(tree)
+    parts, fills = _composition(tree)
     values = helper_strings(tree, TEMPLATES + tuple(parts), formatted={"EXTRA_MANIFEST_VDF": "EXTRA_WRAPPER"})
     require(values["EXTRA_WRAPPER"] == "droiddeck-proton-wrap", "runtime templates missing")
-    return values, parts
+    return values, parts, fills
 
 
 def _filled(template, value):

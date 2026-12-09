@@ -11,7 +11,7 @@ from unittest.mock import patch
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test_preparation_runtime.py")))
 LIBRARIES = FIXTURES["LIBRARIES"]
 import preparation_runtime as runtime
-from preparation_common import Invalid
+from preparation_common import NATIVE_HOOK, NATIVE_LSE_EMULATOR, Invalid
 from preparation_runtime_context import TEMPLATE_SOURCE, plan_runtime_environment
 
 
@@ -263,6 +263,81 @@ class LibraryRoleTests(unittest.TestCase):
         (self.root/TEMPLATE_SOURCE).write_text(source.replace("audit=/usr/local/lib/", "audit_lib=/usr/local/lib/"))
         with self.assertRaisesRegex(Invalid, "library names unreadable"):
             self.plan()
+
+
+class WithoutProotPreloadTests(unittest.TestCase):
+    """The inherited LD_PRELOAD without proot (design: app update 8; 1.4.2). The hook names the libraries
+    it adds every child with DDNATV_ROOT as the kernel names it (/data/user/0 is a link to /data/data),
+    and the session's own list stays in DDNATV_ROOT's spelling: 0.7.11 left three items on the device,
+    0.8.0's merge may leave them twice, and 0.8.0 may add its LSE emulator."""
+
+    plan = RuntimeContextTests.plan
+
+    def setUp(self):
+        RuntimeContextTests.setUp(self)
+        host = self.root.parent / (self.root.name + "-host")
+        (host / "data/app/files/linuxfs").mkdir(parents=True)  # As on a device, the root is there.
+        self.addCleanup(__import__("shutil").rmtree, host)
+        (host / "user0").symlink_to(host / "data")
+        self.written = str(host / "user0" / "app/files/linuxfs")
+        self.kernel = str(host / "data" / "app/files/linuxfs")
+        self.native = dict(self.environment, DDNATV_ROOT=self.written)
+        self.session, self.input = str(self.root / LIBRARIES[1]), str(self.root / LIBRARIES[0])
+
+    def preload(self, *items):
+        return dict(self.native, LD_PRELOAD=":".join(items))
+
+    def test_the_kernel_spelling_and_the_written_one_are_both_the_runtime(self):
+        k, w, lse = self.kernel, self.written, NATIVE_LSE_EMULATOR
+        cases = {"0.7.11 on the device": (k + self.session, k + self.input, w + NATIVE_HOOK),
+                 "0.8.0 keeping the session's list": (k + self.session, k + self.input, w + self.session, w + self.input,
+                                                       w + NATIVE_HOOK),
+                 "0.8.0 with the LSE emulator": (k + lse, k + self.session, k + self.input, w + lse, w + self.session,
+                                                  w + self.input, w + NATIVE_HOOK),
+                 "0.8.0 merged once": (k + lse, k + self.session, k + self.input, w + NATIVE_HOOK),
+                 "only the written spelling": (w + self.session, w + self.input, w + NATIVE_HOOK),
+                 "input not loaded": (k + self.session, w + NATIVE_HOOK)}
+        for name, items in cases.items():
+            with self.subTest(name=name):
+                plan = self.plan(self.preload(*items))
+                self.assertEqual(plan.environment["LD_PRELOAD"], self.session + ":" + self.input)
+
+    def test_diagnose_s_write_check_reads_0_8_0_with_either_spelling_of_the_root(self):
+        # The whole runtime check diagnose.sh and status.sh use, on a 0.8.0 helper (1.4.2).
+        from preparation_runtime_context import write_check
+        (self.root / TEMPLATE_SOURCE).write_text(FIXTURES["helper_source"]("0.8.0"))
+        for old, new in zip(LIBRARIES, FIXTURES["library_paths"]("0.8.0")):
+            if old != new:
+                (self.root / old).rename(self.root / new)
+        session, inputs = (str(self.root / name) for name in FIXTURES["library_paths"]("0.8.0")[1::-1])
+        k, w, lse = self.kernel, self.written, NATIVE_LSE_EMULATOR
+        items = (k + lse, k + session, k + inputs, w + lse, w + session, w + inputs, w + NATIVE_HOOK)
+        for root in (self.written, self.kernel):
+            with self.subTest(root=root):
+                environment = dict(self.environment, DDNATV_ROOT=root, LD_PRELOAD=":".join(items))
+                plan, error = write_check(self.root, self.reference, environment)
+                self.assertIsNone(error)
+                self.assertEqual(plan.environment["LD_PRELOAD"], session + ":" + inputs)
+                self.assertIn(("script", TEMPLATE_SOURCE), [(item["item"], item["name"]) for item in plan.drift])
+        # Under proot the same values stop, as in 1.4.1.
+        plan, error = write_check(self.root, self.reference, dict(self.environment, LD_PRELOAD=":".join(items)))
+        self.assertEqual((plan, str(error)), (None, "unknown inherited preload"))
+
+    def test_anything_else_is_still_unknown(self):
+        k, w = self.kernel, self.written
+        cases = {"another library": (k + self.session, k + "/usr/local/lib/libother.so", w + NATIVE_HOOK),
+                 "the emulator elsewhere": (k + "/usr/local/lib/liblse_emu.so", k + self.session, w + NATIVE_HOOK),
+                 "outside the runtime": (k + self.session, "/elsewhere" + self.input, w + NATIVE_HOOK),
+                 "a sibling of the runtime": (k + "x" + self.session, w + NATIVE_HOOK),
+                 "the link's folder itself": (str(Path(w).parent) + self.session, w + NATIVE_HOOK)}
+        for name, items in cases.items():
+            with self.subTest(name=name), self.assertRaisesRegex(Invalid, "unknown inherited preload"):
+                self.plan(self.preload(*items))
+
+    def test_under_proot_neither_spelling_nor_the_emulator_is_taken(self):
+        for items in ((self.kernel + self.session,), (NATIVE_LSE_EMULATOR, self.session), (NATIVE_HOOK, self.session)):
+            with self.subTest(items=items), self.assertRaisesRegex(Invalid, "unknown inherited preload"):
+                self.plan(dict(self.environment, LD_PRELOAD=":".join(items)))
 
 
 if __name__ == "__main__":

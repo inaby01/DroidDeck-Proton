@@ -7,7 +7,7 @@ import re
 import stat
 from pathlib import Path
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 MAX_JSON = 1024 * 1024
 MAX_REPORT = 1024 * 1024
 MAX_DEPTH = 16
@@ -179,6 +179,9 @@ def load_json(path):
 # when DDNATV_ROOT is set; under proot nothing changes.
 GUEST_LOADERS = ("/lib/ld-linux-aarch64.so.1", "/usr/lib/ld-linux-aarch64.so.1")
 NATIVE_HOOK = "/usr/lib/libddnatv-hook.so"
+# DroidDeck 0.8.0 puts this first in the libraries every program loads, on a CPU without the LSE atomics
+# (session/SessionFiles.kt LSE_EMU; 1.4.2).
+NATIVE_LSE_EMULATOR = "/usr/local/lib/droiddeck-lse/liblse_emu.so"
 _KERNEL_FSTAT = os.fstat
 _KERNEL_STAT = os.stat
 _OWNER_VIEW = []
@@ -316,12 +319,31 @@ def pidfd_send_signal(descriptor, signum):
                     (descriptor, signum, None, 0), error)
 
 
+GUEST_PATH_MAX_DEPTH = 32  # Leading folders of a value tried as another spelling of the root.
+
+
 def guest_path(value, environment=None):
     """A path the runtime gave as the host sees it, as seen inside the runtime: without proot, a value
-    under DDNATV_ROOT loses that part. Anything else is returned unchanged."""
+    under DDNATV_ROOT loses that part, whichever spelling of the root it uses. The hook keeps the root as
+    the kernel names it (/data/user/0 is a link to /data/data) and names the libraries it adds with that
+    form, while what the app set keeps its own; DDNATV_ROOT itself may be either, as the hook adds it in
+    the kernel's form where a program was started without it (design: app update 8; 1.4.2). Tried in
+    order: DDNATV_ROOT as written and resolved (longest first), then the shortest leading folders of the
+    value that resolve where the root does, for a value without empty, "." or ".." parts and leading
+    folders that are there (Codex review of 1.4.2, low 3). Anything else is returned unchanged."""
     environment = os.environ if environment is None else environment
     root = environment.get("DDNATV_ROOT", "") if without_proot(environment) else ""
-    root = root.rstrip("/")
-    if root and type(value) is str and value.startswith(root + "/"):
-        return value[len(root):]
+    if type(value) is not str or type(root) is not str or not root.rstrip("/"):
+        return value
+    real = os.path.realpath(root).rstrip("/")
+    for spelling in sorted({root.rstrip("/"), real}, key=len, reverse=True):
+        if value.startswith(spelling + "/"):
+            return value[len(spelling):]
+    parts = value.split("/")
+    if real and parts[0] == "" and not any(part in ("", ".", "..") for part in parts[1:]):
+        # count leading folders, at least one part left after them
+        for count in range(1, min(len(parts) - 2, GUEST_PATH_MAX_DEPTH) + 1):
+            leading = "/".join(parts[:count + 1])
+            if os.path.isdir(leading) and os.path.realpath(leading) == real:
+                return value[len(leading):]
     return value

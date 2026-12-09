@@ -736,7 +736,7 @@ def zenity_files(steam):
 
 
 BACKUP_WORD = "b"
-REFUSAL_TEXT = {"without-proot": "「proot なしで実行」がオンです",
+REFUSAL_TEXT = {"without-proot": "proot なしで動いています",
                 "root-user": "利用者番号が0（root）です"}
 
 

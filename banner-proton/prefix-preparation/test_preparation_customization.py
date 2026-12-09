@@ -210,7 +210,7 @@ class CustomizationTests(unittest.TestCase):
             self.helper.write_text(source + extra)
             self.plan()
 
-    def test_the_0_7_1_and_0_7_11_shapes_insert_their_parts_in_order(self):
+    def test_the_0_7_1_0_7_11_and_0_8_0_shapes_insert_their_parts_in_order(self):
         for form in RUNTIME["FORMS"]:
             with self.subTest(form=form):
                 self.helper.write_text(helper_source(form))
@@ -220,6 +220,47 @@ class CustomizationTests(unittest.TestCase):
                 self.assertEqual(positions, sorted(positions))
                 self.assertEqual(wrapper.index('here=$(dirname "$0")\n\n' + parts[0]), wrapper.index("here="))
                 self.assertIn("entry=proton", wrapper)
+                self.assertEqual("fex=proton" in wrapper, form == "0.8.0")
+                self.assertNotIn("%s", wrapper)
+
+    def test_the_entry_fills_the_wrapper_only_as_itself_or_a_tuple_of_itself(self):
+        # 0.8.0: (EXTRA_WRAPPER_SH % (entry_point, entry_point)) (1.4.2).
+        source = helper_source("0.8.0")
+        pair = "(EXTRA_WRAPPER_SH % (entry_point, entry_point))"
+        self.assertEqual(source.count(pair), 1)
+        self.helper.write_text(source)
+        self.plan()
+        cases = {"one for two places": source.replace(pair, "(EXTRA_WRAPPER_SH % entry_point)"),
+                 "three for two places": source.replace(pair, "(EXTRA_WRAPPER_SH % (entry_point, entry_point, entry_point))"),
+                 "a tuple of one for two places": source.replace(pair, "(EXTRA_WRAPPER_SH % (entry_point,))"),
+                 "an empty tuple": source.replace(pair, "(EXTRA_WRAPPER_SH % ())"),
+                 "another name": source.replace(pair, "(EXTRA_WRAPPER_SH % (entry_point, other))"),
+                 "a literal": source.replace(pair, "(EXTRA_WRAPPER_SH % (entry_point, 'proton'))"),
+                 "a nested tuple": source.replace(pair, "(EXTRA_WRAPPER_SH % ((entry_point,), entry_point))"),
+                 "a list": source.replace(pair, "(EXTRA_WRAPPER_SH % [entry_point, entry_point])"),
+                 "a starred entry": source.replace(pair, "(EXTRA_WRAPPER_SH % (*entry_point, entry_point))")}
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(text, source)
+                self.helper.write_text(text)
+                with self.assertRaisesRegex(Invalid, "runtime template cannot be filled" if name in
+                                            ("one for two places", "three for two places", "a tuple of one for two places")
+                                            else "unsupported wrapper composition"):
+                    self.plan()
+        # Also where the template has no placeholder, which an empty tuple would fill (Codex review of 1.4.2, low 5).
+        literal = source.replace("fex=%s\\nentry=%s\\n", "fex=proton\\nentry=proton\\n")
+        self.assertNotEqual(literal, source)
+        self.helper.write_text(literal.replace(pair, "(EXTRA_WRAPPER_SH % ())"))
+        with self.assertRaisesRegex(Invalid, "unsupported wrapper composition"):
+            self.plan()
+        # The 0.7.11 shape stays one place, also as a tuple of one.
+        single = helper_source("0.7.11")
+        self.helper.write_text(single.replace("(EXTRA_WRAPPER_SH % entry_point)", "(EXTRA_WRAPPER_SH % (entry_point,))"))
+        self.assertEqual(self.plan().files["droiddeck-proton-wrap"], self.plan_for(single).files["droiddeck-proton-wrap"])
+
+    def plan_for(self, source):
+        self.helper.write_text(source)
+        return self.plan()
 
     def test_missing_capture_cannot_be_replaced_with_installed_file(self):
         self.inventory.captured.pop("version")

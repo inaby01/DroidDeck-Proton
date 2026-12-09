@@ -8,6 +8,7 @@ next game follows (design: operational entry 6).
 """
 
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from preparation_binding import (
@@ -659,8 +660,10 @@ def _print_bundle_slot(slot, output, text):
         print("準備用Proton: " + text(slot["directory"]) + "（配布物と一致）", file=output)
 
 
-RUN_TEXT = {"without-proot": "proot なし（「proot なしで実行」がオン）", "root-user": "prootの下・利用者番号0（sudo・su などの下）",
+RUN_TEXT = {"without-proot": "proot なし（0.7.11 の「proot なしで実行」がオン、または 0.8.0 以降）", "root-user": "prootの下・利用者番号0（sudo・su などの下）",
             None: "prootの下・通常の利用者"}
+HELD_TEXT = ("この版は、proot なしでは prepare.sh と recovery.sh の 1・2・4・5・7・10〜13 を行いません（6 は状態を読むだけ、"
+             "8 はほかの準備用Protonへそろえるだけ）。下の「次にすること」は、prootの下で行う場合の案内です。")
 CURRENT_TEXT = {"without-proot": "proot なしで実行中", "root-user": "利用者番号が0", "machine-id-unreadable": "machine-id を読めない"}
 VALUE_TEXT = {"absent": "値なし", "invalid": "値のファイルが正しくありません（リンク・ほかの利用者の所有・形の違いなど）",
               "no-prefix": "prefixがありません", "unreadable": "prefixを読めません"}
@@ -675,6 +678,10 @@ def _print_run_mode(report, environment, output):
     report["run_mode"] = {"mode": mode or "proot-user", "current_sid": "computed" if reason is None else reason}
     print("実行のしかた: " + RUN_TEXT[mode] + ("" if reason is None else "。今の利用者のSIDは計算できません（" +
                                               CURRENT_TEXT[reason] + "）"), file=output)
+    if mode == "without-proot":
+        # The next steps below are those under proot; this version does not do them here (1.4.2).
+        report["run_mode"]["held_without_proot"] = True
+        print(HELD_TEXT, file=output)
 
 
 def _user_sid(context, key, record):
@@ -739,9 +746,38 @@ def _assigned_slot(management, steam, current):
     return (directory, record, roots), None
 
 
-def _fallback_dependencies(key, record, context):
+MAX_OBSERVATIONS = 32  # Kept per game; later ones are only counted.
+
+
+@dataclass(frozen=True)
+class CountedStopCheck(ProcessStopCheck):
+    """The same check, keeping the counts of each in ``seen`` for the result JSON: why a game shows as
+    running can be told apart later, e.g. idle workers of DroidDeck 0.8.0 (DD_HANDOFF) counted as
+    unreadable (1.4.2). Counts and fixed stage names only, no process IDs or contents."""
+    seen: list = field(default_factory=list, repr=False, compare=False)
+    purpose: str = "next-step"
+
+    def check(self):
+        result = super().check()
+        if len(self.seen) < MAX_OBSERVATIONS:
+            self.seen.append({"check": self.purpose, **{name: result[name] for name in
+                              ("active_count", "unknown_count", "inspected_count", "failure_stages")}})
+        elif self.seen[-1]["check"] == "omitted":
+            self.seen[-1]["count"] += 1
+        else:
+            # Bounded, so that the result stays within its size (Codex review of 1.4.2, low 7).
+            self.seen.append({"check": "omitted", "count": 1})
+        return result
+
+
+def _observations(entry):
+    return entry.setdefault("process_observations", [])
+
+
+def _fallback_dependencies(key, record, context, observations=None):
     """Dependency states without a next step (design: lifecycle 4.1): with the bundle Proton when it
-    is verified, else with the saved data of the preparation slot the game is assigned to."""
+    is verified, else with the saved data of the preparation slot the game is assigned to. The process
+    checks are kept in ``observations`` when given (1.4.2)."""
     from preparation_game_prefix import _dependency_states
     output, text, slot, steam = context["output"], context["text"], context["slot"], context["steam"]
     try:
@@ -776,7 +812,9 @@ def _fallback_dependencies(key, record, context):
             payload = (inventory_of(saved), safe_path(steam / "compatibilitytools.d" / directory, steam))
             basis = "assigned-slot"
         states = _dependency_states(profile, context["recipes"], compatdata, context["softdenchi"],
-                                    ProcessStopCheck(compatdata), exe, payload, roots)
+                                    ProcessStopCheck(compatdata) if observations is None else
+                                    CountedStopCheck(compatdata, seen=observations, purpose="dependencies"),
+                                    exe, payload, roots)
     except (OSError, ValueError, TypeError, KeyError) as error:
         print("  依存: 判定できません（" + text(str(error) if isinstance(error, Invalid) else type(error).__name__) + "）。",
               file=output)
@@ -960,7 +998,7 @@ def _game(key, listed, title, context):
                           "（このバンドルの準備用Protonかどうかは判定できません）", file=output)
                 reason, why = "slot-" + slot["slot"], "このバンドルの準備用Protonを照合できない"
             entry["next"] = {"next": "undetermined", "reason": reason}
-            entry.update(_fallback_dependencies(key, record, context))
+            entry.update(_fallback_dependencies(key, record, context, _observations(entry)))
             print("  次にすること: 判定できません（" + why + "ため）。", file=output)
             return entry
         found = assignment(steam, settings, key, slot["directory"])
@@ -979,7 +1017,10 @@ def _game(key, listed, title, context):
                     common = context["common"]
                     ctx = types.SimpleNamespace(**common, management=context["management"])
                     try:
-                        plan, _, blockers, _ = plan_move_for(ctx, key, record["trial_id"], move, move["roots"])
+                        counted = CountedStopCheck(safe_path(steam / "steamapps/compatdata" / key, steam),
+                                                   seen=_observations(entry), purpose="move")
+                        plan, _, blockers, _ = plan_move_for(ctx, key, record["trial_id"], move, move["roots"],
+                                                             stop=counted)
                         dependencies = [{"dependency_id": value["dependency_id"], "state": value["state"]}
                                         for value in plan.dependencies]
                         entry["dependencies"] = dependencies
@@ -994,7 +1035,7 @@ def _game(key, listed, title, context):
                         return entry
                 if text_ is not None:
                     if "dependencies" not in entry:
-                        entry.update(_fallback_dependencies(key, record, context))
+                        entry.update(_fallback_dependencies(key, record, context, _observations(entry)))
                     entry["next"] = {"next": "move" if move["batch"] else "move-individually", "decision": move}
                     print("  次にすること: " + text_.format(source=text(str(move["source"]))), file=output)
                     return entry
@@ -1002,13 +1043,13 @@ def _game(key, listed, title, context):
             entry["next"] = {"next": "out-of-scope"}
             from preparation_batch import SKIP_TEXT
             why = SKIP_TEXT.get((entry.get("move") or {}).get("reason"))
-            entry.update(_fallback_dependencies(key, record, context))
+            entry.update(_fallback_dependencies(key, record, context, _observations(entry)))
             print("  このバンドルの対象外です（別のProtonに割り当て済み" + ("。" + why if why else "") + "）。"
                   "次にすることは表示しません。", file=output)
             return entry
         stage = "status-evaluation"
         compatdata = safe_path(steam / "steamapps/compatdata" / key, steam)
-        stop_check = ProcessStopCheck(compatdata)
+        stop_check = CountedStopCheck(compatdata, seen=_observations(entry))
         if not stop_check.check()["clear_in_view"]:
             entry["next"] = {"next": "undetermined", "reason": "game-running"}
             print("  確認できません（動作中または変化中）。ゲームとWineを終了してから、もう一度状態の確認を実行してください。", file=output)
@@ -1025,7 +1066,7 @@ def _game(key, listed, title, context):
             _dependency_line(output, text, dependencies)
         else:
             # An earlier check of menu 1 stopped: the dependencies are still judged (design: lifecycle 4.1).
-            entry.update(_fallback_dependencies(key, record, context))
+            entry.update(_fallback_dependencies(key, record, context, _observations(entry)))
         released = next((step["latest"] for step in evaluation["steps"] if step["step"] == "inherited-vc-record"), None)
         if released is not None:
             # The newest evaluated release of this initialization (design: inherited VC record 6, Codex L1).
@@ -1059,5 +1100,5 @@ def _game(key, listed, title, context):
             print("  照合できません: " + text(entry["error"]["check"]) + " / " +
                   text(str(entry["error"]["reason"] or entry["error"]["error_class"])), file=output)
         if record is not None and "dependencies" not in entry and "dependencies_unavailable" not in entry:
-            entry.update(_fallback_dependencies(key, record, context))
+            entry.update(_fallback_dependencies(key, record, context, _observations(entry)))
     return entry

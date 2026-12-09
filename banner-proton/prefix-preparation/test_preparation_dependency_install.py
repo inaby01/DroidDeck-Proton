@@ -1453,6 +1453,21 @@ class InstallTests(TRIAL['TrialTests']):
         _, report, _ = self.reinspect()
         self.assertEqual(report['inspection']['state'], 'present-verified')
 
+    def test_without_proot_the_reinspection_only_reads_the_state(self):
+        # As when the runtime check stopped it up to 1.4.1: no lock and no stop offer (1.4.2).
+        self.installed()
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        from preparation_store import PrivateStore
+        with patch.object(PrivateStore, 'locked', side_effect=AssertionError('read only')), \
+                patch.object(dep, 'plan_recheck', side_effect=AssertionError('no runtime check')), \
+                patch.object(dep, 'offer_reinspection_proxy_stop', side_effect=AssertionError('no offer')):
+            _, report, output = self.reinspect()
+        self.assertEqual(report['recheck_error']['reason'], 'running without proot: the state is only read')
+        self.assertEqual(report['inspection']['state'], 'present-verified', output)
+        self.assertIsNone(report['lingering'])
+        self.assertNotIn('private-locks-and-result-json', [item['scope'] for item in report['writes']])
+        self.assertIn('終了の合図は出さず、状態だけを読みます（running without proot: the state is only read）', output)
+
     def test_reinspection_of_a_store_a_newer_tool_wrote_only_reads(self):
         self.installed()
         marker = self.f.store_root / 'store.json'

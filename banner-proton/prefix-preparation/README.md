@@ -12,7 +12,7 @@ game's own entries in DroidDeck's three settings files (with backups), the remov
 prefix (`recovery.sh` 7 only), and the removal or in-place replacement of a preparation Proton
 (`recovery.sh` 10 only); existing prefixes are never adopted.
 
-Current version: 1.4.1 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 1.4.2 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -165,8 +165,12 @@ states are not judged. The next step
 needs the required items and a verified bundle slot; it comes from the same read-only evaluation
 the one-pass run uses before its confirmation (`evaluate_resume`). "Ready" means every
 dependency is verified and the game is bound. A running game, or a read that changed underneath,
-is shown as not checkable. When the registration list cannot be read, parts 1-5 and the IDs that
-have records are still shown.
+is shown as not checkable. A process of the same owner whose environment cannot be read counts as
+running. The result JSON keeps, per game, the counts of every such check `status.sh` made for it
+(`process_observations`: which check (`next-step`, `dependencies` or `move`), running, unreadable,
+inspected, and the reads that failed, without process IDs or contents; up to 32 per game, then only
+their number as `omitted`; 1.4.2). When the
+registration list cannot be read, parts 1-5 and the IDs that have records are still shown.
 
 ## DroidDeck differences
 
@@ -184,11 +188,13 @@ The runtime check separates what the tool uses from what it only compares
 | Hashes and execute bit of `steam-compatibility`, `droiddeck-proton-run`, `droiddeck-game-env` (the last two may be missing), library hashes compared by role | difference |
 | OS version, label, presence of the five environment variables | difference |
 
-- The templates are judged by shape (1.3.0, DroidDeck 0.7.1 and 0.7.11). The parts inserted into
-  the wrapper and their order come from DroidDeck's `extra_wrapper_sh`, which is parsed, never run:
-  exactly one module-level function of that name, no decorator, one positional argument, a single
-  `return (EXTRA_WRAPPER_SH % arg).replace('here=$(dirname "$0")', 'here=$(dirname "$0")\n' + A + B
-  + ..., 1)` with at least one part and no part twice. Each part, `EXTRA_WRAPPER_SH`,
+- The templates are judged by shape (1.3.0, DroidDeck 0.7.1 and 0.7.11; 1.4.2, 0.8.0). The parts
+  inserted into the wrapper and their order come from DroidDeck's `extra_wrapper_sh`, which is
+  parsed, never run: exactly one module-level function of that name, no decorator, one positional
+  argument, a single `return (EXTRA_WRAPPER_SH % arg).replace('here=$(dirname "$0")',
+  'here=$(dirname "$0")\n' + A + B + ..., 1)` with at least one part and no part twice. `arg` may
+  also be a non-empty tuple of only that argument, `(arg, arg)` in 0.8.0: the wrapper is filled with the entry
+  in as many places. Each part, `EXTRA_WRAPPER_SH`,
   `EXTRA_WRAPPER`, `EXTRA_COMPAT_TOOL_VDF` and `EXTRA_MANIFEST_VDF` is bound exactly once in the
   whole module, by a plain assignment of a string literal (no augmented assignment, `global`,
   star import, annotation or other binding), plus the expected wrapper name, fillable placeholders
@@ -246,7 +252,9 @@ part that cannot be read is "not decided", never "none", and stops the update.
 
 ## Running without proot (recovery.sh 11-13)
 
-DroidDeck 0.7.11 can run a game without proot ("proot なしで実行"; `DDNATV_ROOT` is set). There
+DroidDeck 0.7.11 can run a game without proot ("proot なしで実行"; `DDNATV_ROOT` is set), and 0.8.0
+always does when its runtime has the hook and the loader (the option was removed; whether 1.4.2
+reads 0.8.0 on a device is not checked yet). There
 `getuid()` is 0, so the user SID Wine uses (`S-1-5-21-<machine-id>-<uid>-1000`) cannot be computed.
 DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real ones. Only when
 `DDNATV_ROOT` is set, the scripts:
@@ -255,18 +263,34 @@ DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real
   `getuid()`), and compare `/proc` owners with the kernel's `fstat`, as before;
 - take a process's program from the `exe` link's target (every `exe` stats as the loader; a loader
   itself is not known, and no program is known when no loader could be read);
-- drop `DDNATV_ROOT` from the front of the script folder and the inherited `LD_PRELOAD`, and leave
-  the hook (`/usr/lib/libddnatv-hook.so`) out of the latter;
+- drop `DDNATV_ROOT` from the front of the script folder and the inherited `LD_PRELOAD`, in any
+  spelling of it (1.4.2): as written, with its links resolved, or the shortest leading folders of
+  the value that resolve where it does (at most 32 folders, all of them there, and no empty, `.` or
+  `..` part in the value). The hook names the libraries it adds with the root as the
+  kernel names it (`/data/data/…` for `/data/user/0/…`), what the app set keeps its own spelling, and
+  `DDNATV_ROOT` itself is the kernel's where the hook added it to a program started without it.
+  Leave the hook
+  (`/usr/lib/libddnatv-hook.so`) and DroidDeck 0.8.0's LSE emulator
+  (`/usr/local/lib/droiddeck-lse/liblse_emu.so`, on a CPU without the LSE atomics) out of the latter;
 - read the added-games list under `/data/user/0` through `/data/data` when the former is that link;
 - use glibc's `pidfd_open`/`pidfd_send_signal` when Python's answer `ENOSYS`.
 
+- 1.4.2 writes without proot only what 1.4.1 could, as up to 1.4.1 the runtime check stopped the
+  rest there (writing without proot is left to a later version). `prepare.sh` and `recovery.sh` 2
+  and 5 say so and change nothing. `recovery.sh` 6 only reads the state (no lock, no stop signal),
+  and 8 offers only the other placed preparation Protons, with the checks of 3, not this bundle's.
+  `recovery.sh` 3 and 9 use no runtime check and are unchanged. `status.sh` and `diagnose.sh` (without
+  the backup) read DroidDeck as above. The rest of this list is what the operations do under proot
+  as user ID 0, and what the code keeps for running without proot later.
 - `recovery.sh` 1 and 4 (preparing a game), the writes that need preparing again afterwards
   (`recovery.sh` 7 and 10), 11, 12 and 13 run only under proot as an ordinary user. Without proot,
   or as user ID 0, they say so and change nothing. `prepare.sh` still places the Proton and moves
   games there; it lists new games under what it does not do. Without proot it resumes a game only
   when the prefix has the value and the Proton reads it (as for `recovery.sh` 5); as user ID 0
   under proot it lists resumed games under what it does not do too (as `recovery.sh` 1 refuses).
-  `status.sh` shows the same stop as the game's next step.
+  `status.sh` shows the same stop as the game's next step. Without proot it also says once, before
+  the games, which operations 1.4.2 does not do there: the next steps it shows are those under proot
+  (1.4.2, `run_mode.held_without_proot`).
 - A preparation (one pass and `recovery.sh` 4) computes the SID before the initialization, keeps it
   in the initialization record (`user_sid`) and writes it to the prefix as `pfx/.softdenchi-user-sid`.
   A preparation Proton that ships `softdenchi_user_sid_support` uses that value when it runs
@@ -352,7 +376,10 @@ and widen modes, under `ProgramData`.
   by `diagnose.sh` is not a write to the store, and neither is `recovery.sh` 12 or 13: they put
   back what the option rewrote from a backup and leave `"writer"` as it is, so 1.4.0 can still
   write after them. 1.4.0 does not read 1.4.1's backups (schema 2), and 1.4.1 does not use
-  1.4.0's (schema 1): make the backup again with 1.4.1.
+  1.4.0's (schema 1): make the backup again with 1.4.1. 1.4.2 writes the same records and backups
+  as 1.4.1; after its first write 1.4.1 only reads. 1.4.2 reads DroidDeck 0.8.0's runtime for
+  `status.sh` and `diagnose.sh`; without proot it writes only what 1.4.1 could (see "Running
+  without proot").
 
 ## What a preparation does
 
@@ -856,6 +883,11 @@ Wine, authentication and game operation are outside them.
   where it does not, only the replacement is unavailable.
 - Whether a placed prefix DLL is kept when games move to a new Proton has not been checked on a
   device.
+- DroidDeck 0.8.0 (1.4.2) is read from its source only: the hook's spelling of `DDNATV_ROOT` with its
+  links resolved, the LSE emulator, and the wrapper filled in two places are not seen on a device yet.
+  Whether `status.sh` there shows every game as running, because the idle workers 0.8.0 keeps for
+  `DD_HANDOFF` are processes of the same owner whose environment cannot be read, is not known
+  either (`process_observations` tells it apart).
 
 ## Removed in 1.0.1
 

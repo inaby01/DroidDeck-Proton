@@ -11,7 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from preparation_common import VERSION, Invalid, require, safe_path
+from preparation_common import VERSION, Invalid, require, safe_path, without_proot
 from preparation_user_sid import print_notes as print_sid_notes
 from preparation_user_sid import sid_changes
 
@@ -312,6 +312,9 @@ def _choose_and_apply(screen, chosen):
     slot = {"payload": "unverified", "slot": "unverified", "directory": None}
     why = None
     try:
+        # Without proot not to this bundle's Proton, as when the runtime check stopped it up to 1.4.1; the
+        # other placed slots stay, with the checks recovery.sh 3 makes (1.4.2).
+        require(not without_proot(screen.environment), "running without proot")
         _slot(slot, screen.config, screen.directory, screen.renderer, screen.steam, screen.environment,
               screen.runtime_root)
     except FAILURES as error:

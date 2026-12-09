@@ -46,8 +46,9 @@ STAGE_TEXT = {
 }
 SKIP_TEXT = {
     # The SID is computed only under proot as an ordinary user (design: app update 7, 8).
-    "user-sid-without-proot": "「proot なしで実行」がオンのため、利用者のSIDを計算できず、準備を進めません"
-                              "（オフにし、通常の利用者のセッションで prepare.sh を実行すると準備できます）",
+    "user-sid-without-proot": "proot なしで動いているため、利用者のSIDを計算できず、準備を進めません"
+                              "（0.7.11 では「proot なしで実行」をオフにし、通常の利用者のセッションで prepare.sh を"
+                              "実行すると準備できます。0.8.0 以降は、この版ではできません）",
     "user-sid-root-user": "利用者番号が0（root）のため、利用者のSIDを計算できず、準備を進めません"
                           "（通常の利用者のセッションで prepare.sh を実行してください）",
     "no-record-prefix-exists": "ツールの記録がなく、prefixがあります",
@@ -772,8 +773,9 @@ def _save_manifest_locked(ctx, listing):
         return save(store, bundle, build_manifest(bundle, bundle.replace(" ", "-", 1), inventory, custom.overlays, version))
 
 
-def plan_move_for(ctx, key, trial_id, decision, roots):
-    """Read-only move plan of one game: (plan, refresh, blockers, stop); the list, the status and the run use it."""
+def plan_move_for(ctx, key, trial_id, decision, roots, stop=None):
+    """Read-only move plan of one game: (plan, refresh, blockers, stop); the list, the status and the run use it.
+    ``stop`` is the process check to use (status.sh keeps its counts, 1.4.2); a new one when not given."""
     import preparation_selection as selection
     from preparation_game_prefix import RECORDS
     from preparation_processes import ProcessStopCheck
@@ -782,7 +784,8 @@ def plan_move_for(ctx, key, trial_id, decision, roots):
     with PrivateStore(ctx.management) as store:
         record, digest = store.read_record(RECORDS, trial_id + ".json")
     source, _, _ = selection.registration_catalog(ctx.environment)
-    stop = ProcessStopCheck(safe_path(ctx.steam / "steamapps/compatdata" / key, ctx.steam))
+    if stop is None:
+        stop = ProcessStopCheck(safe_path(ctx.steam / "steamapps/compatdata" / key, ctx.steam))
     plan, refresh, blockers = plan_move(
         record=record, digest=digest, decision=decision, roots=tuple(Path(root) for root in roots),
         config=ctx.config, directory=ctx.directory, renderer=ctx.renderer, steam=ctx.steam, settings=ctx.settings,
@@ -1402,23 +1405,44 @@ def refused_here(output, environment=None):
     fake root under proot), the user SID cannot be computed. Says so and returns True when refused."""
     import preparation_common
     if without_proot(environment):
-        reason = "「proot なしで実行」がオンです"
+        reason = "proot なしで動いています"
     elif preparation_common.root_user():
         reason = "利用者番号が0（root）です（sudo・su などの下）"
     else:
         return False
     print("この操作はできません：" + reason + "。", file=output)
-    print("「proot なしで実行」をオフにし、通常の利用者のセッションで実行してください。何も変更していません。", file=output)
+    print("prootの下の通常の利用者のセッションで実行してください（0.7.11 では「proot なしで実行」をオフにします。"
+          "0.8.0 以降はprootの下で動かないので、この版ではできません）。何も変更していません。", file=output)
+    return True
+
+
+# 1.4.2 reads DroidDeck without proot (0.8.0 always runs so) for status.sh and diagnose.sh. What went
+# through the runtime check, which stopped it without proot up to 1.4.1, stays stopped until running
+# without proot is designed for writes: prepare.sh as a whole and recovery.sh 2 and 5 here; 6 only reads
+# the state and 8 offers only other placed slots, as they did when the check stopped (in their modules).
+# recovery.sh 3 and 9 use no runtime check and run as before.
+HELD_WITHOUT_PROOT = ("2", "5")
+
+
+def held_without_proot(output, environment=None):
+    """Says so and returns True when running without proot (1.4.2): nothing is read or written."""
+    if not without_proot(environment):
+        return False
+    print("この操作はできません：proot なしで動いています。この操作は、この版では proot なしでは行いません。"
+          "何も変更していません。", file=output)
     return True
 
 
 def interactive_entry(entry, directory, renderer, config, **options):
     """The four scripts of 1.0.0, one use each."""
+    import sys
     require(entry in ENTRIES, "unknown entry")
     if entry == "prepare":
-        # Not refused as a whole (design: app update 8): without proot (or as user ID 0) new games are
-        # listed under "not done" (the SID cannot be computed); placing, moving and resuming go on with
-        # the conditions of design 7.
+        # As user ID 0 under proot not refused as a whole (design: app update 8): new games are listed
+        # under "not done" (the SID cannot be computed); placing, moving and resuming go on with the
+        # conditions of design 7. Without proot it is held (1.4.2, HELD_WITHOUT_PROOT).
+        if held_without_proot(options.get("output_stream") or sys.stdout, options.get("environment")):
+            return 1, None
         return interactive_batch(directory, renderer, config, **options)
     if entry == "status":
         from preparation_status import interactive_status
@@ -1457,6 +1481,8 @@ def recovery(directory, renderer, config, **options):
     # (12, 13; design: app update 10), or delete or set aside what only preparing again
     # restores; 7 and 10 also continue an earlier run as soon as they open (design: app update 8).
     if answer in REFUSED_WITHOUT_PROOT and refused_here(output, options.get("environment")):
+        return 1, None
+    if answer in HELD_WITHOUT_PROOT and held_without_proot(output, options.get("environment")):
         return 1, None
     if answer == "1":
         from preparation_one_pass import interactive_one_pass
