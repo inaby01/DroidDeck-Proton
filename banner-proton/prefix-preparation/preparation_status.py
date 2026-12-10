@@ -113,7 +113,7 @@ def _assignment_text(found, text):
     return "別のProtonへの割り当てが3つのファイルで食い違っています（" + files + "。今の名前: " + text(str(found["current_tool"])) + "）"
 
 
-def _slot(result, config, directory, renderer, steam, environment, runtime_root):
+def _slot(result, config, directory, renderer, steam, environment, runtime_root, collect=False):
     """Global check, once: the payload in the asset folder, the runtime, and the placed slot (design 6.2).
 
     ``result`` is filled as each part is verified, so a later failure (runtime, slot tree)
@@ -140,9 +140,11 @@ def _slot(result, config, directory, renderer, steam, environment, runtime_root)
     if not os.path.lexists(tool):
         result["slot"] = "absent"
         return
-    verify_fex_runtime_tree(tool, inventory, custom.overlays)
+    checked = verify_fex_runtime_tree(tool, inventory, custom.overlays, collect=collect)
     registered_tool(steam, custom.directory)
     result["slot"] = "verified"
+    # Files accepted as DroidDeck's hook's rewrite (1.4.3): shown, so a match tells which form was there.
+    result["hook_rewritten"] = list(checked.get("hook_rewritten", []))
 
 
 MOVE_TEXT = {
@@ -410,9 +412,10 @@ def slot_views(management, steam, settings, bundle, bundle_verified, expected):
             stage = "status-slot-contents"
             try:
                 root = safe_path(steam / "compatibilitytools.d" / directory, steam)
-                verify_fex_runtime_tree(root, inventory_of(record), record["overlays"])
+                checked = verify_fex_runtime_tree(root, inventory_of(record), record["overlays"], collect=True)
                 registered_tool(steam, directory)
                 view["contents"] = "match"
+                view["hook_rewritten"] = list(checked.get("hook_rewritten", []))
             except (OSError, ValueError, TypeError, KeyError) as error:
                 view["contents"] = "unknown" if isinstance(error, OSError) else "differs"
                 view["contents_error"] = describe_error(error, stage)
@@ -457,6 +460,22 @@ def _print_runtime(report, config, runtime_root, environment, output, text):
               "）。diagnose.sh を実行して、その結果を置いてください。", file=output)
 
 
+def _difference_counts(detail):
+    """The counts of a tree comparison that listed every difference (1.4.3), or "" for one difference."""
+    if "differing_objects" not in detail:
+        return ""
+    # Every differing object is in the result JSON (tree_diagnostic.more).
+    return ("。違うもの全部で" + str(detail["differing_objects"]) + "件・ないもの" + str(detail.get("missing_objects", 0)) + "件" +
+            ("・中を見ていないフォルダー" + str(detail["directories_not_entered"]) + "件" if detail.get("directories_not_entered") else "") +
+            "（結果のJSONに一覧）")
+
+
+def _print_hook_rewritten(names, output, text, indent=""):
+    """The files the check accepted as DroidDeck's hook's rewrite (1.4.3, ``HOOK_REWRITES``)."""
+    if names:
+        print(indent + "  DroidDeckのフックが書き換えた形で一致: " + text("、".join(names)), file=output)
+
+
 def _print_slots(report, management, steam, settings, bundle, bundle_verified, expected, output, text):
     try:
         views, unreadable = slot_views(management, steam, settings, bundle, bundle_verified, expected)
@@ -475,9 +494,11 @@ def _print_slots(report, management, steam, settings, bundle, bundle_verified, e
             detail = error.get("tree_diagnostic") or {}
             why = " ".join(str(item) for item in (detail.get("check"), detail.get("relative_path")) if item) or \
                 str(error.get("reason") or error.get("error_class"))
+            why += _difference_counts(detail)
             contents = "違う（" + text(why) + "）"
         print("  置いた記録: " + INSTALL_TEXT[view["installation"]] + " / 照合データ: " +
               MANIFEST_STATE_TEXT[view["manifest"]] + " / 中身: " + contents, file=output)
+        _print_hook_rewritten(view.get("hook_rewritten"), output, text, indent="  ")
         print("  参照: " + _reference_text(view, unreadable, text), file=output)
     if unreadable:
         print("読めない設定ファイル: " + text("、".join(unreadable)), file=output)
@@ -558,7 +579,8 @@ def interactive_status(directory, renderer, config, *, input_stream=None, output
         stage = "status-payload-and-slot"
         print("配布物・runtime・準備用Protonを照合しています。", file=output, flush=True)
         try:
-            _slot(slot, config, directory, renderer, steam, environment, runtime_root)
+            # Only status.sh lists every difference (Codex review of 1.4.3, low 1).
+            _slot(slot, config, directory, renderer, steam, environment, runtime_root, collect=True)
         except (OSError, ValueError, TypeError, KeyError) as error:
             slot["error"] = describe_error(error, stage)
         inventory = slot.pop("inventory", None)
@@ -654,16 +676,19 @@ def _print_bundle_slot(slot, output, text):
               text(str(slot["error"]["reason"] or slot["error"]["error_class"])) + "）。"
               "DroidDeckを更新したあとなら、diagnose.sh を実行して、その結果を置いてください。", file=output)
     elif slot["slot"] != "verified":
+        detail = slot["error"].get("tree_diagnostic") or {}
         print("このバンドルの準備用Protonを照合できません（" + text(str(slot["error"]["reason"] or slot["error"]["error_class"])) +
-              "）。配布物と中身が違う場合は、recovery.shの10で置き直せます。", file=output)
+              text(_difference_counts(detail)) + "）。配布物と中身が違う場合は、recovery.shの10で置き直せます。", file=output)
     else:
         print("準備用Proton: " + text(slot["directory"]) + "（配布物と一致）", file=output)
+        _print_hook_rewritten(slot.get("hook_rewritten"), output, text)
 
 
 RUN_TEXT = {"without-proot": "proot なし（0.7.11 の「proot なしで実行」がオン、または 0.8.0 以降）", "root-user": "prootの下・利用者番号0（sudo・su などの下）",
             None: "prootの下・通常の利用者"}
-HELD_TEXT = ("この版は、proot なしでは prepare.sh と recovery.sh の 1・2・4・5・7・10〜13 を行いません（6 は状態を読むだけ、"
-             "8 はほかの準備用Protonへそろえるだけ）。下の「次にすること」は、prootの下で行う場合の案内です。")
+HELD_TEXT = ("この版は、proot なしでは、prepare.sh の新しいゲームの準備・途中からの再開と、recovery.sh の 1・4・5・7・10〜13 を"
+             "行いません（6 は状態を読むだけ、8 はほかの準備用Protonへそろえるだけ）。下の「次にすること」がこれらに当たるときは、"
+             "prootの下で行う場合の案内です。")
 CURRENT_TEXT = {"without-proot": "proot なしで実行中", "root-user": "利用者番号が0", "machine-id-unreadable": "machine-id を読めない"}
 VALUE_TEXT = {"absent": "値なし", "invalid": "値のファイルが正しくありません（リンク・ほかの利用者の所有・形の違いなど）",
               "no-prefix": "prefixがありません", "unreadable": "prefixを読めません"}
@@ -679,7 +704,7 @@ def _print_run_mode(report, environment, output):
     print("実行のしかた: " + RUN_TEXT[mode] + ("" if reason is None else "。今の利用者のSIDは計算できません（" +
                                               CURRENT_TEXT[reason] + "）"), file=output)
     if mode == "without-proot":
-        # The next steps below are those under proot; this version does not do them here (1.4.2).
+        # A next step below that is one of these is the one under proot (1.4.2, 1.4.3).
         report["run_mode"]["held_without_proot"] = True
         print(HELD_TEXT, file=output)
 

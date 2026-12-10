@@ -446,6 +446,56 @@ class MoveTests(MoveFixture, ONE['OnePassTests']):
         self.assertIn(user_sid.BLOCKER_TEXT['proton-ignores-user-sid'], output)
         self.assertEqual(before, self.games_config.read_bytes())
 
+    def test_without_proot_recovery_2_moves_to_a_slot_the_hook_rewrote(self):
+        # Codex review of 1.4.3, low 3 (2nd and 3rd): through recovery.sh's entry, with the real move,
+        # without proot, to the new Proton whose zenity the hook rewrote when the first game ran on it
+        # (the slot moved to is the one compared with the archive). The SID value and the other games'
+        # settings stay; a rewrite the table does not name stops the move.
+        import preparation_batch as batch
+        import preparation_payload as payload
+        name = 'files/lib/wine/i386-windows/cmd.exe'
+        # Both slots as on the device: the old one (r2) and the new one each ran the rewritten program
+        # (Fable review, 2nd L3).
+        for slot in (self.old, self.bundle):
+            program = self.tools / slot / name
+            original = program.read_bytes()
+            mode = program.stat().st_mode
+            program.chmod(mode | 0o200)
+            program.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+            program.chmod(mode)
+        table = {(name, hashlib.sha256(original).hexdigest()): hashlib.sha256(program.read_bytes()).hexdigest()}
+        sid_file = self.game_compat / 'pfx' / user_sid.SID_FILE
+        sid_before = sid_file.read_bytes()
+        games_before = {key: value for key, value in json.loads(self.games_config.read_text())['games'].items()
+                        if key != '42'}
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+
+        def move(rewrites):
+            output = io.StringIO()
+            with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True), \
+                    unittest.mock.patch.object(payload, 'HOOK_REWRITES', rewrites), \
+                    unittest.mock.patch('preparation_softdenchi_recipe.softdenchi_recipe', return_value=self.recipe):
+                _, result = batch.interactive_entry(
+                    'recovery', self.f.fixture.source.root, self.f.fixture.options['renderer'], self.config,
+                    input_stream=io.StringIO('2\n1\n1\n'), output_stream=output, environment=self.environment,
+                    steam=self.f.steam, settings=self.f.settings, home=self.home, runtime_root=self.f.root)
+            path = Path(result if os.path.isabs(result) else self.f.fixture.source.root / result) if result else None
+            return (json.loads(path.read_bytes()) if path else None), output.getvalue()
+        report, output = move({})
+        # Stopped by the new slot's comparison, at the rewritten file (Fable review, 2nd L2).
+        self.assertNotIn('binding_written', report, output)
+        self.assertEqual((report['check'], report['tree_diagnostic']['relative_path']),
+                         ('recheck-fex-tool-tree', name), report)
+        self.assertEqual(update.current_selection(update.current_files(self.f.steam, self.f.settings), '42')['config'],
+                         update.tool_id_of(self.old))
+        report, output = move(table)
+        self.assertTrue(report['binding_written'], output)
+        current = update.current_selection(update.current_files(self.f.steam, self.f.settings), '42')
+        self.assertEqual(current['config'], update.tool_id_of(self.bundle))
+        self.assertEqual(sid_file.read_bytes(), sid_before)
+        self.assertEqual({key: value for key, value in json.loads(self.games_config.read_text())['games'].items()
+                          if key != '42'}, games_before)
+
     def test_a_sid_change_is_shown_on_the_confirmation_under_proot(self):
         _, report, output = self.move_menu('1\nq\n')
         self.assertNotIn(user_sid.SID_CHANGE_TEXT, output)
@@ -726,6 +776,34 @@ class RevertTests(MoveFixture, ONE['OnePassTests']):
             _, report, output = self.revert_menu('1\n1\n')
         self.assertEqual(report['blockers'], ['proton-ignores-user-sid'], output)
         self.assertEqual(before, self.games_config.read_bytes())
+
+    def test_without_proot_a_revert_goes_to_a_slot_the_hook_rewrote(self):
+        # Codex review of 1.4.3, low 3: r2 with zenity rewritten by DroidDeck's hook is a target of 3 without
+        # proot (the way back of a move, user 2026-12-11), exactly for the rewrite HOOK_REWRITES names.
+        import hashlib
+
+        import preparation_payload as payload
+        name = 'files/lib/wine/i386-windows/cmd.exe'
+        program = self.tools / self.old / name
+        original = program.read_bytes()
+        rewritten = original[:-1] + bytes([original[-1] ^ 1])  # Same size and mode, other bytes.
+        mode = program.stat().st_mode
+        program.chmod(mode | 0o200)  # As the hook does for a file it cannot open for writing, then back.
+        program.write_bytes(rewritten)
+        program.chmod(mode)
+        table = {(name, hashlib.sha256(original).hexdigest()): hashlib.sha256(rewritten).hexdigest()}
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        before = self.games_config.read_bytes()
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            _, report, output = self.revert_menu('1\n1\n1\n')
+            self.assertFalse(report.get('binding_written'), output)  # Not the rewrite the table names:
+            self.assertEqual(report['refused_targets'], {self.old: 'slot-differs-from-saved-data'})
+            self.assertEqual(before, self.games_config.read_bytes())
+            with unittest.mock.patch.object(payload, 'HOOK_REWRITES', table):
+                _, report, output = self.revert_menu('1\n1\n1\n')
+        self.assertTrue(report['binding_written'], output)
+        current = update.current_selection(update.current_files(self.f.steam, self.f.settings), '42')
+        self.assertEqual(current['config'], update.tool_id_of(self.old))
 
     def test_a_sid_change_is_shown_before_the_revert(self):
         with self.other_machine():

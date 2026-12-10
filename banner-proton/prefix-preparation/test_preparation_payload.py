@@ -513,6 +513,143 @@ class PayloadTests(unittest.TestCase):
             with self.assertRaises(Invalid):
                 self.inspect()
 
+    def hook_rewrite(self, rewritten=b"dummy-wine-not-execute!"):
+        """A fixture rewrite of files/bin-arm64/wine as DroidDeck's hook makes one (same size)."""
+        original = hashlib.sha256(MEMBERS[3][2]).hexdigest()
+        table = {("files/bin-arm64/wine", original): hashlib.sha256(b"dummy-wine-not-execute!").hexdigest()}
+        self.enterContext(unittest.mock.patch.object(payload, "HOOK_REWRITES", table))
+        path = self.installed / "files/bin-arm64/wine"
+        path.write_bytes(rewritten)
+        return path
+
+    def test_the_hooks_rewrite_of_a_static_program_is_accepted_exactly(self):
+        inventory = self.inspect()
+        self.hook_rewrite()
+        result = payload.verify_published_tree(self.installed, inventory)
+        self.assertTrue(result["tree_matches"])
+        self.assertEqual(result["hook_rewritten"], ["files/bin-arm64/wine"])
+        self.assertEqual(result["checked_members"], len(MEMBERS))
+        # Fable review of 1.4.3, L2: a staged tree, just unpacked, is never rewritten by the hook.
+        with self.assertRaises(payload.TreeMismatch):
+            payload.verify_tree(self.installed, inventory)
+
+    def test_other_bytes_mode_or_place_than_the_rewrite_are_rejected(self):
+        inventory = self.inspect()
+        path = self.hook_rewrite(b"dummy-wine-not-execute?")  # Same size, other bytes.
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory)
+        self.assertEqual(caught.exception.tree_diagnostic["differing_fields"], ["sha256"])
+        path.write_bytes(b"dummy-wine-not-execute!")
+        path.chmod(0o700)
+        with self.assertRaises(payload.TreeMismatch):
+            payload.verify_published_tree(self.installed, inventory)
+        path.chmod(0o755)
+        self.assertTrue(payload.verify_published_tree(self.installed, inventory)["tree_matches"])
+        # The rewrite is known per path and the archive's file: elsewhere the same bytes differ.
+        other = {(key[0] + "-other", key[1]): value for key, value in payload.HOOK_REWRITES.items()}
+        with unittest.mock.patch.object(payload, "HOOK_REWRITES", other), self.assertRaises(payload.TreeMismatch):
+            payload.verify_published_tree(self.installed, inventory)
+        # And per the archive's file: for another original the same bytes differ.
+        other = {(key[0], "0" * 64): value for key, value in payload.HOOK_REWRITES.items()}
+        with unittest.mock.patch.object(payload, "HOOK_REWRITES", other), self.assertRaises(payload.TreeMismatch):
+            payload.verify_published_tree(self.installed, inventory)
+
+    def test_the_known_rewrite_is_zenitys(self):
+        # protonfixes' static zenity of 11-12.8-softdenchi-r2 and its rewrite by the hook of DroidDeck
+        # 0.7.11 and 0.8.0 (static_programs.c, computed from the file; four svc words change).
+        self.assertEqual(payload.HOOK_REWRITES, {
+            ("protonfixes/files/bin/zenity", "a75c846e9461aef13120686cdf62750025e8fa2f234d71cd6b9846cace50c561"):
+                "ec98ca5b1fd60e8f9b1b73ed05a91b2729f6d9c9b9d81953fd315ceef817aba1"})
+
+    def test_every_differing_object_is_listed_once(self):
+        inventory = self.inspect()
+        (self.installed / "proton").write_bytes(b"#!/bin/sh\nexit 1\n")
+        (self.installed / "files/bin-arm64/wine").write_bytes(b"modified")
+        (self.installed / "extra").write_bytes(b"extra")
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory, collect=True)
+        found = caught.exception.tree_diagnostic
+        listed = [found] + found["more"]
+        self.assertEqual(found["differing_objects"], 3)
+        self.assertEqual(found["missing_objects"], 0)
+        self.assertEqual(sorted(item.get("relative_path") or "" for item in listed),
+                         ["", "files/bin-arm64/wine", "proton"])
+        self.assertEqual([item["check"] for item in listed].count("unexpected-object"), 1)
+        self.assertNotIn("extra", json.dumps(found))  # An unexpected object's name is not reported.
+        (self.installed / "extra").unlink()
+        (self.installed / "proton").unlink()
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory, collect=True)
+        self.assertEqual((caught.exception.tree_diagnostic["relative_path"],
+                          caught.exception.tree_diagnostic["missing_objects"]), ("files/bin-arm64/wine", 1))
+
+    def test_one_difference_keeps_the_diagnostic_of_before(self):
+        inventory = self.inspect()
+        (self.installed / "files/bin-arm64/wine").write_bytes(b"modified")
+        for collect in (False, True):
+            with self.subTest(collect=collect), self.assertRaises(payload.TreeMismatch) as caught:
+                payload.verify_published_tree(self.installed, inventory, collect=collect)
+            self.assertEqual(caught.exception.tree_diagnostic, {
+                "check": "entry-differs", "relative_path": "files/bin-arm64/wine",
+                "differing_fields": ["sha256", "size"], "expected_mode": "0755", "actual_mode": "0755"})
+
+    def test_without_collecting_the_first_difference_stops_the_walk(self):
+        # Fable review of 1.4.3, L4: the checks that write (two umask variants) stop at the first one.
+        inventory = self.inspect()
+        (self.installed / "proton").write_bytes(b"#!/bin/sh\nexit 1\n")
+        (self.installed / "files/bin-arm64/wine").write_bytes(b"modified")
+        directory = self.installed / "files/bin-arm64"
+        for check in (payload.verify_tree, payload.verify_published_tree):
+            with self.subTest(check=check.__name__), self.assertRaises(payload.TreeMismatch) as caught:
+                check(self.installed, inventory)
+            self.assertNotIn("more", caught.exception.tree_diagnostic)
+        directory.chmod(0o000)
+        self.addCleanup(directory.chmod, 0o755)
+        (self.installed / "proton").write_bytes(MEMBERS[2][2])
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory)
+        self.assertEqual(caught.exception.tree_diagnostic["relative_path"], "files/bin-arm64")
+
+    def test_a_differing_directory_is_not_entered(self):
+        # Fable review of 1.4.3, M2: its mode may not let it be read; what is under it is not counted.
+        inventory = self.inspect()
+        directory = self.installed / "files/bin-arm64"
+        directory.chmod(0o000)
+        self.addCleanup(directory.chmod, 0o755)
+        (self.installed / "proton").write_bytes(b"#!/bin/sh\nexit 1\n")
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory, collect=True)
+        found = caught.exception.tree_diagnostic
+        self.assertEqual(sorted((item["relative_path"], tuple(item["differing_fields"])) for item in [found] + found["more"]),
+                         [("files/bin-arm64", ("mode",)), ("proton", ("sha256",))])
+        self.assertEqual((found["differing_objects"], found["missing_objects"], found["directories_not_entered"]), (2, 0, 1))
+        directory.chmod(0o755)
+        (self.installed / "proton").write_bytes(MEMBERS[2][2])
+        self.assertTrue(payload.verify_published_tree(self.installed, inventory, collect=True)["tree_matches"])
+
+    def test_only_missing_objects_are_counted_too(self):
+        # Codex review of 1.4.3 (2nd), low 1.
+        inventory = self.inspect()
+        (self.installed / "proton").unlink()
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory, collect=True)
+        self.assertEqual((caught.exception.tree_diagnostic["check"], caught.exception.tree_diagnostic["differing_objects"],
+                          caught.exception.tree_diagnostic["missing_objects"]), ("missing-objects", 0, 1))
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory)
+        self.assertNotIn("missing_objects", caught.exception.tree_diagnostic)
+
+    def test_listed_differences_are_bounded(self):
+        names = [f"files/x{index:02d}" for index in range(40)]
+        self.make_archive(MEMBERS + [(name, "file", b"x", 0o644) for name in names])
+        inventory = self.inspect()
+        for name in names:
+            (self.installed / name).write_bytes(b"y")
+        with self.assertRaises(payload.TreeMismatch) as caught:
+            payload.verify_published_tree(self.installed, inventory, collect=True)
+        self.assertEqual(caught.exception.tree_diagnostic["differing_objects"], 40)
+        self.assertEqual(len(caught.exception.tree_diagnostic["more"]), payload.MORE_DIFFERENCES)
+
     def test_only_explicit_generated_registration_overlays_allowed(self):
         inventory = self.inspect()
         raw = b"generated wrapper, not executed"

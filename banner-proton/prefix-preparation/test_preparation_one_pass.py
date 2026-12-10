@@ -278,7 +278,7 @@ class OnePassTests(GAME['GamePrefixTests']):
         _, report, output, _ = self.run_detail('12\n1\n1\n1\n')
         self.assertEqual(report['status'], 'ready-to-launch', output)
         self.assertEqual([item['name'] for item in report['runtime_drift']], ['usr/local/bin/droiddeck-proton-run'])
-        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.4.2')
+        self.assertEqual(json.loads((self.f.store_root / 'store.json').read_text())['writer'], '1.4.3')
 
     def test_a_change_of_the_runtime_after_the_confirmation_writes_nothing(self):
         real = one_pass.ProcessStopCheck

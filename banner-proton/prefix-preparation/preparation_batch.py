@@ -44,11 +44,18 @@ STAGE_TEXT = {
     "prefix-dll": "prefixのDLLの用意",
     "binding": "設定（3つのファイル）の書き換え",
 }
+# 1.4.1 resumed a game without proot when its prefix has the value and its Proton reads it (design:
+# app update 7, 8). 1.4.3 keeps that code for a later version but does not resume there.
+RESUME_WITHOUT_PROOT = False
+# The records of a placed slot (its data and the finishing of its placement record), written by the run.
+RECORD_ITEMS = ("save-manifest", "finish-placement")
 SKIP_TEXT = {
     # The SID is computed only under proot as an ordinary user (design: app update 7, 8).
     "user-sid-without-proot": "proot なしで動いているため、利用者のSIDを計算できず、準備を進めません"
                               "（0.7.11 では「proot なしで実行」をオフにし、通常の利用者のセッションで prepare.sh を"
                               "実行すると準備できます。0.8.0 以降は、この版ではできません）",
+    # Without proot prepare.sh only places the Proton and moves games to it (1.4.3, user 2026-12-10).
+    "resume-without-proot": "準備の途中のゲームです。proot なしでは、この版は途中からの再開をしません",
     "user-sid-root-user": "利用者番号が0（root）のため、利用者のSIDを計算できず、準備を進めません"
                           "（通常の利用者のセッションで prepare.sh を実行してください）",
     "no-record-prefix-exists": "ツールの記録がなく、prefixがあります",
@@ -85,6 +92,7 @@ OUTCOME_TEXT = {
     "manifest-mismatch": "同じ名前で別の中身の照合情報があるため、書き換えていません",
     "manifest-broken": "保存済みの照合情報を読めないため、書き換えていません",
     "manifest-rules-differ": "保存済みの照合情報は照合規則の版が違うため、書き換えていません",
+    "records-without-a-move": "proot なしでは、移したゲームがあるときだけ行います。今回は移したゲームがないので行っていません",
 }
 
 
@@ -273,6 +281,9 @@ def build(ctx):
             if verified and [action for action in plan["actions"] if action != "binding"]:
                 result["skipped"].append({**entry, "reason": "bound-needs-more"})
                 continue
+            if without_proot(ctx.environment) and not RESUME_WITHOUT_PROOT:
+                result["skipped"].append({**entry, "reason": "resume-without-proot"})
+                continue
             resumes.append({**entry, "kind": "resume", "plan": plan})
             continue
         prefix_exists = os.path.lexists(base_dir / key) or (int(key) >= 2**31 and os.path.lexists(base_dir / str(int(key) - 2**32)))
@@ -318,6 +329,18 @@ def build(ctx):
             continue
         ready.append(item)
     result["items"].extend(ready + resumes + new)
+    if without_proot(ctx.environment) and not any(item["kind"] in ("move", "align") for item in result["items"]):
+        # Without proot the records of a placed slot are written only with a move (Codex review of 1.4.3,
+        # high 2; user 2026-12-11): placing saves them itself, so alone they are not run here.
+        held = [item["kind"] for item in result["items"] if item["kind"] in RECORD_ITEMS]
+        if held:
+            result["items"] = [item for item in result["items"] if item["kind"] not in held]
+            result["records_held_without_proot"] = held
+    elif without_proot(ctx.environment):
+        # With a move they come after the moves and run only when one of them was done (Codex review of
+        # 1.4.3, 2nd high 1): a move confirmed but skipped at the run then writes no slot record.
+        result["items"] = ([item for item in result["items"] if item["kind"] not in RECORD_ITEMS] +
+                           [item for item in result["items"] if item["kind"] in RECORD_ITEMS])
     for item in result["skipped"] + [entry for entries in result["groups"].values() for entry in entries]:
         item.pop("targets", None)  # Only items that run need their confirmed settings (not the result JSON).
     installs = [item for item in resumes + new if "softdenchi-silent" in item["plan"]["actions"]]
@@ -428,9 +451,14 @@ def show(ctx, listing):
     skipped, groups = listing["skipped"], listing["groups"]
     manifest = MANIFEST_SKIP_TEXT.get(listing.get("manifest"))
     placement = listing.get("placement") == "not-placed-by-this-tool"
-    if skipped or groups or manifest or placement:
+    held = listing.get("records_held_without_proot")
+    if skipped or groups or manifest or placement or held:
         print(file=output)
         print("しないこと", file=output)
+        if held:
+            print("  - " + "・".join({"save-manifest": "このProtonの照合情報の保存",
+                                     "finish-placement": "このProtonを置いた記録の仕上げ"}[kind] for kind in held) +
+                  ": proot なしでは、この版は移すゲームがあるときだけ一緒に行います", file=output)
         if placement:
             print("  - このProtonを置いた記録の仕上げ: ツールが置いた記録がありません（ツール以外で置かれたものとして扱い、"
                   "記録は作りません）。このProtonに割り当てたゲームは、あとで新しいProtonへツールでは移しません"
@@ -919,6 +947,10 @@ def run(ctx, listing, protected, report=None):
         if changed_runtime is not None:
             # Not about this game: nothing of it is written and the run ends (design: lifecycle 3.4).
             entry.update(outcome="skipped", reason=changed_runtime, run_stop=True)
+        elif (item["kind"] in RECORD_ITEMS and without_proot(ctx.environment)
+              and not any(done["kind"] in ("move", "align") and done["outcome"] == "done" for done in report["items"])):
+            # Without proot only together with a move that was done (1.4.3; listed after the moves).
+            entry.update(outcome="skipped", reason="records-without-a-move")
         elif item["kind"] == "finish-placement":
             finished, error = _finish_placement(ctx, listing)
             entry.update(outcome="done" if finished == "finished" else "skipped", state=finished)
@@ -1418,10 +1450,12 @@ def refused_here(output, environment=None):
 
 # 1.4.2 reads DroidDeck without proot (0.8.0 always runs so) for status.sh and diagnose.sh. What went
 # through the runtime check, which stopped it without proot up to 1.4.1, stays stopped until running
-# without proot is designed for writes: prepare.sh as a whole and recovery.sh 2 and 5 here; 6 only reads
-# the state and 8 offers only other placed slots, as they did when the check stopped (in their modules).
-# recovery.sh 3 and 9 use no runtime check and run as before.
-HELD_WITHOUT_PROOT = ("2", "5")
+# without proot is designed for writes: recovery.sh 5 here; 6 only reads the state and 8 offers only
+# other placed slots, as they did when the check stopped (in their modules). recovery.sh 3 and 9 use no
+# runtime check and run as before. 1.4.3 lets prepare.sh place the Proton and move games to it, and
+# recovery.sh 2 move one game, without proot (user, 2026-12-10: moving the six games to the fixed
+# preparation Proton on 0.8.0); prepare.sh still does not prepare new games or resume one there.
+HELD_WITHOUT_PROOT = ("5",)
 
 
 def held_without_proot(output, environment=None):
@@ -1435,14 +1469,12 @@ def held_without_proot(output, environment=None):
 
 def interactive_entry(entry, directory, renderer, config, **options):
     """The four scripts of 1.0.0, one use each."""
-    import sys
     require(entry in ENTRIES, "unknown entry")
     if entry == "prepare":
         # As user ID 0 under proot not refused as a whole (design: app update 8): new games are listed
         # under "not done" (the SID cannot be computed); placing, moving and resuming go on with the
-        # conditions of design 7. Without proot it is held (1.4.2, HELD_WITHOUT_PROOT).
-        if held_without_proot(options.get("output_stream") or sys.stdout, options.get("environment")):
-            return 1, None
+        # conditions of design 7. Without proot only placing and moving go on (1.4.3): new games and
+        # resumes are listed under "not done".
         return interactive_batch(directory, renderer, config, **options)
     if entry == "status":
         from preparation_status import interactive_status

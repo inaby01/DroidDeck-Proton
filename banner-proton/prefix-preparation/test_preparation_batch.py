@@ -52,12 +52,6 @@ class BatchFixture:
             return manifest.state(store, update.bundle_directory(self.config))[0]
 
 
-def keep_prepare_open_without_proot(test):
-    """1.4.2 holds prepare.sh without proot at its entry (test_preparation_without_proot); what it does
-    there is kept for a later version and still tested here past that hold."""
-    test.enterContext(unittest.mock.patch.object(batch, 'held_without_proot', return_value=False))
-
-
 @unittest.skipUnless(sys.platform == 'linux', 'native writer tests require Linux')
 class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
     """A registered game without a prefix is prepared with the automatic profile."""
@@ -337,7 +331,6 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
 
     def without_proot(self):
         self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
-        keep_prepare_open_without_proot(self)
 
     def test_without_proot_or_as_user_id_0_a_new_game_is_listed_as_not_done(self):
         # prepare.sh is not refused as a whole (design: app update 8): new games only.
@@ -357,7 +350,9 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         self.assertEqual(before, self.protected())
         self.assertFalse(self.game_compat.exists())
 
-    def test_without_proot_a_resume_needs_the_value_and_a_proton_that_reads_it(self):
+    def test_without_proot_a_resume_is_listed_as_not_done(self):
+        # 1.4.3 (user, 2026-12-10): without proot prepare.sh places and moves only. A resume is listed
+        # under "not done" even with the value in the prefix and a Proton that reads it.
         import functools
 
         import preparation_game_prefix
@@ -368,6 +363,31 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
             self.initialize()
         user_sid.write_value(self.game_compat / 'pfx', sid)
         self.without_proot()
+        before = self.protected()
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            status, report, output, spawned = self.run_menu('y\n', self.menu)
+        self.assertNotIn('続きから進める', output)
+        self.assertIn('[ID 42]: ' + batch.SKIP_TEXT['resume-without-proot'], output.split('しないこと', 1)[1])
+        self.assertEqual((status, report, spawned), (0, None, []), output)
+        self.assertEqual(before, self.protected())
+
+    def resume_without_proot_as_in_1_4_1(self):
+        """What 1.4.1 did without proot (a resume with the value and a Proton that reads it), kept in the
+        code for a later version: the tests below lift 1.4.3's stop to check it."""
+        self.without_proot()
+        self.enterContext(unittest.mock.patch.object(batch, 'RESUME_WITHOUT_PROOT', True))
+
+    def test_without_proot_a_resume_needs_the_value_and_a_proton_that_reads_it(self):
+        import functools
+
+        import preparation_game_prefix
+        import preparation_user_sid as user_sid
+        sid = user_sid.current_sid(self.environment)[0]
+        with unittest.mock.patch.object(preparation_game_prefix, 'GamePrefixSession',
+                                        functools.partial(preparation_game_prefix.GamePrefixSession, user_sid=sid)):
+            self.initialize()
+        user_sid.write_value(self.game_compat / 'pfx', sid)
+        self.resume_without_proot_as_in_1_4_1()
         before = self.protected()
         _, _, output = self.first_screen('q\n')
         self.assertNotIn('続きから進める', output)  # It would start Wine with a Proton that ignores the value.
@@ -386,7 +406,7 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         import preparation_user_sid as user_sid
         sid = user_sid.current_sid(self.environment)[0]
         self.initialize()
-        self.without_proot()
+        self.resume_without_proot_as_in_1_4_1()
         with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
             _, _, output = self.first_screen('q\n')
             self.assertNotIn('続きから進める', output)
@@ -415,7 +435,7 @@ class NewGameBatchTests(BatchFixture, ONE['OnePassTests']):
         sid = user_sid.current_sid(self.environment)[0]
         self.initialize()
         user_sid.write_value(self.game_compat / 'pfx', sid)
-        self.without_proot()
+        self.resume_without_proot_as_in_1_4_1()
         original = batch.build
 
         def listed(ctx):
@@ -702,7 +722,6 @@ class MoveBatchTests(BatchFixture, UPDATE['MoveFixture'], ONE['OnePassTests']):
     def test_without_proot_a_move_needs_a_proton_that_reads_the_value(self):
         import preparation_user_sid as user_sid
         self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
-        keep_prepare_open_without_proot(self)
         _, _, output = self.first_screen('q\n')
         self.assertIn('移すと途中で止まる状態です（proton-ignores-user-sid）。' + user_sid.BLOCKER_TEXT['proton-ignores-user-sid'],
                       output.split('しないこと', 1)[1])
@@ -710,6 +729,38 @@ class MoveBatchTests(BatchFixture, UPDATE['MoveFixture'], ONE['OnePassTests']):
             _, report, output = self.first_screen('1\n')
         self.assertEqual([(item['kind'], item['outcome']) for item in report['items']], [('move', 'done')], output)
         self.assertEqual(self.selection()['kind'], 'bound')
+
+    def test_without_proot_the_slot_records_are_written_only_with_a_move(self):
+        # Codex review of 1.4.3, high 2 (user 2026-12-11): placing saves them itself; alone they wait.
+        import preparation_user_sid as user_sid
+        self.forget_manifest()
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        before = self.protected()
+        status, report, output = self.first_screen('1\n')  # The move stops on the SID: nothing to run.
+        self.assertEqual((status, report), (0, None), output)
+        self.assertNotIn('このProtonの照合情報を保存する', output)
+        self.assertIn('このProtonの照合情報の保存: proot なしでは、この版は移すゲームがあるときだけ一緒に行います',
+                      output.split('しないこと', 1)[1])
+        self.assertEqual(before, self.protected())
+        self.assertEqual(self.manifest_state(), 'missing')
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True):
+            _, report, output = self.first_screen('1\n')
+        self.assertEqual([(item['kind'], item['outcome']) for item in report['items']],
+                         [('move', 'done'), ('save-manifest', 'done')], output)  # After the move.
+        self.assertEqual(self.manifest_state(), 'same')
+
+    def test_without_proot_a_move_skipped_at_the_run_writes_no_slot_record(self):
+        # Codex review of 1.4.3, 2nd high 1: the move was confirmed, then its settings changed.
+        import preparation_user_sid as user_sid
+        self.forget_manifest()
+        self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
+        with unittest.mock.patch.object(user_sid, 'proton_reads_value', return_value=True), \
+                unittest.mock.patch.object(batch, '_targets_now', return_value=('changed',)):
+            _, report, output = self.first_screen('1\n')
+        self.assertEqual([(item['kind'], item['outcome'], item.get('reason')) for item in report['items']],
+                         [('move', 'skipped', 'confirmed-target-items-changed'),
+                          ('save-manifest', 'skipped', 'records-without-a-move')], output)
+        self.assertEqual(self.manifest_state(), 'missing')
 
     def test_slot_not_replaced_by_this_bundle_is_not_moved(self):
         self.config['supersedes'] = []
@@ -823,7 +874,6 @@ class PlacementBatchTests(BatchFixture, ONE['OnePassTests']):
         slot = self.f.steam / 'compatibilitytools.d' / update.bundle_directory(self.config)
         shutil.rmtree(slot)
         self.environment = dict(self.environment, DDNATV_ROOT='/nonexistent-native-root')
-        keep_prepare_open_without_proot(self)
         _, report, output = self.first_screen('1\n')
         self.assertTrue(slot.is_dir(), output)  # Placing starts no Wine and needs no SID (design: app update 8).
         self.assertEqual(report['placement']['confirmation'], '42')
@@ -1172,7 +1222,7 @@ class RuntimePinTests(NewGameBatchTests):
         self.assertNotIn('writer', json.loads(marker.read_text()))  # Cancelled: the old version still works.
         self.forget_manifest()
         _, _, output = self.first_screen('1\n')
-        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.2')
+        self.assertEqual(json.loads(marker.read_text())['writer'], '1.4.3')
         self.forget_manifest()
         _, _, output = self.first_screen('q\n')
         self.assertIn('この内容で実行しますか', output)

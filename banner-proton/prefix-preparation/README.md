@@ -12,7 +12,7 @@ game's own entries in DroidDeck's three settings files (with backups), the remov
 prefix (`recovery.sh` 7 only), and the removal or in-place replacement of a preparation Proton
 (`recovery.sh` 10 only); existing prefixes are never adopted.
 
-Current version: 1.4.2 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 1.4.3 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -253,8 +253,8 @@ part that cannot be read is "not decided", never "none", and stops the update.
 ## Running without proot (recovery.sh 11-13)
 
 DroidDeck 0.7.11 can run a game without proot ("proot なしで実行"; `DDNATV_ROOT` is set), and 0.8.0
-always does when its runtime has the hook and the loader (the option was removed; whether 1.4.2
-reads 0.8.0 on a device is not checked yet). There
+always does when its runtime has the hook and the loader (the option was removed; 1.4.2 read 0.8.0
+on a device, 2026-12-10). There
 `getuid()` is 0, so the user SID Wine uses (`S-1-5-21-<machine-id>-<uid>-1000`) cannot be computed.
 DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real ones. Only when
 `DDNATV_ROOT` is set, the scripts:
@@ -276,8 +276,15 @@ DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real
 - use glibc's `pidfd_open`/`pidfd_send_signal` when Python's answer `ENOSYS`.
 
 - 1.4.2 writes without proot only what 1.4.1 could, as up to 1.4.1 the runtime check stopped the
-  rest there (writing without proot is left to a later version). `prepare.sh` and `recovery.sh` 2
-  and 5 say so and change nothing. `recovery.sh` 6 only reads the state (no lock, no stop signal),
+  rest there (writing without proot is left to a later version). 1.4.3 opens moving to a new
+  preparation Proton there, for DroidDeck 0.8.0, which always runs without proot: `prepare.sh`
+  places the Proton and moves games to it (it lists new games and games to resume under what it
+  does not do), and `recovery.sh` 2 moves one game, both with the SID conditions below. Without
+  proot `prepare.sh` saves the slot data or finishes a placement record only together with a move
+  (placing saves the data itself). As the slot check accepts DroidDeck's hook's rewrite of a static
+  program (see "What the slot check accepts"), `recovery.sh` 3 and 8 can go back to a preparation
+  Proton whose zenity the hook rewrote (r2), the way back of a move. `recovery.sh` 5 says so and
+  changes nothing. `recovery.sh` 6 only reads the state (no lock, no stop signal),
   and 8 offers only the other placed preparation Protons, with the checks of 3, not this bundle's.
   `recovery.sh` 3 and 9 use no runtime check and are unchanged. `status.sh` and `diagnose.sh` (without
   the backup) read DroidDeck as above. The rest of this list is what the operations do under proot
@@ -285,12 +292,13 @@ DroidDeck's hook there reports `stat` owners as 0 while `fstat` reports the real
 - `recovery.sh` 1 and 4 (preparing a game), the writes that need preparing again afterwards
   (`recovery.sh` 7 and 10), 11, 12 and 13 run only under proot as an ordinary user. Without proot,
   or as user ID 0, they say so and change nothing. `prepare.sh` still places the Proton and moves
-  games there; it lists new games under what it does not do. Without proot it resumes a game only
-  when the prefix has the value and the Proton reads it (as for `recovery.sh` 5); as user ID 0
+  games there; it lists new games under what it does not do. Without proot 1.4.1 resumed a game
+  only when the prefix has the value and the Proton reads it (as for `recovery.sh` 5); 1.4.3
+  lists it under what it does not do (the code stays, `RESUME_WITHOUT_PROOT`); as user ID 0
   under proot it lists resumed games under what it does not do too (as `recovery.sh` 1 refuses).
   `status.sh` shows the same stop as the game's next step. Without proot it also says once, before
-  the games, which operations 1.4.2 does not do there: the next steps it shows are those under proot
-  (1.4.2, `run_mode.held_without_proot`).
+  the games, which operations this version does not do there: a next step it shows that is one of
+  them is the one under proot (1.4.2, `run_mode.held_without_proot`).
 - A preparation (one pass and `recovery.sh` 4) computes the SID before the initialization, keeps it
   in the initialization record (`user_sid`) and writes it to the prefix as `pfx/.softdenchi-user-sid`.
   A preparation Proton that ships `softdenchi_user_sid_support` uses that value when it runs
@@ -379,7 +387,8 @@ and widen modes, under `ProgramData`.
   1.4.0's (schema 1): make the backup again with 1.4.1. 1.4.2 writes the same records and backups
   as 1.4.1; after its first write 1.4.1 only reads. 1.4.2 reads DroidDeck 0.8.0's runtime for
   `status.sh` and `diagnose.sh`; without proot it writes only what 1.4.1 could (see "Running
-  without proot").
+  without proot"). 1.4.3 writes the same records and backups as 1.4.2; after its first write 1.4.2
+  only reads. Without proot it also places a Proton and moves games (`prepare.sh`, `recovery.sh` 2).
 
 ## What a preparation does
 
@@ -717,6 +726,23 @@ The runtime-contract verifier has three further bounded exceptions:
 - CPython `__pycache__` directories next to reviewed `.py` sources, holding only matching
   `<stem>.cpython-3NN.pyc` files with the source's mtime and size.
 
+The check of a published slot (1.4.3; not the check of a staged tree before publication) also
+accepts, in place of an archive file, the one file DroidDeck's hook makes of it when it runs a static
+AArch64 program without proot: `static_programs.c` (the same in
+DroidDeck 0.7.11 and 0.8.0) turns some `svc #0` into `nop`, `mov x0, #0` or `mov x0, #-38` in place,
+with the size, mode and inode kept, and the result depends on the file's bytes only.
+`HOOK_REWRITES` in `preparation_payload.py` names that result per path and archive hash, computed
+from the archive's file with the hook's rules: today `protonfixes/files/bin/zenity` of
+11-12.8-softdenchi-r2 and r3. Nothing else of the file may differ, and the result lists it under
+`hook_rewritten`.
+
+In `status.sh` (1.4.3; every other check stops at the first difference) a failed comparison lists
+every differing or unexpected object: the diagnostic keeps the first one as before and, when there
+are more, objects are missing or a differing folder was not entered, adds `differing_objects`,
+`missing_objects`, `directories_not_entered` and up to 31 more entries (`more`), without names of
+unexpected objects, bytes or link text. A folder that differs is not entered: what is under it is
+neither compared nor counted. `status.sh` shows the counts.
+
 This weakens the check: cached bytecode is hashed but not compared with the source. The accepted
 state is reported as `tool_runtime_writes`, is part of plan digests, and must be unchanged when a
 step writes. Failures are located (`redist-registry-tail`, `redist-marker`, `python-cache`, ...).
@@ -883,11 +909,11 @@ Wine, authentication and game operation are outside them.
   where it does not, only the replacement is unavailable.
 - Whether a placed prefix DLL is kept when games move to a new Proton has not been checked on a
   device.
-- DroidDeck 0.8.0 (1.4.2) is read from its source only: the hook's spelling of `DDNATV_ROOT` with its
-  links resolved, the LSE emulator, and the wrapper filled in two places are not seen on a device yet.
-  Whether `status.sh` there shows every game as running, because the idle workers 0.8.0 keeps for
-  `DD_HANDOFF` are processes of the same owner whose environment cannot be read, is not known
-  either (`process_observations` tells it apart).
+- DroidDeck 0.8.0 (1.4.2) was read on a device on 2026-12-10 with `status.sh` and `diagnose.sh`
+  only: the LSE emulator was not there, and `status.sh` did not show the games as running with
+  the game stopped. Moving games without proot (1.4.3) has not run on a device yet.
+- `HOOK_REWRITES` is computed from the hook's source, not measured on the device yet; a static
+  program the hook rewrote on another rule still shows as differing.
 
 ## Removed in 1.0.1
 

@@ -471,18 +471,16 @@ class EntryTests(unittest.TestCase):
         return batch.interactive_entry(entry, "/x", None, {}, input_stream=stream, output_stream=self.output,
                                        environment=environment)
 
-    def test_prepare_is_held_without_proot_only(self):
-        # 1.4.2 reads without proot for status.sh and diagnose.sh only; prepare.sh stopped at the runtime
-        # check up to 1.4.1 and stays stopped. As user ID 0 under proot new games are left out by the list
-        # itself (design: app update 8; test_preparation_batch).
-        with patch.object(batch, "interactive_batch", side_effect=AssertionError("held first")):
-            self.assertEqual(self.run_entry("prepare", "", WITHOUT), (1, None))
-        self.assertIn("この操作は、この版では proot なしでは行いません。何も変更していません。", self.output.getvalue())
-        for uid in (os.getuid(), 0):
-            with self.subTest(uid=uid), patch.object(os, "getuid", return_value=uid), \
+    def test_prepare_opens_without_proot_too(self):
+        # 1.4.3 (user, 2026-12-10): prepare.sh places the Proton and moves games without proot as well;
+        # the list leaves out new games and resumes there (test_preparation_batch). As user ID 0 under
+        # proot new games are left out by the list itself (design: app update 8).
+        for environment, uid in ((WITHOUT, os.getuid()), ({}, os.getuid()), ({}, 0)):
+            with self.subTest(environment=environment, uid=uid), patch.object(os, "getuid", return_value=uid), \
                     patch.object(batch, "interactive_batch", return_value=(0, None)) as ran:
-                self.assertEqual(self.run_entry("prepare", "", {}), (0, None))
+                self.assertEqual(self.run_entry("prepare", "", environment), (0, None))
             ran.assert_called_once()
+        self.assertNotIn("何も変更していません", self.output.getvalue())
 
     def test_recovery_refuses_its_writing_operations(self):
         targets = {"1": "preparation_one_pass.interactive_one_pass", "4": "preparation_game_prefix.interactive_game_prefix",
@@ -501,16 +499,23 @@ class EntryTests(unittest.TestCase):
                 ran.assert_called_once()
 
     def test_recovery_holds_what_the_runtime_check_stopped_without_proot(self):
-        # 2 and 5 went through the runtime check, which stopped them without proot up to 1.4.1 (1.4.2).
-        # As user ID 0 under proot they check the SID value and the Proton themselves (design: app update 7).
-        targets = {"2": "preparation_proton_update.interactive_move",
-                   "5": "preparation_dependency_install.interactive_dependency_install"}
-        for answer, target in targets.items():
-            with self.subTest(answer=answer), patch(target, side_effect=AssertionError("held first")):
-                self.assertEqual(self.run_entry("recovery", answer, WITHOUT), (1, None))
-            with self.subTest(answer=answer, proot=True), patch.object(os, "getuid", return_value=0), \
-                    patch(target, return_value=(0, None)) as ran:
-                self.run_entry("recovery", answer, {})
+        # 5 went through the runtime check, which stopped it without proot up to 1.4.1 (1.4.2). As user ID
+        # 0 under proot it checks the SID value and the Proton itself (design: app update 7).
+        target = "preparation_dependency_install.interactive_dependency_install"
+        with patch(target, side_effect=AssertionError("held first")):
+            self.assertEqual(self.run_entry("recovery", "5", WITHOUT), (1, None))
+        self.assertIn("この操作は、この版では proot なしでは行いません。何も変更していません。", self.output.getvalue())
+        with patch.object(os, "getuid", return_value=0), patch(target, return_value=(0, None)) as ran:
+            self.run_entry("recovery", "5", {})
+        ran.assert_called_once()
+
+    def test_recovery_2_moves_without_proot(self):
+        # 1.4.3 (user, 2026-12-10): moving one game opens without proot; the move checks the SID value
+        # and the Proton itself (design: app update 7).
+        for environment, uid in ((WITHOUT, os.getuid()), ({}, 0)):
+            with self.subTest(environment=environment, uid=uid), patch.object(os, "getuid", return_value=uid), \
+                    patch("preparation_proton_update.interactive_move", return_value=(0, None)) as ran:
+                self.run_entry("recovery", "2", environment)
             ran.assert_called_once()
 
     def test_recovery_3_6_8_and_9_still_open(self):

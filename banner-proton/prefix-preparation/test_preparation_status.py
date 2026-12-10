@@ -181,7 +181,7 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertIn('実行のしかた: proot なし（0.7.11 の「proot なしで実行」がオン、または 0.8.0 以降）。今の利用者のSIDは計算できません'
                       '（proot なしで実行中）\n', output)
         self.assertIn('  利用者のSID: 値あり（今のSIDと比べられません：proot なしで実行中） / 記録: 値と同じSID\n', output)
-        # The next steps are those under proot: this version does not do them without proot (1.4.2).
+        # A next step that this version does not do without proot is the one under proot (1.4.2, 1.4.3).
         self.assertIn(status.HELD_TEXT, output)
         (pfx / user_sid.SID_FILE).unlink()
         _, report, output = self.status()
@@ -429,6 +429,21 @@ class StatusTests(StatusMixin, ONE['OnePassTests']):
         self.assertEqual((entry['assignment']['kind'], entry['next']['next']), ('undetermined', 'undetermined'))
         self.assertIn('判定できません', output)
         self.assertNotIn('対象外', output)
+
+    def test_a_bundle_slot_with_several_differences_shows_their_counts(self):
+        # Codex review of 1.4.3, low 2 (1st): status.sh lists every difference of this bundle's slot too;
+        # prepare.sh stops at the first one (low 1).
+        self.run_menu('1\n1\n1\n1\n')
+        _, report, _ = self.status()
+        tool = self.f.steam / 'compatibilitytools.d' / report['global']['directory']
+        (tool / 'proton').write_bytes(b'#!/bin/sh\nexit 1\n')
+        (tool / 'extra').write_bytes(b'extra')
+        _, report, output = self.status()
+        _, _, listed = self.script('prepare', 'n\n')
+        found = report['global']['error']['tree_diagnostic']
+        self.assertEqual((found['differing_objects'], found['missing_objects']), (2, 0))
+        self.assertIn('。違うもの全部で2件・ないもの0件（結果のJSONに一覧））。配布物と中身が違う場合は', output)
+        self.assertNotIn('違うもの全部で', listed)
 
     def test_a_changed_droiddeck_runtime_points_to_diagnose(self):
         self.run_menu('1\n1\n1\n1\n')
@@ -828,9 +843,9 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         _, report, output = self.script('status', '')
         digest = self.config['payload']['sha512'][:12]
         first = output.split('\n', 1)[0]
-        self.assertIn('ツール 1.4.2 / 束: ' + self.config['payload']['archive'], first)
+        self.assertIn('ツール 1.4.3 / 束: ' + self.config['payload']['archive'], first)
         self.assertIn(digest, first)
-        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.2', 'archive': self.config['payload']['archive'],
+        self.assertEqual(report['bundle_identity'], {'tool_version': '1.4.3', 'archive': self.config['payload']['archive'],
                                                      'sha512_prefix': digest})
 
     def test_a_droiddeck_update_is_shown_and_a_prepared_game_stays_ready(self):
@@ -947,10 +962,20 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
                 self.assertNotIn('dependencies', self.entry(report), output)
                 self.assertEqual(self.entry(report)['dependencies_unavailable'],
                                  '3つの設定が同じ準備用Protonを指していません', output)
+        original_proton = (tool / 'proton').read_bytes()
         (tool / 'proton').write_bytes(b'#!/bin/sh\nexit 1\n')
         _, report, output = self.status()
         self.assertEqual(self.slot(report)['contents'], 'differs')
         self.assertIn('中身: 違う（entry-differs proton）', output)
+        self.assertNotIn('違うもの全部で', output)  # One difference: shown as before.
+        extra = tool / 'extra'
+        extra.write_bytes(b'extra')
+        _, more_report, more_output = self.status()
+        extra.unlink()
+        self.assertIn('。違うもの全部で2件・ないもの0件（結果のJSONに一覧））', more_output)
+        found = self.slot(more_report)['contents_error']['tree_diagnostic']
+        self.assertEqual(sorted((item['check'], item['relative_path'] or '') for item in [found] + found['more']),
+                         [('entry-differs', 'proton'), ('unexpected-object', '')])
         entry = self.entry(report)
         self.assertNotIn('dependencies', entry, output)
         self.assertEqual(entry['dependencies_unavailable'], '割り当て先の中身が照合データと一致しません')
@@ -958,6 +983,12 @@ class LifecycleStatusTests(StatusMixin, ONE['OnePassTests']):
         with patch('preparation_payload.verify_fex_runtime_tree', side_effect=OSError(5, 'io')):
             _, report, output = self.status()
         self.assertEqual(self.entry(report)['dependencies_unavailable'], '割り当て先の中身を確かめられません', output)
+        # Fable review of 1.4.3, M1: a match with DroidDeck's hook's rewrite is shown and kept.
+        (tool / 'proton').write_bytes(original_proton)
+        with patch('preparation_payload.verify_fex_runtime_tree', return_value={'hook_rewritten': ['protonfixes/files/bin/zenity']}):
+            _, report, output = self.status()
+        self.assertEqual(self.slot(report)['hook_rewritten'], ['protonfixes/files/bin/zenity'])
+        self.assertIn('DroidDeckのフックが書き換えた形で一致: protonfixes/files/bin/zenity', output)
 
     def test_unreadable_records_assets_hidden_folders_and_old_records_are_named(self):
         self.prepare()
