@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(DIST))
 import softdenchi_observer
 from softdenchi_observer import (
+    LAUNCH_KEY,
     SOFTDENCHI_PROXY,
     Observer,
     Process,
@@ -28,8 +29,10 @@ from softdenchi_observer import (
     Tracker,
     cleanup_enabled,
     executable_identity,
+    handoff_active,
     image_path,
     loader_identities,
+    mark_launch,
     observer_wanted,
     pidfd_open,
     pidfd_preflight,
@@ -362,7 +365,7 @@ class SnapshotTests(unittest.TestCase):
         mirror = io.StringIO()
         Observer({"WINEPREFIX": "/test/pfx"}, "/games/launch.exe", output, mirror=mirror).stop()
         event = json.loads(mirror.getvalue().split(" ", 1)[1])
-        self.assertEqual(event["schema"], 5)
+        self.assertEqual(event["schema"], 6)
         self.assertEqual(event["event"], "stop")
 
     def test_same_output_is_not_duplicated(self):
@@ -391,13 +394,13 @@ class TimingTests(unittest.TestCase):
         self.wall[0] += seconds
         self.mono[0] += seconds
 
-    def test_every_event_has_wall_time_and_schema_5(self):
+    def test_every_event_has_wall_time_and_schema_6(self):
         with patch("softdenchi_observer.snapshot", return_value=({}, 0)), \
                 patch("threading.Thread.start"):
             self.observer.start()
         self.observer.stop()
         events = events_of(self.output)
-        self.assertTrue(all(event["schema"] == 5 and event["wall"] == 1000.0 for event in events))
+        self.assertTrue(all(event["schema"] == 6 and event["wall"] == 1000.0 for event in events))
 
     def test_wall_time_does_not_repeat_unchanged_decisions(self):
         with patch("softdenchi_observer.snapshot", return_value=({}, 0)):
@@ -917,6 +920,304 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(self.attempt(found, self.remove), 2)
 
 
+ZYGOTE = 4000
+LAUNCH = "a" * 32
+
+
+class HandoffTests(unittest.TestCase):
+    """DroidDeck 0.8.0's handoff, shaped as the device log of 2026-12-10: every handed-off process has
+    zygote (not a prefix process) as its parent; wineserver and dbus-launch fork children of their own."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        server_file = Path(temp.name) / "wineserver"
+        server_file.write_bytes(b"wineserver fixture")
+        identity = server_file.stat()
+        self.server_path = str(server_file)
+        server_id = f"{identity.st_dev}:{identity.st_ino}"
+
+        def wine(pid, image, started, parent=ZYGOTE, launch=LAUNCH):
+            return replace(process(pid, image, parent=parent, started=started),
+                           executable="/test/wine", executable_id="1:300", launch=launch)
+
+        def native(pid, image, program, started, parent=ZYGOTE, launch=LAUNCH):
+            return replace(process(pid, image, parent=parent, started=started, native_program=program,
+                                   executable_id="1:" + str(400 + len(program))), launch=launch)
+
+        self.wine, self.native = wine, native
+        self.root = wine(70, r"C:\windows\system32\steam.exe", 1)
+        self.server = replace(process(72, self.server_path, parent=ZYGOTE, started=2),
+                              executable=self.server_path, executable_id=server_id, launch=LAUNCH)
+        self.forked_server = replace(self.server, pid=73, started=3, parent=72)
+        self.services = wine(71, r"C:\windows\system32\services.exe", 3)
+        self.device = wine(74, r"C:\windows\system32\winedevice.exe", 4)
+        self.dbus = native(80, "dbus-launch", "/usr/bin/dbus-launch", 5)
+        self.dbus_child = native(81, "dbus-launch", "/usr/bin/dbus-launch", 6, parent=80)
+        self.daemon = native(82, "/usr/bin/dbus-daemon", "/usr/bin/dbus-daemon", 6, parent=80)
+        self.service = wine(30, r"C:\Program Files (x86)\SoftDenchi\UCManSvc.exe", 8)
+        self.game = wine(10, r"Z:\games\Another Title\launch.exe", 7)
+        self.payload = wine(11, r"Z:\games\Another Title\payload.log", 12)
+        self.proxy = wine(20, SOFTDENCHI_PROXY, 9)
+        self.second = wine(21, SOFTDENCHI_PROXY, 11)
+        self.helpers = [self.root, self.server, self.forked_server, self.services, self.device, self.dbus,
+                        self.dbus_child, self.daemon, self.service]
+        self.events = []
+        self.tracker = Tracker("/games/Another Title/launch.exe", "test-game", launch=LAUNCH)
+        self.reader = unittest.mock.Mock()
+        self.cleaner = ProxyCleanup("/test/pfx", self.tracker, self.events.append, lambda: False,
+                                    reader=self.reader, launcher_pid=900, wineserver_path=self.server_path)
+
+    def run_launch(self, during=None, after=None):
+        """Baseline, the game with its proxies, the game gone; the decision after the grace."""
+        during = self.helpers + [self.game, self.payload, self.proxy, self.second] if during is None else during
+        after = self.helpers + [self.proxy, self.second] if after is None else after
+        for now, listed in ((0, []), (1, during), (2, after), (7, after)):
+            current = {p.identity: p for p in listed}
+            self.tracker.update(current, 0, now)
+            self.cleaner.observe_origins(current, 0)
+        self.current = {p.identity: p for p in after}
+        self.reader.return_value = (self.current, 0)
+        return self.tracker.last_decision
+
+    def attempt(self):
+        with patch.object(os, "pidfd_open", create=True, side_effect=lambda pid, flags: pid + 1000) as opened, \
+                patch.object(signal, "pidfd_send_signal", create=True) as sent, \
+                patch.object(os, "close"), \
+                patch.object(os, "kill", side_effect=AssertionError("PID fallback forbidden")):
+            self.cleaner.attempt(self.current, 7)
+        return opened, sent
+
+    def skipped(self):
+        return [event["reason"] for event in self.events if event["event"] == "cleanup_skipped"]
+
+    def test_device_shape_cleans_up_both_proxies(self):
+        decision = self.run_launch()
+        self.assertEqual(decision["phase"], "helpers_remaining_candidate")
+        self.assertEqual(decision["blockers"], [])
+        self.assertEqual({p["pid"] for p in decision["native_auxiliary_processes"]}, {80, 81, 82})
+        handed = next(p for p in decision["native_auxiliary_processes"] if p["pid"] == 80)
+        self.assertEqual(handed["native_origin"]["basis"], "launch_environment")
+        self.assertTrue(handed["launch_match"])
+        _, sent = self.attempt()
+        self.assertEqual(sent.call_args_list, [unittest.mock.call(1020, signal.SIGTERM, None, 0),
+                                              unittest.mock.call(1021, signal.SIGTERM, None, 0)])
+        self.assertEqual({e["origin"] for e in self.events if e["event"] == "cleanup_sigterm_sent"},
+                         {"launch_environment"})
+
+    def test_without_the_launch_value_the_device_shape_still_stops(self):
+        # 0.7.11 and a launch without the handoff: no value given, judged by lineage as before.
+        self.tracker.launch = None
+        decision = self.run_launch()
+        self.assertEqual(decision["phase"], "indeterminate")
+        self.assertIn("unclassified_prefix_process", decision["blockers"])
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_value_of_another_launch_is_not_this_launch(self):
+        other = "b" * 32
+        self.proxy, self.second = (replace(p, launch=other) for p in (self.proxy, self.second))
+        self.run_launch()
+        self.assertEqual(self.attempt()[0].call_count, 0)
+        self.assertIn("proxy_identity_not_confirmed", self.skipped())
+
+    def test_one_proxy_without_the_value_stops_the_batch(self):
+        self.second = replace(self.second, launch="")
+        self.run_launch()
+        self.assertNotIn(self.second.identity, self.cleaner.game_origins)
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_proxy_by_an_ordinary_exec_is_proved_by_the_value(self):
+        # Codex review of 1.4.3, 2nd medium 1: the handoff can fall back for the proxy alone; its visible
+        # parent then proves nothing either way, and the value of this launch does.
+        stranger = self.wine(85, r"C:\windows\system32\explorer.exe", 4)  # Known, so nothing else blocks.
+        self.second = replace(self.second, parent=85)
+        self.helpers.append(stranger)
+        self.run_launch()
+        self.assertIn(self.second.identity, self.cleaner.game_origins)
+        self.assertEqual(self.attempt()[1].call_count, 2)
+
+    def test_proxy_by_an_ordinary_exec_without_the_value_is_not_proved(self):
+        self.second = replace(self.second, parent=self.proxy.pid, launch="")
+        self.run_launch()
+        self.assertNotIn(self.second.identity, self.cleaner.game_origins)
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_launcher_with_a_visible_parent_other_than_this_proton_is_not_the_launcher(self):
+        stranger = self.wine(85, r"C:\windows\system32\explorer.exe", 0)
+        self.helpers[0] = replace(self.root, parent=85)
+        self.helpers.append(stranger)
+        self.run_launch()
+        self.assertEqual(self.attempt()[0].call_count, 0)
+        self.assertIn("launcher_identity_not_confirmed", self.skipped())
+
+    def test_proxy_of_another_wine_path_gets_no_proof(self):
+        # The same file identity under another path is not the launcher's Wine (same_wine).
+        self.second = replace(self.second, executable="/other/wine")
+        self.run_launch()
+        self.assertNotIn(self.second.identity, self.cleaner.game_origins)
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_proxy_first_seen_after_the_game_is_not_taken(self):
+        late = self.wine(22, SOFTDENCHI_PROXY, 20)
+        self.run_launch(after=self.helpers + [self.proxy, self.second, late])
+        self.assertNotIn(late.identity, self.cleaner.game_origins)
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_proxy_seen_only_beside_a_game_of_another_launch_is_not_taken(self):
+        self.game, self.payload = (replace(p, launch="") for p in (self.game, self.payload))
+        self.run_launch()
+        self.assertEqual(self.cleaner.game_origins, {})
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_handed_off_helper_without_the_value_blocks(self):
+        self.helpers[self.helpers.index(self.dbus)] = replace(self.dbus, launch="")
+        decision = self.run_launch()
+        self.assertEqual(decision["phase"], "indeterminate")
+        self.assertEqual([p["pid"] for p in decision["unclassified_processes"]], [80, 81, 82])
+
+    def test_helper_with_a_visible_unknown_parent_is_not_taken_by_the_value(self):
+        # A visible parent is judged as under 0.7.11 (a Windows system process would be proof); an unknown
+        # one leaves the helper unclassified, whatever value it carries.
+        stranger = self.wine(85, r"C:\other\tool.exe", 4)
+        self.helpers[self.helpers.index(self.dbus)] = replace(self.dbus, parent=85)
+        self.helpers.append(stranger)
+        decision = self.run_launch()
+        self.assertEqual(decision["phase"], "indeterminate")
+        self.assertEqual([p["pid"] for p in decision["unclassified_processes"]], [80, 81, 82, 85])
+
+    def test_value_gone_before_the_signal_stops_the_batch(self):
+        # Fable review of 1.4.3, L9: the read right before sending checks the value again.
+        self.run_launch()
+        fresh = {**self.current, self.second.identity: replace(self.second, launch="")}
+        self.reader.return_value = (fresh, 0)
+        self.assertEqual(self.attempt()[1].call_count, 0)
+
+    def test_game_by_an_ordinary_exec_still_proves_handed_off_proxies(self):
+        # Codex review of 1.4.3, medium 1: the handoff can fall back for the game alone.
+        self.game, self.payload = replace(self.game, parent=self.root.pid), replace(self.payload, parent=self.game.pid)
+        self.run_launch()
+        self.assertEqual(set(self.cleaner.game_origins), {self.proxy.identity, self.second.identity})
+        self.assertEqual(self.attempt()[1].call_count, 2)
+
+    def test_value_changed_before_the_second_signal_stops_it(self):
+        # Codex review of 1.4.3, medium 2: every signal is preceded by a read that checks the value too.
+        self.run_launch()
+        reads = [(self.current, 0), ({**self.current, self.second.identity: replace(self.second, launch="b" * 32)}, 0)]
+        self.reader.side_effect = lambda prefix: reads.pop(0) if len(reads) > 1 else reads[0]
+        self.assertEqual(self.attempt()[1].call_count, 1)
+        self.assertIn("proxy_changed_before_signal", self.skipped())
+
+    def test_child_proxy_of_another_value_under_a_proved_proxy_is_not_taken(self):
+        # Codex review of 1.4.3, 3rd medium 1: lineage does not carry a proof to a proxy without the value.
+        # The game and the parent proxy are seen under the launcher (an ordinary exec), so the lineage
+        # loop runs; each of the two guards stops it on its own (Fable review, 2nd L1).
+        self.game, self.payload = replace(self.game, parent=self.root.pid), replace(self.payload, parent=self.game.pid)
+        self.proxy = replace(self.proxy, parent=self.root.pid)
+        child = replace(self.wine(22, SOFTDENCHI_PROXY, 12), parent=self.proxy.pid, launch="b" * 32)
+        self.run_launch(during=self.helpers + [self.game, self.payload, self.proxy, self.second, child],
+                        after=self.helpers + [self.proxy, self.second, child])
+        self.assertIn(self.proxy.identity, self.cleaner.game_origins)
+        self.assertNotIn(child.identity, self.cleaner.game_origins)
+        self.assertEqual(self.attempt()[0].call_count, 0)
+        self.assertIn("proxy_identity_not_confirmed", self.skipped())
+
+    def test_value_with_the_lineage_seen_goes_by_the_lineage(self):
+        # The handoff fell back to an ordinary exec: the parents are visible, the value is there too.
+        lineage = {self.root.pid: 900, self.services.pid: self.root.pid, self.service.pid: self.services.pid,
+                   self.proxy.pid: self.service.pid, self.second.pid: self.proxy.pid, self.game.pid: self.root.pid,
+                   self.payload.pid: self.game.pid, self.server.pid: self.root.pid, self.device.pid: self.services.pid,
+                   self.dbus.pid: self.device.pid}
+        self.helpers = [replace(p, parent=lineage.get(p.pid, p.parent)) for p in self.helpers]
+        self.root, self.services, self.service = self.helpers[0], self.helpers[3], self.helpers[-1]
+        self.game, self.payload, self.proxy, self.second = (replace(p, parent=lineage[p.pid])
+                                                            for p in (self.game, self.payload, self.proxy, self.second))
+        decision = self.run_launch()
+        self.assertEqual(decision["phase"], "helpers_remaining_candidate")
+        self.assertEqual(self.attempt()[1].call_count, 2)
+        # The lineage proves the batch as before; the value proves the proxies as well.
+        self.assertEqual({e["origin"] for e in self.events if e["event"] == "cleanup_sigterm_sent"},
+                         {"launch_environment"})
+
+    def test_wineserver_without_the_value_stops_cleanup(self):
+        self.helpers[self.helpers.index(self.server)] = replace(self.server, launch="")
+        self.run_launch()
+        self.assertEqual(self.attempt()[0].call_count, 0)
+        self.assertIn("unverified_infrastructure_process", self.skipped())
+
+    def test_launcher_without_the_value_is_not_this_launch(self):
+        self.helpers[0] = replace(self.root, launch="")
+        self.run_launch()
+        self.assertEqual(self.attempt()[0].call_count, 0)
+        self.assertIn("launcher_identity_not_confirmed", self.skipped())
+
+    def test_proxy_identity_change_after_proof_stops_cleanup(self):
+        self.run_launch(after=self.helpers + [replace(self.proxy, executable="/other/wine"), self.second])
+        self.assertEqual(self.attempt()[0].call_count, 0)
+
+    def test_different_game_id_in_the_prefix_still_blocks(self):
+        foreign = replace(self.wine(90, r"Z:\games\Other\other.exe", 4), game_id="other-game")
+        decision = self.run_launch(after=self.helpers + [foreign, self.proxy, self.second])
+        self.assertIn("different_game_id_in_prefix", decision["blockers"])
+
+    def test_preexisting_process_with_the_value_is_not_of_this_launch(self):
+        old = self.wine(5, SOFTDENCHI_PROXY, 0)
+        self.tracker.update({old.identity: old}, 0, 0)
+        self.assertFalse(self.tracker.in_launch(old))
+
+    def test_value_is_never_written_to_events(self):
+        self.run_launch()
+        self.attempt()
+        self.assertNotIn(LAUNCH, json.dumps(self.events))
+        self.assertNotIn(LAUNCH, json.dumps(self.tracker.last_decision))
+
+
+class LaunchValueTests(unittest.TestCase):
+    def test_value_only_under_the_handoff(self):
+        for env, active in (({"DD_SPAWN": "/run/s", "DD_HANDOFF": "wine"}, True), ({"DD_HANDOFF": "wine"}, False),
+                            ({"DD_SPAWN": "/run/s"}, False), ({"DD_SPAWN": "", "DD_HANDOFF": "wine"}, False), ({}, False)):
+            with self.subTest(env=env):
+                env = dict(env)
+                self.assertEqual(handoff_active(env), active)
+                value = mark_launch(env)
+                self.assertEqual(value is not None, active)
+                self.assertEqual(env.get(LAUNCH_KEY), value)
+        first, second = ({"DD_SPAWN": "s", "DD_HANDOFF": "*"} for _ in range(2))
+        self.assertNotEqual(mark_launch(first), mark_launch(second))
+        self.assertRegex(first[LAUNCH_KEY], r"\A[0-9a-f]{32}\Z")
+
+    def test_observer_puts_the_value_into_the_launch_environment_before_the_baseline(self):
+        env = {"WINEPREFIX": "/test/pfx", "SteamGameId": "test-game", "DD_SPAWN": "s", "DD_HANDOFF": "wine"}
+        with patch("softdenchi_observer.snapshot", return_value=({}, 0)) as read, \
+                patch("softdenchi_observer.pidfd_preflight", return_value={"available": True}), \
+                patch("threading.Thread.start"):
+            observer = Observer(env, "/games/launch.exe", io.StringIO())
+            self.assertEqual(env[LAUNCH_KEY], observer.tracker.launch)
+            read.assert_not_called()
+            observer.start()
+        start = next(e for e in events_of(observer.output) if e["event"] == "start")
+        self.assertTrue(start["handoff_launch_value"])
+        self.assertNotIn(env[LAUNCH_KEY], observer.output.getvalue())
+
+    def test_no_value_without_the_handoff(self):
+        env = {"WINEPREFIX": "/test/pfx", "SteamGameId": "test-game"}
+        observer = Observer(env, "/games/launch.exe", io.StringIO())
+        self.assertNotIn(LAUNCH_KEY, env)
+        self.assertIsNone(observer.tracker.launch)
+
+    def test_snapshot_reads_the_value(self):
+        isolate_own_pid(self)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            entry = root / "100001"
+            entry.mkdir()
+            (entry / "stat").write_text(stat_text(100001))
+            (entry / "environ").write_bytes(os.fsencode(
+                f"WINEPREFIX=/test/pfx\0SteamGameId=test-game\0{LAUNCH_KEY}={LAUNCH}\0"))
+            (entry / "cmdline").write_bytes(os.fsencode(SOFTDENCHI_PROXY + "\0"))
+            found, _ = snapshot("/test/pfx", root)
+            self.assertEqual([p.launch for p in found.values()], [LAUNCH])
+
+
 class DefaultsTests(unittest.TestCase):
     def test_cleanup_is_on_unless_zero(self):
         self.assertTrue(cleanup_enabled({}))
@@ -1099,7 +1400,7 @@ class WithoutProotIdentityTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
-    def run_launcher(self, enabled, run_proc, cleanup="0", real_log=False, stderr=None):
+    def run_launcher(self, enabled, run_proc, cleanup="0", real_log=False, stderr=None, extra=None):
         """cleanup None leaves PROTON_SOFTDENCHI_CLEANUP out of the environment."""
         tree = ast.parse((DIST / "proton").read_text())
         session = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Session")
@@ -1112,9 +1413,10 @@ class LauncherTests(unittest.TestCase):
             exec(compile(ast.Module(body=[log_def], type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
         # Execute only Session.run from the checked-out (or packaged) trusted source.
         exec(compile(ast.Module(body=[method], type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
-        env = {"PROTON_SOFTDENCHI_OBSERVE": enabled, "WINEPREFIX": "/test/pfx"}
+        env = {"PROTON_SOFTDENCHI_OBSERVE": enabled, "WINEPREFIX": "/test/pfx", **(extra or {})}
         if cleanup is not None:
             env["PROTON_SOFTDENCHI_CLEANUP"] = cleanup
+        self.session_env = env
         session = SimpleNamespace(env=env,
                                   remote_debug_cmd=None, log_file=io.StringIO(), cmdlineappend=[], run_proc=run_proc)
         self.log = session.log_file
@@ -1196,6 +1498,19 @@ class LauncherTests(unittest.TestCase):
                 self.run_launcher("1", fail)
         observer.stop.assert_called_once()
         observer.launcher_returned.assert_not_called()
+
+    def test_wine_launcher_gets_the_launch_value_under_the_handoff(self):
+        seen = []
+
+        def run_proc(_):
+            seen.append(dict(self.session_env))
+            return 7
+        for extra, expected in (({"DD_SPAWN": "/run/s", "DD_HANDOFF": "wine"}, True), ({}, False)):
+            with self.subTest(extra=extra), patch("softdenchi_observer.snapshot", return_value=({}, 0)), \
+                    patch("softdenchi_observer.pidfd_preflight", return_value={"available": True}), \
+                    patch("threading.Thread.start"):
+                self.assertEqual(self.run_launcher("1", run_proc, extra=extra), 7)
+                self.assertEqual(LAUNCH_KEY in seen[-1], expected)
 
     def test_nonzero_launcher_status_still_records_return(self):
         observer = unittest.mock.MagicMock()

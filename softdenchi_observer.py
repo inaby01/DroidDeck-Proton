@@ -4,6 +4,7 @@ import errno
 import json
 import ntpath
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -57,10 +58,37 @@ class Process:
     native_program: str = ""
     executable_error: str = ""
     executable_id: str = ""
+    # LAUNCH_KEY's value in the process's environment; never written to the log.
+    launch: str = ""
 
     @property
     def identity(self):
         return self.pid, self.started
+
+
+# DroidDeck 0.8.0 and later hand a forked program named in DD_HANDOFF (wine, wineserver, dbus-launch
+# and more) to an Android app process of its own, which execs it under the same pid. /proc/PID/stat
+# then shows zygote as the parent of every such process, so the lineage this observer proves its
+# cleanup with (this Proton -> steam.exe -> services.exe -> UCManSvc or the game -> SdProxy) is not
+# visible. The handoff keeps the environment, so when it is on, this launch gives the Wine launcher
+# a random value under LAUNCH_KEY: every Wine process and helper of this launch inherits it, and
+# processes of earlier launches or of other games do not have it.
+LAUNCH_KEY = "PROTON_SOFTDENCHI_LAUNCH"
+
+
+def handoff_active(env):
+    """DroidDeck's handoff runs only when both DD_SPAWN and DD_HANDOFF are in the environment."""
+    return bool(env.get("DD_SPAWN")) and bool(env.get("DD_HANDOFF"))
+
+
+def mark_launch(env):
+    """Put this launch's value into env (the environment the Wine launcher starts with) when the
+    handoff is on, and return it; None (env unchanged) when it is off."""
+    if not handoff_active(env):
+        return None
+    value = secrets.token_hex(16)
+    env[LAUNCH_KEY] = value
+    return value
 
 
 def read_stat(text):
@@ -229,7 +257,7 @@ def snapshot(prefix, proc=Path("/proc"), native_references=None, loaders=None):
             env = {}
             for item in (entry / "environ").read_bytes().split(b"\0"):
                 key, sep, value = item.partition(b"=")
-                if sep and key in {b"WINEPREFIX", b"SteamGameId"}:
+                if sep and key in {b"WINEPREFIX", b"SteamGameId", LAUNCH_KEY.encode()}:
                     env[key] = os.fsdecode(value)
             if b"WINEPREFIX" not in env or os.path.realpath(env[b"WINEPREFIX"]) != expected:
                 continue
@@ -241,7 +269,8 @@ def snapshot(prefix, proc=Path("/proc"), native_references=None, loaders=None):
                 continue
             process = Process(int(entry.name), after[2], after[1], after[0],
                               image_path(os.fsdecode(raw)), env.get(b"SteamGameId", ""),
-                              executable, native_program, executable_error, executable_id)
+                              executable, native_program, executable_error, executable_id,
+                              env.get(LAUNCH_KEY.encode(), ""))
             found[process.identity] = process
         except (FileNotFoundError, ProcessLookupError):
             # A process disappearing during observation is normal.
@@ -252,11 +281,13 @@ def snapshot(prefix, proc=Path("/proc"), native_references=None, loaders=None):
 
 
 class Tracker:
-    def __init__(self, target, game_id, grace=GAME_ABSENCE_GRACE):
+    def __init__(self, target, game_id, grace=GAME_ABSENCE_GRACE, launch=None):
         self.target = target_path(target)
         self.directory = ntpath.dirname(self.target) if self.target else None
         self.game_id = game_id
         self.grace = grace
+        # This launch's LAUNCH_KEY value (mark_launch), or None when DroidDeck's handoff is off.
+        self.launch = launch
         self.previous = {}
         self.baseline = None
         self.seen_game = False
@@ -266,6 +297,17 @@ class Tracker:
         self.tracked_game = set()
         self.native_origins = {}
         self.last_proxy_state = None
+
+    def in_launch(self, process):
+        """Started by this launch under DroidDeck's handoff: it carries this launch's value and was
+        not there before the launch. Always False when the handoff is off."""
+        return (self.launch is not None and self.baseline is not None
+                and process.launch == self.launch and process.identity not in self.baseline)
+
+    def handed_off(self, process, processes):
+        """A process of this launch whose parent is not a process of this prefix (under the handoff,
+        Android's zygote): the parent proves nothing, and the launch value stands in for it."""
+        return self.in_launch(process) and all(p.pid != process.parent for p in processes.values())
 
     def role(self, process):
         image = process.image
@@ -335,6 +377,16 @@ class Tracker:
                         or not p.executable_id):
                     continue
                 parent = by_pid.get(p.parent)
+                if parent is None and self.handed_off(p, processes):
+                    # Handed off by DroidDeck (dbus-launch from winedevice.exe): its parent is zygote.
+                    self.native_origins[key] = {
+                        "proof": "proc_exe_samefile", "native_program": p.native_program,
+                        "executable_id": p.executable_id, "basis": "launch_environment",
+                        "parent_identity": [p.parent, None], "parent_image": None, "wine_anchor": None,
+                    }
+                    roles[key] = "native_session_auxiliary"
+                    changed = True
+                    continue
                 if parent is None or parent.started > p.started:
                     continue
                 parent_role = roles[parent.identity]
@@ -346,7 +398,7 @@ class Tracker:
                           else self.native_origins[parent.identity]["wine_anchor"])
                 self.native_origins[key] = {
                     "proof": "proc_exe_samefile", "native_program": p.native_program,
-                    "executable_id": p.executable_id,
+                    "executable_id": p.executable_id, "basis": "parent",
                     "parent_identity": [parent.pid, parent.started], "parent_image": parent.image,
                     "wine_anchor": anchor,
                 }
@@ -429,7 +481,9 @@ class Tracker:
                 "image": process.image, "role": role, "executable": process.executable,
                 "native_program": process.native_program, "executable_error": process.executable_error,
                 "executable_id": process.executable_id,
-                "native_origin": self.native_origins.get(process.identity)}
+                "native_origin": self.native_origins.get(process.identity),
+                # Whether it carries this launch's value; None when the handoff is off (no value given).
+                "launch_match": None if self.launch is None else process.launch == self.launch}
 
 
 class ProxyCleanup:
@@ -457,10 +511,12 @@ class ProxyCleanup:
                 process.executable_id, process.executable_error, process.native_program)
 
     def launcher(self, processes):
+        # This Proton's direct child, or under DroidDeck's handoff this launch's handed-off one.
         found = [p for p in processes.values()
                  if ntpath.dirname(p.image) in SYSTEM_DIRECTORIES
                  and ntpath.basename(p.image) in {"steam.exe", "umu.exe"}
-                 and p.parent == self.launcher_pid and p.game_id == self.tracker.game_id
+                 and (p.parent == self.launcher_pid or self.tracker.handed_off(p, processes))
+                 and p.game_id == self.tracker.game_id
                  and p.executable_id and p.executable and not p.executable_error and not p.native_program]
         return found[0] if len(found) == 1 else None
 
@@ -501,6 +557,7 @@ class ProxyCleanup:
                     anchors[game.pid] = game
                     break
                 cursor = parent
+        self.observe_launch_origins(processes, launcher, signature, games)
         # New proof is acquired only while a verified game process is still live.
         if not anchors:
             return
@@ -509,7 +566,10 @@ class ProxyCleanup:
             changed = False
             for p in processes.values():
                 if (p.image != SOFTDENCHI_PROXY or p.identity in self.game_origins
-                        or p.identity in self.tracker.baseline or not self.same_wine(p, launcher)):
+                        or p.identity in self.tracker.baseline or not self.same_wine(p, launcher)
+                        or (self.tracker.launch is not None and not self.tracker.in_launch(p))):
+                    # Under the handoff a proxy without this launch's value is never inherited into
+                    # (Codex review of 1.4.3, 3rd medium 1).
                     continue
                 parent = by_pid.get(p.parent)
                 if parent is None or parent.started > p.started:
@@ -531,7 +591,37 @@ class ProxyCleanup:
                            "executable_id": p.executable_id})
                 changed = True
 
+    def observe_launch_origins(self, processes, launcher, signature, games):
+        """Under DroidDeck's handoff the lineage of an SdProxy is not visible. An SdProxy of this launch
+        (its value, same Wine and game ID as the launcher, not there before the launch) gets proof only
+        while a game process of this launch (its value) is live beside it. Either may be handed off or
+        not, as the handoff can fall back to an ordinary exec for one program (Codex review of 1.4.3)."""
+        if self.tracker.launch is None:
+            return
+        live = [game for game in games.values() if self.tracker.in_launch(game)]
+        if not live:
+            return
+        anchor = min(live, key=lambda game: game.identity)
+        game_anchor = {"pid": anchor.pid, "started": anchor.started, "image": anchor.image,
+                       "executable_id": anchor.executable_id}
+        for p in processes.values():
+            if (p.image != SOFTDENCHI_PROXY or p.identity in self.game_origins
+                    or not self.tracker.in_launch(p) or not self.same_wine(p, launcher)):
+                continue
+            proof = {"fingerprint": self.fingerprint(p), "launcher": signature, "game_anchor": game_anchor,
+                     "parent_identity": [p.parent, None], "basis": "launch_environment"}
+            self.game_origins[p.identity] = proof
+            self.emit({"event": "proxy_game_origin_observed", "pid": p.pid, "started": p.started,
+                       "parent_identity": proof["parent_identity"], "game_anchor": game_anchor,
+                       "executable_id": p.executable_id, "basis": "launch_environment"})
+
     def game_origin_confirmed(self, process, processes, launcher):
+        proof = self.game_origins.get(process.identity)
+        if proof is not None and proof.get("basis") == "launch_environment":
+            # Still this launch's proxy with the same identity, under the same launcher.
+            return (proof["fingerprint"] == self.fingerprint(process)
+                    and proof["launcher"] == self.fingerprint(launcher)
+                    and self.tracker.in_launch(process))
         by_pid = {p.pid: p for p in processes.values()}
         cursor = process
         visited = set()
@@ -549,6 +639,14 @@ class ProxyCleanup:
                 return True
             cursor = parent
         return False
+
+    def origin_of(self, key):
+        """How the proxy was tied to this launch, for the log: lineage seen beside the game, this launch's
+        value under the handoff (no lineage seen), or the service path / the pinned batch."""
+        proof = self.game_origins.get(key)
+        if proof is None:
+            return "service_or_pinned_batch"
+        return "launch_environment" if proof.get("basis") == "launch_environment" else "observed_game_ancestry"
 
     def reject(self, reason):
         if reason != self.last_rejection:
@@ -580,7 +678,10 @@ class ProxyCleanup:
             if (self.tracker.role(p) != "infrastructure_name_only"
                     or ntpath.dirname(p.image) in SYSTEM_DIRECTORIES):
                 continue
-            if (ntpath.basename(p.image) != "wineserver" or p.parent != launcher.pid
+            # Under the handoff the first wineserver's parent is zygote and the one it forks has that
+            # first one as its parent: the launch value stands in for the launcher as the parent.
+            if (ntpath.basename(p.image) != "wineserver"
+                    or (p.parent != launcher.pid and not self.tracker.in_launch(p))
                     or p.game_id != self.tracker.game_id or p.executable_error or not self.wineserver_path):
                 return {}, "unverified_infrastructure_process"
             try:
@@ -594,9 +695,11 @@ class ProxyCleanup:
         if not targets:
             return {}, "no_proxy_remaining"
         for p in targets.values():
+            # Under the handoff every proxy of the batch carries this launch's value, whatever proves it.
             if (p.identity in self.tracker.baseline or p.game_id != self.tracker.game_id
                     or p.executable_id != launcher.executable_id or not p.executable
-                    or p.executable_error or p.native_program):
+                    or p.executable_error or p.native_program
+                    or (self.tracker.launch is not None and not self.tracker.in_launch(p))):
                 return {}, "proxy_identity_not_confirmed"
             if self.game_origin_confirmed(p, processes, launcher):
                 continue
@@ -666,7 +769,8 @@ class ProxyCleanup:
                         break
                 if (current.image != p.image or current.executable_id != p.executable_id
                         or current.executable != p.executable or current.executable_error
-                        or current.native_program or current.game_id != p.game_id):
+                        or current.native_program or current.game_id != p.game_id
+                        or current.launch != p.launch):
                     self.reject("proxy_changed_before_signal")
                     break
                 if self.stopped():
@@ -678,7 +782,7 @@ class ProxyCleanup:
                 self.signalled.append(key)
                 self.emit({"event": "cleanup_sigterm_sent", "pid": p.pid, "started": p.started,
                            "executable_id": p.executable_id, "method": "pidfd",
-                           "origin": "observed_game_ancestry" if key in self.game_origins else "service_or_pinned_batch"})
+                           "origin": self.origin_of(key)})
         except ProcessLookupError:
             self.reject("target_exited_during_cleanup")
         except (OSError, NotImplementedError) as exc:
@@ -710,7 +814,9 @@ def observer_wanted(env):
 class Observer:
     def __init__(self, env, target, output, mirror=None, wineserver_path=None):
         self.prefix = env["WINEPREFIX"]
-        self.tracker = Tracker(target, env.get("SteamGameId", ""))
+        # env is the environment the Wine launcher starts with: under DroidDeck's handoff this
+        # launch's value goes into it here, before the baseline is read and Wine starts.
+        self.tracker = Tracker(target, env.get("SteamGameId", ""), launch=mark_launch(env))
         self.output = output
         self.outputs = [output] if mirror is None or mirror is output else [output, mirror]
         self.stop_event = threading.Event()
@@ -734,7 +840,7 @@ class Observer:
         return processes, unreadable
 
     def emit(self, event):
-        event = {"schema": 5, "elapsed": round(time.monotonic() - self.started, 3),
+        event = {"schema": 6, "elapsed": round(time.monotonic() - self.started, 3),
                  "wall": round(time.time(), 3), **event}
         line = "softdenchi-observer " + json.dumps(event, ensure_ascii=True) + "\n"
         for output in self.outputs:
@@ -763,6 +869,7 @@ class Observer:
         self.emit({"event": "start", "observe_only": not self.cleanup_enabled, "poll_seconds": 1,
                    "cleanup_enabled": self.cleanup_enabled,
                    "without_proot": self.loaders is not None,
+                   "handoff_launch_value": self.tracker.launch is not None,
                    "cleanup_preflight": preflight,
                    "pidfd_available": callable(getattr(os, "pidfd_open", None))
                                       and callable(getattr(signal, "pidfd_send_signal", None)),

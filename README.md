@@ -348,8 +348,20 @@ set both to `0`.) Cleanup requires pidfd support and confirmed process identity/
 observations or unknown processes prevent cleanup. When DroidDeck runs games without proot
 (`DDNATV_ROOT` is set), Python's pidfd calls answer ENOSYS; the observer then uses glibc's, takes a
 process's identity from the program `/proc/PID/exe` names (a process shown as the loader has none)
-and compares process owners with `fstat`. It does not terminate
-UCManSvc or reset authentication state.
+and compares process owners with `fstat`. DroidDeck 0.8.0 and later also hand each forked program
+named in `DD_HANDOFF` (Wine, wineserver, dbus-launch) to an Android process of its own, so
+`/proc/PID/stat` shows zygote as the parent of every such process and the launch's lineage is not
+visible. When `DD_SPAWN` and `DD_HANDOFF` are set, `proton` gives the Wine launcher a random
+`PROTON_SOFTDENCHI_LAUNCH` value for this launch, which its processes inherit. A Wine launcher or
+D-Bus helper carrying it, not there before the launch and with no parent in the prefix stands in for
+the lineage; an SdProxy carrying it qualifies, whatever its parent (the handoff can fall back to an
+ordinary exec for one program), only when seen beside a live game process of the launch; a wineserver
+needs only the value, as the one it forks has the first as its parent. Under the handoff an SdProxy
+of the prefix without the value stops the whole batch (`proxy_identity_not_confirmed`), and no proof
+passes from a proved SdProxy to a child of it without the value. The value is not logged, and cleanup sent
+this way is logged with the origin `launch_environment`. Without the handoff the judgement is
+unchanged. Under the handoff a game's child outside the launch folder is not recognised as the
+game (its parent is not seen), so it keeps cleanup from running. It does not terminate UCManSvc or reset authentication state.
 
 `patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
 use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by
@@ -362,7 +374,7 @@ valid SID file nor a `pfx/.softdenchi-created-without-proot` marker for the curr
 `/etc/machine-id`; it puts that marker in a prefix it is about to create without proot, and a launch
 under proot removes it.
 
-Observation records (schema 5) carry wall-clock time and go to stderr (DroidDeck's session log),
+Observation records (schema 6; 6 adds `launch_match` and an origin's `basis`) carry wall-clock time and go to stderr (DroidDeck's session log),
 and also to Proton's log when `PROTON_LOG=1` is set. The final `stop` record adds when the Wine
 launcher returned and the last completed process observation (bounded in size), so the time from
 game exit to the session ending can be split. No helper process or new `/proc` scan is added to the

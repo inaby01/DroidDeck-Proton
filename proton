@@ -3027,6 +3027,8 @@ class Session:
 
         # SdProxy cleanup is on unless PROTON_SOFTDENCHI_CLEANUP is "0"; with it off, the observer
         # still runs when PROTON_SOFTDENCHI_OBSERVE is "1" (softdenchi_observer.observer_wanted).
+        # Under DroidDeck's handoff (0.8.0 and later) it puts this launch's value into self.env,
+        # which run_proc then gives the Wine launcher (softdenchi_observer.mark_launch).
         try:
             import softdenchi_observer
             if softdenchi_observer.observer_wanted(self.env):
