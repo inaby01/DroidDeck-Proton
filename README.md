@@ -478,8 +478,9 @@ when the mark, the request and the result name the same request, this version ma
 registration ID is the folder's, the program is not inside the folder, no Wine of the prefix runs and
 no other runtime used it (another Proton's `config_info` library line or `version`, or
 `pfx/.droiddeck-bionic`). Anything else stops the launch with status 1 and removes nothing; the reason goes to the session
-log and, when the place is the user's own folder, to `stopped.json` (before a request is taken) or
-`result.json` (after). The preparation runs only without proot under
+log and, when the place is the user's own folder, to `stopped.json` when the launch stops before it
+starts an attempt (also after an earlier attempt stopped) or to that attempt's `result.json` once it
+has started one. The preparation runs only without proot under
 DroidDeck's handoff (`DDNATV_ROOT`, `DD_SPAWN`, `DD_HANDOFF`). The tool's reading modules it uses are
 shipped beside `proton`, from the same source, with `softdenchi_prep_version` (the build's name).
 

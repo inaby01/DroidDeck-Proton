@@ -733,6 +733,16 @@ class FreshCopyTests(unittest.TestCase):
         self.assertIsNone(found)
         self.assertEqual(vc.evaluate_fresh(scan(self.ARCHIVE), NO_MFC, None, original)["state"], "template-original")
 
+    def test_an_appended_part_without_these_keys_keeps_the_template_values(self):
+        tail = "\n[Software\\\\Valve\\\\Steam] 1795176401\n\"Redist\"=dword:00000001\n"
+        with self.assertRaises(Invalid):
+            self.template_file(self.ARCHIVE, tail)
+        _, original = self.template_file(self.ARCHIVE, "")
+        decision = vc.evaluate_fresh(scan(self.ARCHIVE + tail), NO_MFC, Invalid("template versions differ"), original)
+        self.assertEqual(decision["state"], "template-original")
+        decision = vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), NO_MFC, Invalid("template versions differ"), original)
+        self.assertEqual((decision["state"], decision["reason"]), ("failed", "template-mismatch"))
+
     def test_absent_and_mfc140(self):
         found, original = self.template_file(self.ARCHIVE, self.TAIL)
         self.assertEqual(vc.evaluate_fresh(scan("[Software\\\\Wine] 1\n"), NO_MFC, found, original)["state"], "absent")

@@ -600,31 +600,32 @@ def evaluate_fresh(scan, mfc, template, original):
     """Decide for a prefix the preparation Proton copied from its template in this launch (approach (a),
     design 6.5), before any Wine wrote the registry back. Returns a decision dict as evaluate() does.
 
-    The copy holds the template's bytes: for a key the template had as built, its own block, and for a
-    key DroidDeck appended, the appended block after it (Wine and scan_lines take each value's last
-    occurrence). No init fingerprint is needed: nothing ran between the copy and this check, so the
-    prefix is compared with the template itself. ``template`` is read_template()'s result (None when
-    nothing is appended, or the error it raised); ``original`` is read_template_original()'s result
-    or the error it raised."""
+    The copy holds, for a key the template had as built, its own block, and for a key DroidDeck appended,
+    the appended block after it (Wine and scan_lines take each value's last occurrence). No Wine has
+    written it back (Proton only rewrote its MachineGuid line), so no init fingerprint is needed: the
+    prefix's values are compared with the template's (values, not bytes). ``template`` is
+    read_template()'s result (None when nothing is appended, or the error it raised); ``original`` is
+    read_template_original()'s result or the error it raised."""
     targets = {ident: entry for ident, entry in scan["keys"].items() if entry["values"]}
     count = sum(len(entry["values"]) for entry in targets.values())
     if not targets:
         return {"state": "absent", "values": 0}
     if any(kind != "absent" for kind in mfc.values()):
         return {"state": "kept-vc-present", "values": count}
-    if template is None:
-        # Nothing appended: the prefix holds the template's own values, which stay (design 14).
-        return evaluate(scan, mfc, None, None, None, original)
+    if not isinstance(template, dict):
+        # Nothing appended, or an appended part without these keys (read_template() refuses it): the prefix
+        # can only hold the template's own values, which stay (design 14); anything else stops as evaluate()
+        # stops it.
+        return evaluate(scan, mfc, template, None, None, original)
     if not scan.get("canonical", True):
         return failed("registry-shape", values=count)
     if scan["uninstall"]["unreadable"]:
         return failed("uninstall-unreadable", values=count)
     if scan["uninstall"]["vc14"]:
         return failed("vc-registered-without-mfc140", values=count)
-    for error in (template, original):
-        if read_error(error):
-            return failed("template-unreadable:" + read_error(error), values=count)
-    if not isinstance(template, dict) or not isinstance(original, dict):
+    if read_error(original):
+        return failed("template-unreadable:" + read_error(original), values=count)
+    if not isinstance(original, dict):
         return failed("template-mismatch", values=count)
     if scan["ancestor_links"]:
         return failed("registry-shape", values=count)

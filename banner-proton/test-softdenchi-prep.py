@@ -405,9 +405,10 @@ class DecisionTests(Base):
         link.symlink_to(target)
         self.request(link)
         before = tree(target)
-        with self.assertRaises(prep.Stop) as caught:
-            self.decide(str(link) + "/")
-        self.assertEqual(caught.exception.code, "compatdata-link")
+        for suffix in ("/", "/.", "//./"):
+            with self.subTest(suffix=suffix), self.assertRaises(prep.Stop) as caught:
+                self.decide(str(link) + suffix)
+            self.assertEqual(caught.exception.code, "compatdata-link")
         self.assertEqual(tree(target), before)
 
     def test_an_input_output_error_keeps_its_reason(self):

@@ -91,6 +91,23 @@ def _private(info):
     return _own(info) and not info.st_mode & 0o022
 
 
+def _without_trailing(path):
+    """The path without trailing "/" and "/." parts, so that O_NOFOLLOW applies to the compatdata
+    folder itself (a link stays a link). Nothing else is normalised: a path ending in ".." gives a
+    name that is not a number, which this module leaves alone."""
+    if type(path) is not str:
+        return path
+    while True:
+        trimmed = path.rstrip("/")
+        if trimmed.endswith("/."):
+            trimmed = trimmed[:-2]
+        elif trimmed == ".":
+            trimmed = ""
+        if trimmed == path:
+            return path or "/"
+        path = trimmed
+
+
 def native_handoff(env):
     return "DDNATV_ROOT" in env and bool(env.get("DD_SPAWN")) and bool(env.get("DD_HANDOFF"))
 
@@ -129,13 +146,12 @@ class Launch:
 
     def __init__(self, verb, env, compatdata, exe, lib_dir, prefix_version, default_pfx_dir, log,
                  here=None, observer=None):
-        # Without a trailing "/": O_NOFOLLOW then applies to the compatdata folder itself (a link stays a link).
-        compatdata = compatdata.rstrip("/") or "/" if type(compatdata) is str else compatdata
+        compatdata = _without_trailing(compatdata)
         self.verb, self.env, self.compatdata, self.exe = verb, env, compatdata, exe
         self.lib_dir, self.prefix_version, self.default_pfx_dir = lib_dir, prefix_version, default_pfx_dir
         self.log, self.here = log, HERE if here is None else here
         self._observer = observer
-        self.name = os.path.basename(os.path.normpath(compatdata))
+        self.name = os.path.basename(compatdata) if type(compatdata) is str else ""
         self.id = launch.folder_id(self.name)
         self.place = None if self.id is None else os.path.join(launch.place_root(env), self.id)
         self.place_fd = self.compat_fd = self.lock_fd = None
@@ -803,9 +819,10 @@ class Preparation:
     # -- VC++ record (design 6.5) -------------------------------------------------------------------
 
     def stage_vc_record(self, detail):
-        """The prefix is this launch's copy of the template and no Wine has run in it yet: it is judged
-        against the template itself (evaluate_fresh), which takes the template's own block followed by
-        DroidDeck's appended one. reg.exe makes Wine write the registry back once (design 6.5)."""
+        """The prefix is this launch's copy of the template and no Wine has run in it yet (Proton only
+        rewrote its MachineGuid line). It is judged against the template's values (evaluate_fresh), which
+        takes the template's own block followed by DroidDeck's appended one; values are compared, not
+        bytes. reg.exe makes Wine write the registry back once (design 6.5)."""
         import preparation_vc_record as vc
         template = self.owner.template
         registry = os.path.join(self.compatdata, "pfx", "system.reg")
