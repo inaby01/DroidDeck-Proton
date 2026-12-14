@@ -596,6 +596,61 @@ def evaluate(scan, mfc, template, initial, current_tail_sha256, original=None):
     return {"state": "release", "values": count, "version": template["version"], "keys": plan}
 
 
+def evaluate_fresh(scan, mfc, template, original):
+    """Decide for a prefix the preparation Proton copied from its template in this launch (approach (a),
+    design 6.5), before any Wine wrote the registry back. Returns a decision dict as evaluate() does.
+
+    The copy holds the template's bytes: for a key the template had as built, its own block, and for a
+    key DroidDeck appended, the appended block after it (Wine and scan_lines take each value's last
+    occurrence). No init fingerprint is needed: nothing ran between the copy and this check, so the
+    prefix is compared with the template itself. ``template`` is read_template()'s result (None when
+    nothing is appended, or the error it raised); ``original`` is read_template_original()'s result
+    or the error it raised."""
+    targets = {ident: entry for ident, entry in scan["keys"].items() if entry["values"]}
+    count = sum(len(entry["values"]) for entry in targets.values())
+    if not targets:
+        return {"state": "absent", "values": 0}
+    if any(kind != "absent" for kind in mfc.values()):
+        return {"state": "kept-vc-present", "values": count}
+    if template is None:
+        # Nothing appended: the prefix holds the template's own values, which stay (design 14).
+        return evaluate(scan, mfc, None, None, None, original)
+    if not scan.get("canonical", True):
+        return failed("registry-shape", values=count)
+    if scan["uninstall"]["unreadable"]:
+        return failed("uninstall-unreadable", values=count)
+    if scan["uninstall"]["vc14"]:
+        return failed("vc-registered-without-mfc140", values=count)
+    for error in (template, original):
+        if read_error(error):
+            return failed("template-unreadable:" + read_error(error), values=count)
+    if not isinstance(template, dict) or not isinstance(original, dict):
+        return failed("template-mismatch", values=count)
+    if scan["ancestor_links"]:
+        return failed("registry-shape", values=count)
+    if set(targets) != set(template["keys"]):
+        return failed("values-differ", values=count)
+    plan = {}
+    for ident, entry in scan["keys"].items():
+        built, appended = original.get(ident), template["keys"].get(ident)
+        if entry["link"] or entry["occurrences"] != (built is not None) + (appended is not None):
+            return failed("registry-shape", values=count)
+        if appended is None:
+            continue
+        want = {**(built["values"] if built else {}), **appended}
+        if {name: value_hash(value) for name, value in entry["values"].items()} != \
+                {name: value_hash(value) for name, value in want.items()}:
+            return failed("values-differ", values=count)
+        archived = template["archive"].get(ident, {})
+        # After Wine writes the key back once, it keeps the template's own other values and sub-keys only
+        # (read_template() refuses an appended block with others): that is what verify() compares.
+        plan[ident] = {"values": {name: value_hash(value) for name, value in entry["values"].items()},
+                       "kept": built["kept"] if built else kept_hash(entry),
+                       "restore": {name: list(archived[name]) for name in entry["values"] if name in archived},
+                       "delete_key": built is None and not entry["others"] and not entry["subkeys"]}
+    return {"state": "release", "values": count, "version": template["version"], "keys": plan}
+
+
 def resume(scan, mfc, previous):
     """Continue a release a previous attempt began (design 4 resume). ``previous`` is its record's keys."""
     if any(kind != "absent" for kind in mfc.values()):

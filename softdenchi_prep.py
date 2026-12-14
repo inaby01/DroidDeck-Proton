@@ -129,6 +129,8 @@ class Launch:
 
     def __init__(self, verb, env, compatdata, exe, lib_dir, prefix_version, default_pfx_dir, log,
                  here=None, observer=None):
+        # Without a trailing "/": O_NOFOLLOW then applies to the compatdata folder itself (a link stays a link).
+        compatdata = compatdata.rstrip("/") or "/" if type(compatdata) is str else compatdata
         self.verb, self.env, self.compatdata, self.exe = verb, env, compatdata, exe
         self.lib_dir, self.prefix_version, self.default_pfx_dir = lib_dir, prefix_version, default_pfx_dir
         self.log, self.here = log, HERE if here is None else here
@@ -202,7 +204,7 @@ class Launch:
             if prefix == "present":
                 return None
             if prefix == "absent":
-                raise self._stop("the prefix is marked as prepared but has no system.reg; prepare it again with the tool",
+                raise self._stop("the prefix is marked as prepared but has no system.reg",
                                  "done-without-prefix")
             raise self._stop("the prefix of a prepared game cannot be checked (" + prefix + ")", "prefix-unknown")
         return self._preparing(place, request_id)
@@ -262,7 +264,7 @@ class Launch:
                                    dir_fd=self.place_fd)
             fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise self._stop("the tool or another launch of this game is using the request; try again", "busy") from exc
+            raise self._stop("the tool or another launch of this game holds the request place", "busy") from exc
         except OSError as exc:
             raise self._stop("cannot lock the request place (" + type(exc).__name__ + ")", "place-unsafe") from exc
 
@@ -315,7 +317,7 @@ class Launch:
             raise self._stop("the request place has no valid request (" + problem + ")", "request-invalid")
         result, _ = self._read_result()
         if launch.result_of(result, request["request_id"]) == "done":
-            raise self._stop("this request was already run and its prefix is gone; request it again with the tool",
+            raise self._stop("this request was already run and its prefix is gone",
                              "request-already-done")
         self._require_launch_id()
         self._require_native()
@@ -336,7 +338,7 @@ class Launch:
     def _preparing(self, place, request_id):
         """A mark "preparing": finish the mark, prepare again or stop."""
         if place != "dir":
-            raise self._stop("the prefix is being prepared but its request place is missing; request it again with the tool",
+            raise self._stop("the prefix is being prepared but its request place is missing",
                              "partial-without-request")
         self._open_place()
         result, result_state = self._read_result()
@@ -348,7 +350,7 @@ class Launch:
                 self.note("the preparation had finished; mark set to done")
                 return None
             if prefix == "absent":
-                raise self._stop("the preparation finished but the prefix is gone; prepare it again with the tool",
+                raise self._stop("the preparation finished but the prefix is gone",
                                  "prepared-without-prefix")
             raise self._stop("the prefix cannot be checked (" + prefix + ")", "prefix-unknown")
         request, problem = self._read_request()
@@ -364,11 +366,14 @@ class Launch:
             raise self._stop("another runtime used the unfinished prefix (" + "; ".join(traces) + "); nothing is removed",
                              "partial-used")
         self._require_launch_id()
-        if self._exe_inside():
+        inside = self._exe_inside()
+        if inside == "unknown":
+            raise self._stop("the game's program is not given as an absolute path; nothing is removed", "partial-exe-unknown")
+        if inside:
             raise self._stop("the game's program is inside its compatdata folder; nothing is removed", "partial-exe-inside")
         if result_state == "ok" and launch.result_proton(result) != own_version(self.here):
-            raise self._stop("another version of the preparation Proton made the unfinished prefix; request it again "
-                             "with the tool", "partial-other-version")
+            raise self._stop("another version of the preparation Proton made the unfinished prefix; nothing is removed",
+                             "partial-other-version")
         self._require_native()
         processes, unreadable = self.observer.snapshot(os.path.realpath(os.path.join(self.compatdata, "pfx")),
                                                        loaders=self.observer.loader_identities(self.env))
@@ -388,13 +393,13 @@ class Launch:
         return "claimed"
 
     def _exe_inside(self):
-        """The launch's program is inside the compatdata folder, or that cannot be told."""
+        """True when the launch's program is inside the compatdata folder, "unknown" when that cannot be told."""
         if type(self.exe) is not str or not os.path.isabs(self.exe):
-            return True
+            return "unknown"
         try:
             exe, base = os.path.realpath(self.exe), os.path.realpath(self.compatdata)
         except (OSError, ValueError):
-            return True
+            return "unknown"
         return exe == base or exe.startswith(base.rstrip("/") + "/")
 
     def _place_mark(self):
@@ -620,10 +625,7 @@ class Preparation:
         self.loaders = self.observer.loader_identities(self.env)
 
     def run(self):
-        import preparation_vc_record as vc
         template = self.owner.template
-        # Right after the prefix is made, before any Wine of the preparation (design 6.5 step 2).
-        initial = vc.capture_initial(self.compatdata, template["tail_sha256"])
         detail = self.record.begin("asset")
         copies = self.stage_asset(detail)
         self.record.end()
@@ -633,7 +635,7 @@ class Preparation:
             self.record.end()
         detail = self.record.begin("vc-record")
         detail.update(template["detail"])
-        self.stage_vc_record(initial, detail)
+        self.stage_vc_record(detail)
         self.record.end()
         detail = self.record.begin("installer")
         self.stage_installer(copies["softdenchi-runtime"], detail)
@@ -800,14 +802,16 @@ class Preparation:
 
     # -- VC++ record (design 6.5) -------------------------------------------------------------------
 
-    def stage_vc_record(self, initial, detail):
+    def stage_vc_record(self, detail):
+        """The prefix is this launch's copy of the template and no Wine has run in it yet: it is judged
+        against the template itself (evaluate_fresh), which takes the template's own block followed by
+        DroidDeck's appended one. reg.exe makes Wine write the registry back once (design 6.5)."""
         import preparation_vc_record as vc
         template = self.owner.template
         registry = os.path.join(self.compatdata, "pfx", "system.reg")
         try:
             scan = vc.scan_file(registry)
-            decision = vc.evaluate(scan, vc.mfc140(self.compatdata), template["template"], initial,
-                                   template["tail_sha256"], template["original"])
+            decision = vc.evaluate_fresh(scan, vc.mfc140(self.compatdata), template["template"], template["original"])
         except (OSError, vc.Invalid) as exc:
             raise Stop("the VC++ record cannot be read (" + type(exc).__name__ + ")", "vc-record") from exc
         detail.update(decision=decision["state"], values=decision.get("values"))
@@ -977,14 +981,23 @@ def before_session(verb, env, compatdata, exe, lib_dir, prefix_version, default_
     init_session, or None (go on). Raises Stop."""
     state = Launch(verb, env, compatdata, exe, lib_dir, prefix_version, default_pfx_dir, log)
     try:
-        if state.decide() != "claimed":
-            state.close()
-            return None
         try:
+            if state.decide() != "claimed":
+                state.close()
+                return None
             state.read_template()
-        except Stop as exc:
+        except OSError as exc:
+            # An input/output error while deciding (no space, a name of another type in the place): nothing more
+            # is removed; the reason is kept where the tool reads it.
+            reason = "unexpected " + type(exc).__name__ + (" (" + exc.strerror + ")" if exc.strerror else "")
+            if state.record is None:
+                raise state._stop(reason, "unexpected") from exc
+            raise Stop(reason, "unexpected") from exc
+    except Stop as exc:
+        if state.record is not None:
             state.record.fail(str(exc))
-            raise
+        state.close()
+        raise
     except BaseException:
         state.close()
         raise

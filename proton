@@ -3217,7 +3217,7 @@ if __name__ == "__main__":
         g_session.init_session(sys.argv[1] != "runinprefix")
     except BaseException as exc:
         if softdenchi_prep_launch is not None:
-            softdenchi_prep_launch.fail("the prefix could not be made: " + type(exc).__name__)
+            softdenchi_prep_launch.fail(("the prefix could not be made: " + type(exc).__name__ + ": " + str(exc))[:300])
         raise
 
     if sys.argv[1] == "runinprefix":

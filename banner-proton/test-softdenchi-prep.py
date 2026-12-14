@@ -396,6 +396,32 @@ class DecisionTests(Base):
         self.assertEqual(tree(target), before)
         self.assertEqual(self.stopped_code(place), "compatdata-link")
 
+    def test_a_trailing_slash_does_not_follow_a_linked_compatdata(self):
+        target = self.root / "elsewhere"
+        target.mkdir()
+        self.mark(target, "preparing")
+        (target / "pfx/drive_c").mkdir(parents=True)
+        link = self.compat_root / str(GAME)
+        link.symlink_to(target)
+        self.request(link)
+        before = tree(target)
+        with self.assertRaises(prep.Stop) as caught:
+            self.decide(str(link) + "/")
+        self.assertEqual(caught.exception.code, "compatdata-link")
+        self.assertEqual(tree(target), before)
+
+    def test_an_input_output_error_keeps_its_reason(self):
+        compat = self.compat()
+        place = self.request(compat)
+        (place / launch.ATTEMPTS).write_text("not a folder")
+        self.result(place, "failed", request_id="b" * 32)
+        with mock.patch.object(prep, "HERE", str(self.proton)), self.assertRaises(prep.Stop) as caught:
+            prep.before_session("waitforexitandrun", env_for(home=str(self.home)), str(compat),
+                                str(self.root / "games/game.exe"), self.lib_dir, PREFIX_VERSION,
+                                str(self.proton / "files/share/default_pfx_arm64") + "/", lambda text: None)
+        self.assertEqual(caught.exception.code, "unexpected")
+        self.assertEqual(self.stopped_code(place), "unexpected")
+
     def test_an_unreadable_mark(self):
         compat = self.compat()
         (compat / launch.MARK).write_text("something else\n")
@@ -541,7 +567,8 @@ class PreparingTests(Base):
     def test_the_game_inside_compatdata(self):
         compat, _ = self.partial()
         self.assert_kept(compat, "partial-exe-inside", exe=str(compat / "pfx/drive_c/game/game.exe"))
-        self.assert_kept(compat, "partial-exe-inside", exe="C:\\game\\game.exe")
+        self.assert_kept(compat, "partial-exe-unknown", exe="C:\\game\\game.exe")
+        self.assert_kept(compat, "partial-exe-unknown", exe="game.exe")
 
     def test_a_previous_version_made_it(self):
         for proton in ("11-12.8-softdenchi-r9", None):
@@ -579,14 +606,16 @@ class PreparingTests(Base):
 
 
 class FakeWine:
-    """A wine and a wineserver that only write what they were given."""
+    """A wine and a wineserver that only write what they were given. With ``rewrite`` (source, target),
+    a cmd.exe run (reg.exe) replaces target with source, as Wine writes the registry back once."""
 
-    def __init__(self, root):
+    def __init__(self, root, rewrite=None):
         self.log = root / "wine-calls"
         self.wine = root / "wine"
         self.wineserver = root / "wineserver"
-        for path in (self.wine, self.wineserver):
-            path.write_text(f"#!/bin/sh\necho \"$0 $*\" >> '{self.log}'\nexit 0\n")
+        extra = f"[ \"$1\" = cmd.exe ] && cp '{rewrite[0]}' '{rewrite[1]}'\n" if rewrite else ""
+        for path, body in ((self.wine, extra), (self.wineserver, "")):
+            path.write_text(f"#!/bin/sh\necho \"$0 $*\" >> '{self.log}'\n{body}exit 0\n")
             path.chmod(0o755)
 
     def calls(self):
@@ -677,6 +706,32 @@ class StageTests(Base):
                                 str(self.proton / "files/share/default_pfx_arm64") + "/", lambda text: None)
         self.assertEqual(caught.exception.code, "template")
         self.assertEqual(json.loads((self.place() / launch.RESULT).read_text())["state"], "failed")
+
+    def test_droiddecks_appended_vc_record_is_released(self):
+        import preparation_vc_record as vc
+
+        def key(ident, minor, build, version):
+            path = vc.KEYS[ident].replace("\\", "\\\\")
+            return (f"[{path}] 1795176401\n#time=1dc5a4b2c3d4e5f\n\"Bld\"=dword:{build:08x}\n\"Installed\"=dword:00000001\n"
+                    f"\"Major\"=dword:0000000e\n\"Minor\"=dword:{minor:08x}\n\"Rbld\"=dword:00000000\n"
+                    f"\"Version\"=\"{version}\"\n")
+        own = ("native-arm64", "native-x64", "wow-x64", "wow-x86")
+        archive = "WINE REGISTRY Version 2\n" + "".join(key(ident, 42, 34433, "14.42.34433.0") for ident in own)
+        registry = self.proton / "files/share/default_pfx_arm64/system.reg"
+        registry.write_text(archive)
+        prep.record_template(str(self.proton / "files/share"), str(self.proton / prep.TEMPLATE_FILE))
+        # DroidDeck appends to the template at a Steam start (droiddeck-seed-redists).
+        with open(registry, "a") as stream:
+            stream.write("\n" + "\n".join(key(ident, 51, 36247, "v14.51.36247.00") for ident in vc.KEYS))
+        after = self.root / "after.reg"
+        after.write_text(archive)
+        compat = self.compat()
+        self.fake = FakeWine(self.root, rewrite=(after, compat / "pfx/system.reg"))
+        place, _, returned = self.run_launch(compat)
+        self.assertEqual(returned, "game")
+        stage = next(item for item in json.loads((place / launch.RESULT).read_text())["stages"] if item["name"] == "vc-record")
+        self.assertEqual((stage["detail"]["decision"], stage["detail"]["verified"]), ("release", True))
+        self.assertTrue(any(" cmd.exe /d /c " in call for call in self.fake.calls()))
 
     def test_an_appended_template_tail_is_read(self):
         compat = self.compat()

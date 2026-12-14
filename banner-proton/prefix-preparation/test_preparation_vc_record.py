@@ -695,5 +695,70 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(vc.mfc140(Path(root))["syswow64"], "native")
 
 
+class FreshCopyTests(unittest.TestCase):
+    """evaluate_fresh: a prefix the preparation Proton copied from its template in this launch."""
+
+    def template_file(self, archive, tail):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        path = Path(root.name) / "system.reg"
+        head = (HEADER + archive).encode()
+        path.write_bytes(head + tail.encode())
+        size, sha = len(head), hashlib.sha256(head).hexdigest()
+        original = vc.read_template_original(path, size, sha)
+        found = vc.read_template(path, size, hashlib.sha256(tail.encode()).hexdigest()) if tail else None
+        return found, original
+
+    ARCHIVE = "".join(wine_original(ident) for ident in ORIGINAL_KEYS)
+    TAIL = "\n" + block()
+
+    def test_the_template_block_then_droiddecks_is_released(self):
+        found, original = self.template_file(self.ARCHIVE, self.TAIL)
+        decision = vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), NO_MFC, found, original)
+        self.assertEqual(decision["state"], "release", decision)
+        plan = decision["keys"]
+        self.assertEqual(set(plan), set(vc.KEYS))
+        for ident in ORIGINAL_KEYS:
+            self.assertEqual({name: tuple(value) for name, value in plan[ident]["restore"].items()}, WINE_ORIGINAL)
+            self.assertFalse(plan[ident]["delete_key"])
+        for ident in set(vc.KEYS) - set(ORIGINAL_KEYS):
+            self.assertEqual((plan[ident]["restore"], plan[ident]["delete_key"]), ({}, True))
+        # Wine writes each key once after reg.exe: the template's own values, the two added keys gone.
+        self.assertIsNone(vc.verify(plan, scan(self.ARCHIVE)))
+        self.assertEqual(vc.verify(plan, scan(self.ARCHIVE + self.TAIL)), "values-remain")
+        self.assertIn("cmd.exe", vc.command(plan))
+
+    def test_nothing_appended_keeps_the_template_values(self):
+        found, original = self.template_file(self.ARCHIVE, "")
+        self.assertIsNone(found)
+        self.assertEqual(vc.evaluate_fresh(scan(self.ARCHIVE), NO_MFC, None, original)["state"], "template-original")
+
+    def test_absent_and_mfc140(self):
+        found, original = self.template_file(self.ARCHIVE, self.TAIL)
+        self.assertEqual(vc.evaluate_fresh(scan("[Software\\\\Wine] 1\n"), NO_MFC, found, original)["state"], "absent")
+        mfc = {"syswow64": "present", "system32": "absent"}
+        self.assertEqual(vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), mfc, found, original)["state"],
+                         "kept-vc-present")
+
+    def test_anything_but_the_copy_stops(self):
+        found, original = self.template_file(self.ARCHIVE, self.TAIL)
+        cases = {
+            "values-differ": self.ARCHIVE + "\n" + block(version="v14.51.0.00"),
+            "registry-shape": self.ARCHIVE + self.TAIL + runtimes("wow-x86"),
+        }
+        for reason, text in cases.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(vc.evaluate_fresh(scan(text), NO_MFC, found, original),
+                                 {"state": "failed", "reason": reason, "retryable": False, "values": 36})
+        decision = vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), NO_MFC, Invalid("template tail changed"), original)
+        self.assertEqual((decision["state"], decision["reason"]), ("failed", "template-mismatch"))
+        decision = vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), NO_MFC, found, OSError("gone"))
+        self.assertEqual(decision["reason"], "template-unreadable:OSError")
+        uninstall = ("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\x] 1\n"
+                     '"DisplayName"="Microsoft Visual C++ 2015-2022 Redistributable (x86)"\n')
+        self.assertEqual(vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL + uninstall), NO_MFC, found, original)["reason"],
+                         "vc-registered-without-mfc140")
+
+
 if __name__ == "__main__":
     unittest.main()
