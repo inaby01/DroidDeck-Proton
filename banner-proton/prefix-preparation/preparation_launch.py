@@ -237,8 +237,8 @@ def prefix_state(compatdata_fd, found=None):
     "absent" (no pfx), "takeable" (a pfx holding nothing but drive_c/windows/..., which DroidDeck
     puts before Proton for Windows components), "present" (pfx/system.reg is there), "occupied"
     (no system.reg, other content), "link" (pfx, drive_c or windows is a link, or below windows
-    there is a link to a folder or one whose target cannot be told: Proton's copy_pfx would write
-    through it), "other" (pfx is not a folder) or "unknown" (it could not be read). For a link below
+    there is a link to anything but a regular file, or one whose target cannot be told: Proton's
+    copy_pfx would write through a link to a folder), "other" (pfx is not a folder) or "unknown" (it could not be read). For a link below
     windows, its path from pfx is appended to ``found`` (a list) when one is given."""
     try:
         kind = _kind(compatdata_fd, "pfx")

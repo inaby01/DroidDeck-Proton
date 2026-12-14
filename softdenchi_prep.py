@@ -585,6 +585,9 @@ class Launch:
             raise
         except Exception as exc:
             self._failed(type(exc).__name__ + ": " + str(exc))
+            if self.record.data["state"] == "done":
+                raise Stop("the preparation is done but its mark could not be set (" + type(exc).__name__ + ": " +
+                           str(exc)[:200] + "); the next launch sets it", "unexpected") from exc
             raise Stop("unexpected " + type(exc).__name__ + " (see result.json)", "unexpected") from exc
         after = self.request["after"]
         seconds = time.time() - self.record.data["started_at"]

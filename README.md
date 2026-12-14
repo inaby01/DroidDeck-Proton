@@ -473,7 +473,7 @@ each stage; the mark becomes `done` last, and a `done` prefix starts without rea
 The request's `after` starts the game in the same launch (`game`) or ends it with status 0 (`exit`).
 A launch without a mark and without a place reads nothing more, so prefixes the tool prepared before
 are not affected. A request is taken only when the prefix is not there yet or holds nothing but
-`drive_c/windows/...` without links to folders below it. After a stopped preparation the next launch
+`drive_c/windows/...` whose links below it all lead to regular files. After a stopped preparation the next launch
 removes that unfinished prefix (`pfx`, `version`, `config_info`, `tracked_files`; links are never
 followed) and prepares again, but only when the mark and a valid request name the same request, no
 result of that request says `done`, a readable result names this version, the launch's registration

@@ -720,6 +720,8 @@ class StageTests(Base):
         with mock.patch.object(prep.Launch, "_write_mark", failing), self.assertRaises(prep.Stop) as caught:
             self.run_launch(compat)
         self.assertEqual(caught.exception.code, "unexpected")
+        self.assertIn("No space left on device", str(caught.exception))
+        self.assertIn("the next launch sets it", str(caught.exception))
         place = self.place()
         self.assertEqual(json.loads((place / launch.RESULT).read_text())["state"], "done")
         self.assertEqual((compat / launch.MARK).read_bytes(), launch.mark_bytes("a" * 32, "preparing"))
