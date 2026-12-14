@@ -72,7 +72,8 @@ for test in \
     /input/prefix-preparation/test_preparation_native_backup.py \
     /input/banner-proton/test-softdenchi-install.py \
     /input/banner-proton/test-softdenchi-observer.py \
-    /input/banner-proton/test-softdenchi-sid.py; do
+    /input/banner-proton/test-softdenchi-sid.py \
+    /input/banner-proton/test-softdenchi-prep.py; do
     printf '\nRunning %s\n' "$test"
     /usr/bin/python3 -I -B "$test"
 done

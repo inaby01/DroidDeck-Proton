@@ -276,7 +276,7 @@ class ProtonCallTests(unittest.TestCase):
     def test_main_order(self):
         main = next(node for node in self.tree.body if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test))
         calls = self.calls(main.body)
-        check = calls.index("softdenchi_sid_step('before-session')")
+        check = calls.index("softdenchi_sid_step('before-session', softdenchi_prep_launch)")
         self.assertLess(check, calls.index("g_session.init_session(sys.argv[1] != 'runinprefix')"))
         write = calls.index("softdenchi_sid_step('before-prefix-write')")
         self.assertGreater(write, calls.index("g_session.init_session(sys.argv[1] != 'runinprefix')"))

@@ -1773,6 +1773,8 @@ endif
 ifneq ($(findstring aarch64,$(unix_ARCHS)),)
 	python3 $(SRCDIR)/default_pfx.py $(abspath $(DIST_PREFIX_ARM64)) $(abspath $(DST_DIR)) 1
 endif
+# The preparation Proton tells its template's own part from what DroidDeck appends later (softdenchi_prep.py).
+	python3 $(SRCDIR)/softdenchi_prep.py --record-template $(abspath $(DST_DIR)/share) $(abspath $(DST_BASE))/softdenchi_template.json
 
 all-dist: default_pfx
 
@@ -1884,6 +1886,24 @@ $(SOFTDENCHI_SID_TARGET): $(addprefix $(SRCDIR)/,softdenchi_sid.py)
 SOFTDENCHI_SID_SUPPORT_TARGET := $(addprefix $(DST_BASE)/,softdenchi_user_sid_support)
 $(SOFTDENCHI_SID_SUPPORT_TARGET): $(addprefix $(SRCDIR)/,softdenchi_user_sid_support)
 
+SOFTDENCHI_PREP_TARGET := $(addprefix $(DST_BASE)/,softdenchi_prep.py)
+$(SOFTDENCHI_PREP_TARGET): $(addprefix $(SRCDIR)/,softdenchi_prep.py)
+
+# The version name results of the launch preparation carry (the tool names the slot after it).
+SOFTDENCHI_PREP_VERSION_TARGET := $(addprefix $(DST_BASE)/,softdenchi_prep_version)
+$(SOFTDENCHI_PREP_VERSION_TARGET): $(SRCDIR)/banner-proton/VERSION | $(DST_DIR)
+	cp $< $@
+
+# The prefix preparation tool's modules the launch preparation reads with (the same source on both sides).
+SOFTDENCHI_PREP_MODULES := preparation_common preparation_assets preparation_softdenchi_recipe \
+                           preparation_dependency_state preparation_vc_record preparation_prefix_dll_state \
+                           preparation_launch
+SOFTDENCHI_PREP_MODULE_TARGETS := $(addprefix $(DST_BASE)/,$(addsuffix .py,$(SOFTDENCHI_PREP_MODULES)))
+$(SOFTDENCHI_PREP_MODULE_TARGETS): $(DST_BASE)/%.py: $(SRCDIR)/banner-proton/prefix-preparation/%.py | $(DST_DIR)
+	cp -a $< $@
+
+all-dist: $(SOFTDENCHI_PREP_VERSION_TARGET) $(SOFTDENCHI_PREP_MODULE_TARGETS)
+
 PROTON_PY_TARGET := $(addprefix $(DST_BASE)/,proton)
 $(PROTON_PY_TARGET): $(addprefix $(SRCDIR)/,proton)
 
@@ -1895,7 +1915,7 @@ $(USER_SETTINGS_PY_TARGET): $(addprefix $(SRCDIR)/,user_settings.sample.py)
 
 DIST_COPY_TARGETS := $(FILELOCK_TARGET) $(PROTON_PY_TARGET) \
                      $(VULKAN_BINDINGS_TARGET) $(UTILITIES_TARGET) $(SOFTDENCHI_OBSERVER_TARGET) \
-                     $(SOFTDENCHI_SID_TARGET) $(SOFTDENCHI_SID_SUPPORT_TARGET) \
+                     $(SOFTDENCHI_SID_TARGET) $(SOFTDENCHI_SID_SUPPORT_TARGET) $(SOFTDENCHI_PREP_TARGET) \
                      $(PROTON37_TRACKED_FILES_TARGET) $(USER_SETTINGS_PY_TARGET)
 
 ifeq ($(ENABLE_WOW64),1)

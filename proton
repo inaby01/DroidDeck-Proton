@@ -47,6 +47,7 @@ import protonfixes
 #and edit it if needed.
 import utilities
 import softdenchi_sid
+import softdenchi_prep
 
 # Keep Valve's prefix version so upstream Proton and its prefix migrations
 # understand prefixes we write. The GE build is logged separately (see
@@ -256,9 +257,10 @@ def append_to_env_str(env, variable, append_str, separator):
     else:
         env[variable] = env[variable] + separator + append_str
 
-def softdenchi_sid_step(step):
+def softdenchi_sid_step(step, prep=None):
     """Keep the prefix's user SID when DroidDeck runs games without proot (softdenchi_sid.py).
-    Stops the launch, before Wine starts, rather than let Wine use another SID."""
+    Stops the launch, before Wine starts, rather than let Wine use another SID. ``prep`` is the
+    preparation this launch took (softdenchi_prep), which then records why it stopped."""
     verb = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         if step == "before-session":
@@ -267,9 +269,37 @@ def softdenchi_sid_step(step):
             done = softdenchi_sid.before_prefix_write(g_compatdata.prefix_dir, g_session.env, verb)
     except softdenchi_sid.Stop as exc:
         log("SoftDenchi user SID: " + str(exc) + "; not starting Wine")
+        if prep is not None:
+            prep.fail("SoftDenchi user SID: " + str(exc))
         sys.exit(1)
     if done:
         log("SoftDenchi user SID: " + softdenchi_sid.MARKER + " " + done)
+
+
+def softdenchi_prep_before():
+    """Before the SID step and before the prefix is made: whether this launch prepares a new prefix
+    for SoftDenchi (a request written by the prefix preparation tool, softdenchi_prep.py). Removes a
+    stopped preparation's own unfinished prefix first. Stops the launch when the state is unclear."""
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        return softdenchi_prep.before_session(verb, g_session.env, os.environ["STEAM_COMPAT_DATA_PATH"],
+                                              sys.argv[2] if len(sys.argv) > 2 else "", g_proton.lib_dir,
+                                              CURRENT_PREFIX_VERSION, g_proton.default_pfx_dir, log)
+    except softdenchi_prep.Stop as exc:
+        log("SoftDenchi preparation: " + str(exc) + "; not starting the game (see bash status.sh)")
+        sys.exit(1)
+
+
+def softdenchi_prep_after(prep):
+    """After the prefix is made, before protonfixes and the observer: the preparation's stages.
+    Returns nothing when the game is to start; ends the launch otherwise."""
+    try:
+        after = prep.prepare(g_session.env, g_compatdata.prefix_dir, g_proton.wine_bin, g_proton.wineserver_bin)
+    except softdenchi_prep.Stop as exc:
+        log("SoftDenchi preparation: " + str(exc) + "; not starting the game (see bash status.sh)")
+        sys.exit(1)
+    if after == "exit":
+        sys.exit(0)
 
 
 def log(msg):
@@ -3177,13 +3207,25 @@ if __name__ == "__main__":
     if g_proton.missing_default_prefix():
         g_proton.make_default_prefix()
 
-    softdenchi_sid_step("before-session")
+    # Before the SID step: a redo removes the unfinished prefix here, and a request is taken before
+    # the prefix is made (a launch stopped while it is made comes back to a redo).
+    softdenchi_prep_launch = softdenchi_prep_before()
 
-    g_session.init_session(sys.argv[1] != "runinprefix")
+    softdenchi_sid_step("before-session", softdenchi_prep_launch)
+
+    try:
+        g_session.init_session(sys.argv[1] != "runinprefix")
+    except BaseException as exc:
+        if softdenchi_prep_launch is not None:
+            softdenchi_prep_launch.fail("the prefix could not be made: " + type(exc).__name__)
+        raise
 
     if sys.argv[1] == "runinprefix":
         # runinprefix never runs setup_prefix; Wine is its first write to the prefix.
         softdenchi_sid_step("before-prefix-write")
+
+    if softdenchi_prep_launch is not None:
+        softdenchi_prep_after(softdenchi_prep_launch)
 
     # protonfixes execution
     protonfixes.setup(g_session.env, "PATH", ld_path_var, prepend_to_env_str)

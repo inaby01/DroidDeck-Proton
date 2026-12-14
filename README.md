@@ -457,6 +457,31 @@ valid SID file nor a `pfx/.softdenchi-created-without-proot` marker for the curr
 `/etc/machine-id`; it puts that marker in a prefix it is about to create without proot, and a launch
 under proot removes it.
 
+The launch preparation (`softdenchi_prep.py`, called by `proton` before the SID check and again right
+after the prefix is made, before protonfixes and the observer) prepares a new prefix inside
+DroidDeck's ordinary launch when the prefix preparation tool left a request for that game in
+`~/.local/state/droiddeck-prefix-preparation/launch/<ID>/` (`<ID>`: the compatdata folder's number
+modulo 2^32). It takes the request before the prefix is made and puts `.softdenchi-prepared-by`
+(`<request id> preparing`) into the compatdata folder, then checks each asset copy against the
+table fixed in `preparation_launch.py` (never against values in the request), puts `mfc42.dll` into
+`syswow64` with `O_EXCL`, releases DroidDeck's VC++ "installed" record inherited from the template
+(the template's own part is told by its size and SHA-256 recorded at build time in
+`softdenchi_template.json`), runs the SoftDenchi runtime installer with its silent arguments, sends
+SIGTERM through a pidfd to the SdProxy processes carrying this preparation's own launch value, and
+checks the prefix offline with the tool's inspection. `result.json` in the request's place records
+each stage; the mark becomes `done` last, and a `done` prefix starts without reading the request.
+The request's `after` starts the game in the same launch (`game`) or ends it with status 0 (`exit`).
+A launch without a mark and without a place reads nothing more, so prefixes the tool prepared before
+are not affected. After a stopped preparation the next launch removes that unfinished prefix (`pfx`,
+`version`, `config_info`, `tracked_files`; links are never followed) and prepares again, but only
+when the mark, the request and the result name the same request, this version made it, the launch's
+registration ID is the folder's, the program is not inside the folder, no Wine of the prefix runs and
+no other runtime used it (another Proton's `config_info` library line or `version`, or
+`pfx/.droiddeck-bionic`). Anything else stops the launch with status 1, removes nothing and writes
+the reason to `stopped.json` and the session log. The preparation runs only without proot under
+DroidDeck's handoff (`DDNATV_ROOT`, `DD_SPAWN`, `DD_HANDOFF`). The tool's reading modules it uses are
+shipped beside `proton`, from the same source, with `softdenchi_prep_version` (the build's name).
+
 Observation records (schema 6; 6 adds `launch_match` and an origin's `basis`) carry wall-clock time and go to stderr (DroidDeck's session log),
 and also to Proton's log when `PROTON_LOG=1` is set. The final `stop` record adds when the Wine
 launcher returned and the last completed process observation (bounded in size), so the time from
@@ -467,8 +492,8 @@ Proton's debug log stays off in the preparation slot. To collect it for one game
 `PROTON_LOG=1` to that game's environment in DroidDeck; variables from the environment take
 precedence over the slot's `user_settings.py`.
 
-Builds are named `<upstream version>-softdenchi-r<N>` (`r1` is the first operational build of that
-upstream version). `banner-proton/install-softdenchi.py` only renders the slot files for the
+Builds are named `<upstream version>-softdenchi-r<N>`. `N` counts on across upstream versions
+(r1 to r3 were built on 11-12.8, r4 on 11-14.8). `banner-proton/install-softdenchi.py` only renders the slot files for the
 preparation tool (`render_installation`); it installs nothing itself. The earlier manual installer
 and selection helpers were removed in prefix preparation 1.0.0.
 
@@ -480,8 +505,9 @@ are independent of the Proton build.
 Keep configuration backups and diagnostic reports local. Per-game scripts, device-specific test
 reports and prefix-preparation design documents are not distributed in this branch.
 
-The build workflows pin GitHub's checkout, cache and artifact actions to full commit SHAs using
-their Node 24 versions. They run on GitHub-hosted `ubuntu-24.04-arm` runners; self-hosted runners
+The aarch64 build workflows pin GitHub's checkout, cache and artifact actions to full commit SHAs
+using their Node 24 versions. The x86_64 workflows taken from upstream pin the v4 actions they name
+to full commit SHAs and are not run for this fork. They run on GitHub-hosted `ubuntu-24.04-arm` runners; self-hosted runners
 would need their own compatibility check. Checkout credentials are not persisted, ordinary jobs
 have read-only contents access, and release publication defaults to off. The release job retains
 its explicit publish input and main-branch guard. Builds are started manually; pushing the

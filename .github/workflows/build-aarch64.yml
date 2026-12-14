@@ -433,9 +433,14 @@ jobs:
           NAME="${{ needs.meta.outputs.build_name }}"
           DIR="${{ needs.meta.outputs.display_name }}"
           tar -C x -xzf new/$NAME.tar.gz "$DIR/softdenchi_observer.py" "$DIR/proton" "$DIR/softdenchi_sid.py" \
-            "$DIR/softdenchi_user_sid_support"
+            "$DIR/softdenchi_user_sid_support" "$DIR/softdenchi_prep.py" "$DIR/softdenchi_prep_version" \
+            "$DIR/softdenchi_template.json" --wildcards "$DIR/preparation_*.py"
           python3 -I banner-proton/test-softdenchi-observer.py "x/$DIR"
           python3 -I banner-proton/test-softdenchi-sid.py "x/$DIR"
+          # The launch preparation (softdenchi_prep.py) and the tool's modules it reads with.
+          python3 -I banner-proton/test-softdenchi-prep.py "x/$DIR"
+          [ "$(cat "x/$DIR/softdenchi_prep_version")" = "$(cat banner-proton/VERSION)" ] || { echo "softdenchi_prep_version differs"; exit 1; }
+          for m in "x/$DIR"/preparation_*.py; do cmp "$m" "banner-proton/prefix-preparation/$(basename "$m")"; done
           [ "$(cat "x/$DIR/softdenchi_user_sid_support")" = 1 ] || { echo "softdenchi_user_sid_support is not \"1\""; exit 1; }
       - name: Build info
         run: |
