@@ -20,7 +20,6 @@ from preparation_assets import (
     source_path,
     validate_manifest,
 )
-from preparation_binding import validate_binding_record
 from preparation_common import (
     MAX_JSON,
     VERSION,
@@ -33,7 +32,6 @@ from preparation_common import (
     require,
     safe_path,
 )
-from preparation_tool_writer import validate_installation_record
 
 MAX_OBJECTS = 4096
 MARKER = {"schema_version": 1, "application": "droiddeck-prefix-preparation"}
@@ -374,7 +372,7 @@ class PrivateStore:
 
     def retire_large(self, directory, name, destination, expected_hash, limit):
         """Move one large record to retired/<destination>/<directory>/ when it still holds the bytes
-        ``expected_hash`` names (recovery.sh 10). Never deletes or replaces."""
+        ``expected_hash`` names (recovery.sh 3). Never deletes or replaces."""
         self._guard()
         require(COMPONENT.fullmatch(name) and not name.startswith("tmp-"), "invalid record filename")
         found = self.read_large(directory, name, limit)
@@ -518,93 +516,3 @@ class PrivateStore:
                     os.fsync(fd)
         self.verify_asset(spec)
         return {"action": "created", "measured": measured}
-
-    def inventory(self):
-        """Read-only bounded inventory. Incomplete objects remain visible, never deleted."""
-        result = {"assets": [], "bindings": [], "installations": [], "dependency_installs": [], "game_prefixes": [], "prefix_dlls": [], "backups": [], "temporary_records": []}
-        for directory in ("assets", "bindings", "installations", "dependency-installs", "game-prefixes",
-                          "prefix-dlls", "backups"):
-            try:
-                with self.directory((directory,)) as fd:
-                    names = self._names(fd)
-            except FileNotFoundError:
-                continue
-            for name in sorted(names):
-                require(COMPONENT.fullmatch(name), "unknown managed object name")
-                if directory == "backups":
-                    try:
-                        with self.directory(("backups", name)) as fd:
-                            files = self._names(fd)
-                            require(all(COMPONENT.fullmatch(item) for item in files), "invalid backup name")
-                        result["backups"].append({"backup_id": name, "files": sorted(files), "contents": "private"})
-                    except (OSError, Invalid):
-                        result["backups"].append({"object": name, "status": "invalid"})
-                elif directory == "bindings" and not name.startswith("tmp-"):
-                    try:
-                        record, _ = self.read_record("bindings", name)
-                        validate_binding_record(record)
-                        result["bindings"].append({"binding_id": record["binding_id"], "status": record["status"],
-                                                  "completed_files": record["completed_files"], "preparation_complete": False})
-                    except (OSError, Invalid, TypeError, KeyError):
-                        result["bindings"].append({"object": name, "status": "invalid"})
-                elif directory == "game-prefixes" and not name.startswith("tmp-"):
-                    try:
-                        from preparation_game_prefix import ID_PREFIX
-                        from preparation_game_prefix import SCOPE as GAME_SCOPE
-                        from preparation_trial import validate_trial_record
-                        record, _ = self.read_record("game-prefixes", name)
-                        validate_trial_record(record, GAME_SCOPE, ID_PREFIX)
-                        result["game_prefixes"].append({key: record[key] for key in
-                            ("trial_id", "app_id", "scope", "status", "phase", "exit_code", "preparation_complete")})
-                        result["game_prefixes"][-1]["profile_id"] = record.get("profile", {}).get("profile_id")
-                        result["game_prefixes"][-1]["reinspection_required"] = True
-                    except (OSError, Invalid, TypeError, KeyError):
-                        result["game_prefixes"].append({"object": name, "status": "invalid"})
-                elif directory == "dependency-installs" and not name.startswith("tmp-"):
-                    try:
-                        from preparation_dependency_install import (
-                            validate_install_record,
-                        )
-                        record, _ = self.read_record("dependency-installs", name)
-                        validate_install_record(record)
-                        result["dependency_installs"].append({key: record[key] for key in
-                            ("install_id", "created_ns", "app_id", "trial_id", "status", "phase", "post_state", "preparation_complete")})
-                        result["dependency_installs"][-1]["reinspection_required"] = True
-                    except (OSError, Invalid, TypeError, KeyError):
-                        result["dependency_installs"].append({"object": name, "status": "invalid"})
-                elif directory == "prefix-dlls" and not name.startswith("tmp-"):
-                    try:
-                        from preparation_prefix_dll import validate_prefix_dll_record
-                        record, _ = self.read_record("prefix-dlls", name)
-                        validate_prefix_dll_record(record)
-                        result["prefix_dlls"].append({key: record[key] for key in
-                            ("record_id", "created_ns", "app_id", "trial_id", "dependency_id", "name", "phase", "preparation_complete")})
-                        result["prefix_dlls"][-1]["reinspection_required"] = True
-                    except (OSError, Invalid, TypeError, KeyError):
-                        result["prefix_dlls"].append({"object": name, "status": "invalid"})
-                elif directory == "installations" and not name.startswith("tmp-"):
-                    try:
-                        record, _ = self.read_record("installations", name)
-                        validate_installation_record(record)
-                        result["installations"].append({key: record[key] for key in
-                            ("installation_id", "status", "phase", "published", "staging_name", "directory", "preparation_complete")})
-                        result["installations"][-1]["reinspection_required"] = True
-                    except (OSError, Invalid, TypeError, KeyError):
-                        result["installations"].append({"object": name, "status": "invalid"})
-                elif directory == "assets":
-                    try:
-                        with self.directory((directory, name)) as fd:
-                            receipt = self._read(fd, "receipt.json", missing=True)
-                            if receipt is None:
-                                status = "incomplete"
-                            else:
-                                receipt = decode(receipt)
-                                require(type(receipt) is dict and "spec" in receipt, "invalid receipt")
-                                self.verify_asset(receipt["spec"])
-                                status = "integrity-checked"
-                    except (OSError, Invalid, TypeError, KeyError):
-                        status = "invalid"
-                    result["assets"].append({"object": name, "status": status})
-                elif name.startswith("tmp-"):
-                    result["temporary_records"].append(name)
-        return result

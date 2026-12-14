@@ -34,7 +34,6 @@ from preparation_target import registrations
 # record a newer one writes.
 UPGRADE_NOTE = "このあと1.0の版は使えなくなり、1.1・1.2の版は書き込めなくなります。状態の表示も正しくないことがあります。"
 OLDER_NOTE = "このあと{0}の版は書き込めなくなり、状態の表示も正しくないことがあります。"
-DRIFT_NOTE = "このツールを作ったときとDroidDeckの中の環境が違います。確認していない状態で書き込みます。"
 _IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4.3), added to each result.
 
 
@@ -52,14 +51,6 @@ def drift_text(item):
     if item["item"] == "library" and item.get("reference_name") != item["name"]:
         text += "（束: " + (item.get("reference_name") or "なし") + "）"
     return _text(text)
-
-
-def print_drift(drift, output):
-    """Before a confirmation that writes: what differs from the bundle's reference (design: lifecycle 3.4)."""
-    if drift:
-        print(DRIFT_NOTE, file=output)
-        for item in drift:
-            print("  違い: " + drift_text(item), file=output)
 
 
 def bundle_identity(config):
@@ -84,86 +75,79 @@ def identified(config):
         _IDENTITY.pop()
 
 
-def operational_layout(config):
-    """Whether the bundle shows the operational entry first (design: operational entry 3).
-
-    Every operational step must be configured; a bundle missing one is refused (1.0.1).
-    """
-    return (type(config) is dict and bool(config.get("probe_material", False)) and config.get("initialization_trial") is True
-            and all(name in config for name in ("placement_review", "game_preparation", "dependency_installation")))
-
-
-RECOVERY_NUMBERS = {8: 5, 9: 6, 10: 4}
-
-
-def menu_ref(config, number):
-    """How guidance names an earlier menu: its place in recovery.sh (1.0.0)."""
-    return "recovery.sh の" + str(RECOVERY_NUMBERS[number]) if number in RECOVERY_NUMBERS else "recovery.sh"
+def describe_error(error, stage):
+    """Check name and reason without echoing paths or input content: only this tool's own fixed ``Invalid``
+    messages are reported verbatim; other exception texts are reduced to their class."""
+    from preparation_common import Invalid
+    result = {"check": getattr(error, "preparation_check", stage), "error_class": type(error).__name__,
+              "errno": getattr(error, "errno", None), "reason": str(error) if type(error) is Invalid else None}
+    for name in ("tree_diagnostic", "installed_tree_diagnostic"):
+        if hasattr(error, name):
+            result[name] = getattr(error, name)
+    return result
 
 
-def one_pass_ref(config):
-    """How guidance names the one-pass preparation of one game (recovery.sh 1)."""
-    return "recovery.sh の1"
+def read_payload_inventory(config, directory):
+    """The verified payload inventory from the asset folder (every member hashed)."""
+    from preparation_installation import CAPTURE
+    from preparation_payload import inspect_archive_from_folder
+    payload = config["payload"]
+    return inspect_archive_from_folder(_archive(safe_path(directory), payload), payload["sha512"], payload["root"],
+                                       capture=CAPTURE)
 
 
 def _text(value):
-    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c).startswith("C") or c in "\u2028\u2029" else c
+    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c).startswith("C") or c in "  " else c
                    for c in str(value)[:240])
 
 
+AFTER = ("game", "exit", "ask")
+
+
 def validate_selection_config(config):
-    fields(config, ("schema_version", "payload", "runtime_reference"),
-           ("probe_material", "placement_review", "initialization_trial", "dependency_installation", "game_preparation",
-            "supersedes", "diagnostics"))
-    require(type(config.get("probe_material", False)) is bool, "invalid probe menu option")
-    require(type(config.get("initialization_trial", False)) is bool, "invalid initialization trial menu option")
-    require(type(config["schema_version"]) is int and config["schema_version"] == 1, "unknown selection config")
+    """The 2.0.0 bundle (schema 2): the payload and its build review, the game profiles, the launch
+    preparation (the preparation Proton's recipe name and the first launch's form) and the runtime reference
+    (measurement only)."""
+    import preparation_launch as launch
+    fields(config, ("schema_version", "payload", "placement_review", "game_preparation", "launch_preparation",
+                    "runtime_reference"))
+    require(type(config["schema_version"]) is int and config["schema_version"] == 2, "unknown bundle schema")
     payload = config["payload"]
-    fields(payload, ("archive", "sha512", "root", "mode"), ("alternate_relative_path", "tool_slot"))
+    fields(payload, ("archive", "sha512", "root", "mode", "tool_slot"), ("alternate_relative_path",))
     name = string(payload["archive"])
-    require(re.fullmatch(r"DroidDeck-Proton-[0-9]{1,4}-[0-9]{1,4}\.[0-9]{1,4}-softdenchi-r[1-9][0-9]{0,3}-aarch64\.tar\.gz", name), "unsupported archive name")
+    require(re.fullmatch(r"DroidDeck-Proton-[0-9]{1,4}-[0-9]{1,4}\.[0-9]{1,4}-softdenchi-r[1-9][0-9]{0,3}-aarch64\.tar\.gz", name),
+            "unsupported archive name")
     require(type(payload["sha512"]) is str and re.fullmatch(r"[0-9a-f]{128}", payload["sha512"]), "expected archive checksum required")
     require(type(payload["mode"]) is str and payload["mode"] == "cleanup", "invalid installation mode")
+    require(payload["tool_slot"] == "preparation", "unknown tool slot")
     expected_root = "DroidDeck-Proton " + name.removeprefix("DroidDeck-Proton-").removesuffix("-aarch64.tar.gz")
-    require(type(payload["root"]) is str and payload["root"] == expected_root,
-            "archive root differs from filename")
+    require(type(payload["root"]) is str and payload["root"] == expected_root, "archive root differs from filename")
     if "alternate_relative_path" in payload:
         relative = string(payload["alternate_relative_path"])
         parts = relative.split("/")
         require(1 < len(parts) <= 8 and all(part and part not in (".", "..", ".env") and not part.startswith(".env.")
                 and not any(c in part for c in "\0\\\r\n") for part in parts) and parts[-1] == name, "invalid archive layout")
-    require(payload.get("tool_slot", "legacy") in ("legacy", "preparation"), "unknown tool slot")
     require(type(config["runtime_reference"]) is dict, "runtime reference required")
-    if "placement_review" in config:
-        from preparation_static_placement import validate_build_review
-        validate_build_review(config["placement_review"])
-        require(config["placement_review"]["archive_sha512"] == payload["sha512"] and payload.get("tool_slot") == "preparation",
-                "placement review must match the preparation payload")
-    if "dependency_installation" in config:
-        from preparation_dependency_install import validate_dependency_config
-        require(config.get("initialization_trial") is True and "placement_review" in config,
-                "dependency installation requires the managed trial configuration")
-        validate_dependency_config(config["dependency_installation"])
-    if "supersedes" in config:
-        # Earlier preparation slots this bundle replaces; only these move in the batch run (design: Proton update 4.2).
-        from preparation_slot_manifest import slot_name
-        superseded = config["supersedes"]
-        require(type(superseded) is list and len(superseded) <= 64 and len(set(superseded)) == len(superseded),
-                "invalid superseded slot list")
-        for name in superseded:
-            slot_name(name)
-        require(payload.get("tool_slot") == "preparation" and
-                "SoftDenchi-Prep-Proton " + expected_root.removeprefix("DroidDeck-Proton ") not in superseded,
-                "a bundle cannot supersede its own slot")
-    if "diagnostics" in config:
-        # Explicit diagnostic mode (design: installer log): only installer_log, a strict boolean.
-        from preparation_installer_log import validate_diagnostics
-        validate_diagnostics(config["diagnostics"])
-    if "game_preparation" in config:
-        from preparation_game_prefix import validate_game_config
-        require(config.get("initialization_trial") is True and "placement_review" in config,
-                "game preparation requires the managed trial configuration")
-        validate_game_config(config["game_preparation"])
+    from preparation_static_placement import validate_build_review
+    validate_build_review(config["placement_review"])
+    require(config["placement_review"]["archive_sha512"] == payload["sha512"], "placement review must match the payload")
+    from preparation_game_prefix import validate_game_config
+    preparation = config["game_preparation"]
+    require(type(preparation) is dict and "default_profile" in preparation, "default profile required")
+    _, recipes = validate_game_config(preparation)
+    for key, recipe in recipes.items():
+        if recipe["handler"] == "prefix-dll" and recipe["status"] == "ready":
+            # The preparation Proton's table is what is checked at launch; the bundle must say the same.
+            step = launch.STEPS.get(key)
+            asset = recipe["asset"]
+            require(step is not None and (asset["filename"], asset["expected_size"], asset["expected_sha256"],
+                                          asset["pe_machine"]) == (step["filename"], step["size"], step["sha256"],
+                                                                   step["pe_machine"]),
+                    "prefix DLL differs from the preparation Proton's table")
+    launch_preparation = config["launch_preparation"]
+    fields(launch_preparation, ("recipe", "after"))
+    require(launch_preparation["recipe"] == launch.RECIPE, "the preparation Proton's recipe differs")
+    require(launch_preparation["after"] in AFTER, "invalid first launch form")
     return config
 
 
@@ -241,25 +225,6 @@ def save_selection_report(directory, report, protected_roots=()):
         os.close(fd)
 
 
-def _input_metadata(path):
-    """Inspect a selected EXE's path/FD metadata only, even after strict read refusal."""
-    try:
-        path = safe_path(path)
-        before = path.lstat()
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        try:
-            opened = os.fstat(fd)
-        finally:
-            os.close(fd)
-        def project(info):
-            return {"regular": stat.S_ISREG(info.st_mode), "link_count": info.st_nlink,
-                    "owner_matches_self": info.st_uid == os.getuid(), "mode": format(stat.S_IMODE(info.st_mode), "04o")}
-        return {"status": "metadata-read", "path": project(before), "fd": project(opened),
-                "same_inode": (before.st_dev, before.st_ino) == (opened.st_dev, opened.st_ino)}
-    except (OSError, ValueError) as error:
-        return {"status": "unavailable", "error_class": type(error).__name__, "errno": getattr(error, "errno", None)}
-
-
 def _private_report_directory(home, protected_roots):
     home = safe_path(home)
     destination = safe_path(home / ".local/state/droiddeck-prefix-preparation/reports", home)
@@ -332,6 +297,16 @@ def save_selection_result(directory, home, report, protected_roots):
 
 
 SCRIPT_ENTRIES = ("prepare", "status", "diagnose", "recovery")
+# Every module the scripts run (each one's imports at load time come earlier).
+EMBEDDED = ("preparation_common", "preparation_assets", "preparation_vdf", "preparation_softdenchi_recipe",
+            "preparation_launch", "preparation_publication", "preparation_binding", "preparation_target",
+            "preparation_payload", "preparation_customization", "preparation_installation", "preparation_tool_writer",
+            "preparation_slot_manifest", "preparation_slot_removal", "preparation_store", "preparation_static_placement",
+            "preparation_processes", "preparation_dependency_state", "preparation_vc_record",
+            "preparation_prefix_dll_state", "preparation_game_prefix", "preparation_user_sid", "preparation_runtime",
+            "preparation_runtime_context", "preparation_slots", "preparation_redo", "preparation_launch_view",
+            "preparation_launch_write", "preparation_status", "preparation_batch", "preparation_recovery",
+            "preparation_slot_cleanup", "preparation_diagnose", "preparation_selection")
 
 
 def selection_script(config, entry="prepare"):
@@ -342,18 +317,10 @@ def selection_script(config, entry="prepare"):
     bundle is accepted (1.0.1).
     """
     require(entry in SCRIPT_ENTRIES, "unknown script entry")
-    require(operational_layout(config), "operational bundle required")
     validate_selection_config(config)
     require(len(json.dumps(config).encode()) <= MAX_REPORT, "bundle configuration too large")
     parent = Path(__file__).resolve().parent
-    names = ("preparation_common", "preparation_user_sid", "preparation_assets", "preparation_vdf", "preparation_binding", "preparation_target",
-             "preparation_payload", "preparation_runtime", "preparation_customization", "preparation_runtime_context",
-             "preparation_installation", "preparation_processes", "preparation_publication", "preparation_execution",
-             "preparation_tool_writer", "preparation_store", "preparation_identity", "preparation_slot_manifest", "preparation_slot_removal", "preparation_static_placement", "preparation_trial", "preparation_recheck", "preparation_softdenchi_recipe",
-             "preparation_dependency_state", "preparation_vc_record", "preparation_installer_log", "preparation_dependency_install", "preparation_prefix_dll_state", "preparation_prefix_dll", "preparation_game_prefix",
-             "preparation_one_pass", "preparation_proton_update", "preparation_repair", "preparation_slots", "preparation_status", "preparation_batch",
-             "preparation_update_check", "preparation_diagnose", "preparation_redo", "preparation_slot_cleanup", "preparation_native_backup",
-             "preparation_selection")
+    names = EMBEDDED
     sources = {name: read_bytes(parent / (name + ".py")).decode("utf-8") for name in names}
     installer = parent.parent / "install-softdenchi.py"
     if not installer.exists():
@@ -372,7 +339,7 @@ def selection_script(config, entry="prepare"):
             "raise SystemExit(status)\n")
     compile(code, "selection-launcher", "exec")
     delimiter = "DROIDDECK_SELECTION_" + hashlib.sha256(code.encode()).hexdigest()[:16]
-    return ("#!/bin/bash\n# Plans and explicitly confirmed dedicated operations; default planning never executes Wine.\n"
+    return ("#!/bin/bash\n# The prefix preparation tool: lists, asks once, then writes; it never starts Wine.\n"
             "if (( $# != 0 )); then echo 'この起動にはオプションは不要です。' >&2; exit 1; fi\n"
             'script_parent=.\nif [[ ${BASH_SOURCE[0]} == */* ]]; then script_parent=${BASH_SOURCE[0]%/*}; fi\n'
             'script_dir=$(CDPATH=\'\' cd -- "$script_parent" && pwd -P) || exit 1\n'

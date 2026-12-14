@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""The tool's side of the launch preparation (design 7.1-7.5, 8, 12.2): placing without the wrapper,
+requests, status.sh's rows and exits, the redo, the withdrawal, the journal and the tidying on opening.
+Synthetic archives, games and assets (the asset table is replaced by synthetic files); no Wine."""
+
+import copy
+import hashlib
+import io
+import json
+import os
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+INSTALL = runpy.run_path(str(HERE / "test_preparation_installation.py"))
+CUSTOM = INSTALL["CUSTOM"]
+GAME = INSTALL["GAME"]
+import preparation_batch as batch
+import preparation_launch as launch
+import preparation_launch_view as view_of
+import preparation_launch_write as write
+import preparation_redo as redo
+import preparation_selection as selection
+import preparation_status as status
+from preparation_common import Invalid
+from preparation_store import PrivateStore
+
+VERSION = CUSTOM["VERSION"]
+SLOT = "SoftDenchi-Prep-Proton " + VERSION
+TOOL = "SoftDenchi-Prep-Proton-" + VERSION
+KEY = "42"
+LARGE = "4294967295"
+
+
+def asset_bytes(label):
+    return GAME["pe"]() + label.encode() * 50
+
+
+INSTALLER_DATA, DLL_DATA = asset_bytes("installer"), asset_bytes("dll")
+STEPS = {"mfc42-prefix": {"filename": "mfc42.dll", "size": len(DLL_DATA), "pe_machine": "x86", "version": "1",
+                          "sha256": hashlib.sha256(DLL_DATA).hexdigest(), "destination": "syswow64"},
+         "softdenchi-runtime": {"filename": "sdrt5090_x64.exe", "size": len(INSTALLER_DATA), "pe_machine": "x86",
+                                "sha256": hashlib.sha256(INSTALLER_DATA).hexdigest(), "arguments": ["/s"]}}
+
+
+def asset_spec(data, filename, asset_id):
+    return {"asset_id": asset_id, "revision": 1, "version": "1", "purpose": "synthetic", "filename": filename,
+            "format": "pe", "pe_machine": "x86", "expected_size": len(data), "expected_sha256": hashlib.sha256(data).hexdigest(),
+            "hash_kind": "external-reference", "hash_reference": "synthetic", "source_kind": "official",
+            "source_reference": "synthetic", "acquired_on": "2026-11-19", "provenance_status": "operator-reviewed",
+            "terms_status": "personal-use-reviewed"}
+
+
+def bundle(archive, sha512, after="ask", folder_exe=None):
+    """A 2.0.0 bundle (schema 2) for a synthetic archive."""
+    profiles = [{"profile_id": "softdenchi-mfc42", "revision": 1, "title": "common", "edition": "common",
+                 "edition_status": "unconfirmed", "dependencies": ["softdenchi-runtime", "mfc42-prefix"], "exe_sha256": None},
+                {"profile_id": "no-softdenchi", "revision": 1, "title": "none", "edition": "common",
+                 "edition_status": "unconfirmed", "dependencies": [], "exe_sha256": None}]
+    recipes = [{"dependency_id": "softdenchi-runtime", "revision": 1, "handler": "softdenchi-interactive", "status": "ready",
+                "reason": "synthetic"},
+               {"dependency_id": "mfc42-prefix", "revision": 1, "handler": "prefix-dll", "status": "ready",
+                "reason": "synthetic", "destination": "syswow64", "asset": asset_spec(DLL_DATA, "mfc42.dll", "mfc42-x86")}]
+    if folder_exe is not None:
+        recipes.append({"dependency_id": "mfc42-game-folder", "revision": 1, "handler": "game-folder-file", "status": "ready",
+                        "reason": "synthetic", "file": {"name": "mfc42.dll", "size": len(DLL_DATA),
+                                                         "sha256": hashlib.sha256(DLL_DATA).hexdigest(), "pe_machine": "x86"},
+                        "required_by": {"exe_sha256": folder_exe, "import": "MFC42.DLL"}})
+        profiles.append({"profile_id": "game-one", "revision": 2, "title": "game", "edition": "x", "edition_status": "unconfirmed",
+                         "dependencies": ["softdenchi-runtime", "mfc42-game-folder"], "exe_sha256": folder_exe})
+    root = "DroidDeck-Proton " + VERSION
+    return {"schema_version": 2,
+            "payload": {"archive": archive, "sha512": sha512, "root": root, "mode": "cleanup", "tool_slot": "preparation"},
+            "placement_review": {"schema_version": 1, "basis": "github-artifact-zip-and-inner-sha512", "archive_sha512": sha512,
+                                 "source_commit": "a" * 40, "run_id": "123", "artifact_id": "456",
+                                 "artifact_zip_sha256": "b" * 64, "build_info_sha256": "c" * 64},
+            "game_preparation": {"default_profile": "softdenchi-mfc42", "profiles": profiles, "recipes": recipes},
+            "launch_preparation": {"recipe": launch.RECIPE, "after": after}, "runtime_reference": {}}
+
+
+def config_vdf(mapping):
+    entries = "".join('\t\t\t\t\t"' + key + '"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name" "' + name + '"\n\t\t\t\t\t\t"config" ""\n'
+                      '\t\t\t\t\t\t"priority" "250"\n\t\t\t\t\t}\n' for key, name in mapping.items())
+    return ('"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+            '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n' + entries + '\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n').encode()
+
+
+class LaunchFixture(unittest.TestCase):
+    after = "ask"
+
+    def setUp(self):
+        steps = patch.dict(launch.STEPS, STEPS, clear=True)
+        steps.start()
+        self.addCleanup(steps.stop)
+        self.source = CUSTOM["CustomizationTests"]()
+        self.addCleanup(self.source.doCleanups)
+        self.source.setUp()
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+        self.steam = self.home / ".local/share/Steam"
+        (self.steam / "config").mkdir(parents=True)
+        (self.steam / "steamapps/compatdata").mkdir(parents=True)
+        self.settings = self.home / ".local/share/droiddeck-compat"
+        self.settings.mkdir(parents=True)
+        (self.settings / "games.json").write_text(json.dumps({"version": 1, "games": {}}))
+        self.assets = self.source.root
+        (self.assets / "mfc42.dll").write_bytes(DLL_DATA)
+        (self.assets / "sdrt5090_x64.exe").write_bytes(INSTALLER_DATA)
+        self.games = self.root / "games"
+        self.games.mkdir()
+        self.exe = self.games / "Game.exe"
+        self.exe.write_bytes(GAME["pe"]())
+        self.other_exe = self.games / "Other.exe"
+        self.other_exe.write_bytes(GAME["pe"]() + b"other")
+        self.added = self.root / "added.json"
+        self.register()
+        self.environment = {"DD_ADDED_GAMES": str(self.added)}
+        self.config = bundle(self.source.archive.name, self.source.sha, self.after)
+        self.map({})
+
+    def register(self, extra=()):
+        entries = [{"appid": int(KEY), "exe": str(self.exe), "name": "Example"},
+                   {"appid": 77, "exe": str(self.other_exe), "name": "Unrelated"}] + list(extra)
+        self.added.write_text(json.dumps(entries))
+
+    def map(self, mapping):
+        (self.steam / "config/config.vdf").write_bytes(config_vdf(mapping))
+
+    def ctx(self, text=""):
+        return batch.Context(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                             input_stream=io.StringIO(text), output_stream=io.StringIO(), environment=self.environment,
+                             steam=self.steam, settings=self.settings, home=self.home)
+
+    def script(self, entry, text=""):
+        output = io.StringIO()
+        code, name = batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                                input_stream=io.StringIO(text), output_stream=output,
+                                                environment=self.environment, steam=self.steam, settings=self.settings,
+                                                home=self.home, entry=entry)
+        report = json.loads(Path(name).read_bytes()) if name else None
+        return code, report, output.getvalue()
+
+    # -- the device as DroidDeck and the preparation Proton leave it ----------------------------------
+
+    @property
+    def slot(self):
+        return self.steam / "compatibilitytools.d" / SLOT
+
+    def place_and_adopt(self):
+        _code, report, _ = self.script("prepare", "y\n")
+        self.assertEqual(report["placement"]["mode"], "static-preparation-tool-installed", report)
+        INSTALL["adopt"](self.slot, TOOL)
+        self.map({KEY: TOOL})
+
+    def compatdata(self, key=KEY):
+        return self.steam / "steamapps/compatdata" / key
+
+    def place(self, key=KEY):
+        return self.home / launch.PLACE_ROOT / key
+
+    def request_id(self, key=KEY):
+        return json.loads((self.place(key) / "request.json").read_bytes())["request_id"]
+
+    def prepare_started(self, key=KEY, state="started", proton=VERSION, prefix=True):
+        """What the preparation Proton leaves after taking the request and stopping part way."""
+        request_id = self.request_id(key)
+        compatdata = self.compatdata(key)
+        compatdata.mkdir(exist_ok=True)
+        (compatdata / launch.MARK).write_bytes(launch.mark_bytes(request_id, "preparing"))
+        (self.place(key) / "result.json").write_text(json.dumps(
+            {"schema": 1, "kind": launch.RESULT_KIND, "request_id": request_id, "attempt": 1, "state": state,
+             "proton": proton, "proton_lib_dir": "/lib/proton", "proton_prefix_version": "11.0-100",
+             "stage": "installer", "stages": [], "reason": None}))
+        if prefix:
+            (compatdata / "pfx/drive_c/windows").mkdir(parents=True, exist_ok=True)
+            (compatdata / "pfx/system.reg").write_text("WINE REGISTRY Version 2\n")
+            (compatdata / "pfx/.softdenchi-user-sid").write_text("S-1-5-21-1-2-10000-1000\n")
+            (compatdata / "config_info").write_text("x\ny\n/lib/proton\n")
+            (compatdata / "version").write_text("11.0-100\n")
+        return request_id
+
+    def prepared(self, key=KEY):
+        request_id = self.prepare_started(key, state="done")
+        (self.compatdata(key) / launch.MARK).write_bytes(launch.mark_bytes(request_id, "done"))
+        for spec in STEPS.values():
+            (self.place(key) / spec["filename"]).unlink()
+        return request_id
+
+    def view(self, key=KEY):
+        ctx = self.ctx()
+        _, _, games = selection.registration_catalog(self.environment)
+        found = view_of.observe(ctx, key, games[key]["title"], view_of.read_settings(self.steam, self.settings),
+                                view_of.bundle_slot(self.config))
+        found["inside"] = write.inside_of(ctx, found, games)
+        return found
+
+    def row(self, key=KEY):
+        ctx = self.ctx()
+        _, _, games = selection.registration_catalog(self.environment)
+        return status.row(ctx, self.view(key), games[key], VERSION)
+
+    def tree(self, path):
+        return {str(item.relative_to(path)): item.read_bytes() if item.is_file() and not item.is_symlink() else None
+                for item in sorted(path.rglob("*"))} if path.exists() else None
+
+
+class PlacementTests(LaunchFixture):
+    def test_prepare_places_without_the_wrapper_and_then_only_reuses(self):
+        code, report, output = self.script("prepare", "y\n")
+        self.assertEqual(code, 2)
+        self.assertIn("ラッパーは書きません", output)
+        self.assertFalse((self.slot / "droiddeck-proton-wrap").exists())
+        self.assertEqual((self.slot / "toolmanifest.vdf").read_bytes(), CUSTOM["MANIFEST"])
+        self.assertEqual(report["placement"]["installation"]["app_id"], None)
+        self.assertFalse(view_of.usable(self.steam, SLOT))
+        INSTALL["adopt"](self.slot, TOOL)
+        self.assertTrue(view_of.usable(self.steam, SLOT))
+        code, report, output = self.script("prepare", "")
+        self.assertEqual(report["status"], "nothing-to-do", output)
+        self.assertIn("置いてあり、配布物と一致", output)
+
+    def test_status_shows_placed_then_usable(self):
+        self.script("prepare", "y\n")
+        _, report, output = self.script("status")
+        (row,) = report["slots"]
+        self.assertEqual((row["directory"], row["usable"], row["placed"]), (SLOT, False, True))
+        self.assertIn("取り込み待ち", output)
+        INSTALL["adopt"](self.slot, TOOL)
+        self.map({KEY: TOOL})
+        _, report, _ = self.script("status")
+        self.assertEqual((report["slots"][0]["usable"], report["slots"][0]["pointing"]), (True, [KEY]))
+        self.assertEqual(report["bundle_slot"]["slot"], "verified")
+
+    def test_nothing_of_droiddeck_is_written(self):
+        before = {name: (self.settings / name).read_bytes() for name in ("games.json",)}
+        config = (self.steam / "config/config.vdf").read_bytes()
+        self.script("prepare", "y\n")
+        self.assertEqual(before, {name: (self.settings / name).read_bytes() for name in ("games.json",)})
+        self.assertEqual(config, (self.steam / "config/config.vdf").read_bytes())
+        self.assertFalse((self.settings / "state.json").exists())
+
+
+class RequestTests(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+
+    def test_a_new_game_is_requested_with_the_three_agreements(self):
+        _code, report, output = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done", output)
+        request = json.loads((self.place() / "request.json").read_bytes())
+        launch.check_request(request, str(self.compatdata()), view_of.same_place)
+        self.assertEqual((request["steps"], request["after"]), (["mfc42-prefix", "softdenchi-runtime"], "game"))
+        self.assertEqual(self.place().stat().st_mode & 0o777, 0o700)
+        for spec in STEPS.values():
+            self.assertEqual(view_of.asset_state(launch.open_folder(str(self.place())), spec), "ok")
+        self.assertFalse(self.compatdata().exists())
+        with PrivateStore(self.home / ".local/state/droiddeck-prefix-preparation/tool-store") as store:
+            record, _ = store.read_record("launch-requests", KEY + ".json")
+        self.assertEqual((record["request_id"], record["profile_id"]), (request["request_id"], "softdenchi-mfc42"))
+        self.assertIn("使用許諾", output)
+        self.assertNotIn("Unrelated", output)  # Not assigned to a preparation Proton: not listed.
+        self.assertEqual(self.row()["state"], "will-prepare")
+
+    def test_after_from_the_bundle_and_the_question(self):
+        self.script("prepare", "n\ny\n")
+        self.assertEqual(json.loads((self.place() / "request.json").read_bytes())["after"], "exit")
+
+    def test_cancel_writes_nothing(self):
+        _, report, _ = self.script("prepare", "n\nn\n")
+        self.assertEqual(report["status"], "cancelled")
+        self.assertFalse(self.place().exists())
+
+    def test_assets_that_do_not_match_the_table_stop_the_list(self):
+        (self.assets / "mfc42.dll").write_bytes(b"other")
+        _, report, _output = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["skipped"]["assets"], [KEY])
+        self.assertFalse(self.place().exists())
+
+    def test_a_game_with_a_prefix_and_no_mark_is_never_requested(self):
+        (self.compatdata() / "pfx").mkdir(parents=True)
+        (self.compatdata() / "pfx/system.reg").write_text("x")
+        before = self.tree(self.compatdata())
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["skipped"]["prefix-exists"], [KEY])
+        self.assertEqual(before, self.tree(self.compatdata()))
+        self.assertFalse(self.place().exists())
+        self.assertEqual(self.row()["state"], "untouched")
+
+    def test_windows_components_put_before_proton_still_take_the_request(self):
+        (self.compatdata() / "pfx/drive_c/windows/system32").mkdir(parents=True)
+        (self.compatdata() / "pfx/drive_c/windows/system32/comp.dll").write_bytes(b"x")
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done")
+
+    def test_a_relaunch_and_a_rerequest(self):
+        self.script("prepare", "y\ny\n")
+        self.prepare_started()
+        row = self.row()
+        self.assertEqual((row["state"], row["exits"]), ("relaunch", ["launch", "redo"]))
+        # Another version made the partial prefix: prepare.sh removes it and asks again.
+        self.prepare_started(proton="11-12.8-softdenchi-r3")
+        self.assertEqual(self.row()["state"], "rerequest")
+        old = self.request_id()
+        _, report, output = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertIn("作りかけのprefixを消してから頼みます", output)
+        self.assertNotEqual(self.request_id(), old)
+        self.assertFalse(self.compatdata().exists())
+        self.assertFalse((self.place() / "result.json").exists())
+        retired = list((self.home / ".local/state/droiddeck-prefix-preparation/tool-store/retired").rglob("result.json"))
+        self.assertEqual(len(retired), 1)
+        self.assertEqual(self.row()["state"], "will-prepare")
+
+    def test_a_partial_prefix_another_runtime_used_is_not_removed(self):
+        self.script("prepare", "y\ny\n")
+        self.prepare_started(proton="11-12.8-softdenchi-r3")
+        (self.compatdata() / "config_info").write_text("x\ny\n/other/proton\n")
+        before = self.tree(self.compatdata())
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["skipped"]["used-by-other"], [KEY])
+        self.assertEqual(before, self.tree(self.compatdata()))
+        row = self.row()
+        self.assertEqual((row["state"], row["exits"]), ("to-redo", ["other-proton", "redo"]))
+        self.assertTrue(view_of.redo_target(self.view())["strong"])
+
+    def test_a_game_inside_its_prefix_keeps_the_prefix(self):
+        self.script("prepare", "y\ny\n")
+        self.prepare_started(proton="other")
+        inside = self.compatdata() / "pfx/drive_c/Game.exe"
+        inside.write_bytes(GAME["pe"]())
+        self.register([{"appid": 91, "exe": str(inside), "name": "Inside"}])
+        self.assertEqual(self.row()["state"], "inside")
+        self.assertIn("game-outside", self.row()["exits"])
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["skipped"]["game-inside"], [KEY])
+        self.assertTrue(inside.exists())
+
+    def test_a_launch_id_stop_hides_the_launch_exit(self):
+        self.script("prepare", "y\ny\n")
+        (self.place() / "stopped.json").write_text(json.dumps({"code": "launch-id", "reason": "x"}))
+        row = self.row()
+        self.assertEqual((row["state"], row["exits"]), ("will-prepare", ["withdraw"]))
+        self.assertEqual(row["launch"], status.LAUNCH_TEXT["launch-id"])
+
+    def test_a_game_running_stops_before_the_journal(self):
+        with patch.object(write, "_stopped_view", return_value=False):
+            _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["requests"][0]["reason"], "game-or-wine-running")
+        self.assertFalse(self.place().exists())
+
+    def test_a_change_after_the_confirmation_writes_nothing(self):
+        original = write._again
+
+        def changed(ctx, key, title, bundle_name, games):
+            (self.compatdata() / "pfx").mkdir(parents=True, exist_ok=True)
+            (self.compatdata() / "pfx/system.reg").write_text("x")
+            return original(ctx, key, title, bundle_name, games)
+        with patch.object(write, "_again", changed):
+            _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["requests"][0]["reason"], "changed-since-confirmation")
+        self.assertFalse(self.place().exists())  # The place this run made is gone again.
+
+
+class PreparedTests(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+        self.script("prepare", "y\ny\n")
+        self.request = self.prepared()
+
+    def test_a_prepared_game_is_never_touched_by_prepare(self):
+        before = self.tree(self.compatdata())
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertIn(KEY, report["skipped"]["prepared"])
+        self.assertEqual(before, self.tree(self.compatdata()))
+
+    def test_status_reads_its_dependencies(self):
+        row = self.row()
+        self.assertEqual(row["state"], "not-verified")
+        self.assertEqual(row["exits"], ["nothing", "reread", "withdraw"][:2] + ["redo"])
+        self.assertEqual(self.view()["mark_state"], "done")
+
+    def test_withdraw_keeps_the_prefix_and_the_mark(self):
+        before = self.tree(self.compatdata())
+        _, report, _ = self.script("recovery", "4\n1\ny\n")
+        self.assertEqual(report["status"], "done", report)
+        self.assertFalse(self.place().exists())
+        self.assertEqual(before, self.tree(self.compatdata()))
+        self.assertEqual(self.row()["state"], "not-verified")
+
+    def test_redo_needs_the_id_and_requests_again(self):
+        _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
+        self.assertIsNone(report)  # Cancelled: nothing to save.
+        self.assertTrue(self.compatdata().exists())
+        _, report, output = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertTrue(report["strong"])
+        self.assertFalse(self.compatdata().exists())
+        self.assertNotEqual(self.request_id(), self.request)
+        self.assertEqual(self.row()["state"], "will-prepare")
+        hidden = [name for name in os.listdir(self.steam / "steamapps/compatdata") if name.startswith(redo.REMOVING)]
+        self.assertEqual(hidden, [])
+
+
+class SixGamesTests(LaunchFixture):
+    """A game 1.x prepared under proot: a prefix with the SID value, the tool's old records, no mark, no place."""
+
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+        pfx = self.compatdata() / "pfx"
+        (pfx / "drive_c/windows/syswow64").mkdir(parents=True)
+        (pfx / "system.reg").write_text("WINE REGISTRY Version 2\n")
+        (pfx / ".softdenchi-user-sid").write_text("S-1-5-21-1-2-10000-1000\n")
+        store_root = self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
+        store_root.parent.mkdir(parents=True, exist_ok=True)
+        with PrivateStore(store_root, create=True) as store, store.locked(view_of.lock_key(self.steam, KEY)):
+            store.write_record("game-prefixes", "gprefix-" + "1" * 32 + ".json",
+                               {"app_id": KEY, "trial_id": "gprefix-" + "1" * 32, "profile": {"profile_id": "softdenchi-mfc42"}})
+            store.write_record("bindings", "binding-" + "2" * 32 + ".json", {"app_id": KEY})
+        self.before = self.tree(self.compatdata())
+
+    def test_nothing_reads_or_writes_its_prefix(self):
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["skipped"]["prefix-exists"], [KEY])
+        self.script("status")
+        self.assertEqual(self.before, self.tree(self.compatdata()))
+        self.assertFalse(self.place().exists())
+
+    def test_its_row_reads_the_old_profile(self):
+        row = self.row()
+        self.assertEqual(row["state"], "not-verified")
+        found = self.view()
+        self.assertEqual(found["store"]["legacy_profile"], "softdenchi-mfc42")
+        self.assertTrue(view_of.redo_target(found)["strong"])
+
+    def test_a_redo_stopped_before_the_prefix_moved_leaves_no_place(self):
+        with patch.object(write, "_stopped_view", side_effect=[True, False]):
+            _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+        self.assertEqual(report["redo"]["reason"], "game-or-wine-running")
+        self.assertTrue(report["redo"]["place_removed"])
+        self.assertFalse(self.place().exists())
+        self.assertEqual(self.before, self.tree(self.compatdata()))
+
+    def test_a_redo_retires_the_old_records(self):
+        _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+        self.assertEqual(report["status"], "done", report)
+        self.assertFalse(self.compatdata().exists())
+        store_root = self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
+        self.assertEqual(sorted(path.name for path in (store_root / "retired").iterdir() if path.is_dir())[:1],
+                         [report["redo"]["redo_id"]])
+        self.assertFalse(list((store_root / "game-prefixes").glob("*.json")))
+        self.assertTrue((self.place() / "request.json").exists())
+
+
+class JournalTests(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+
+    def test_an_interrupted_request_goes_on_when_the_tool_opens(self):
+        with patch.object(write, "_copy_assets", side_effect=OSError(28, "no space")):
+            _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["requests"][0]["status"], "closed")
+        # Closed by its own failure: the next prepare.sh asks again.
+        self.assertFalse((self.place() / "request.json").exists())
+        self.assertEqual(self.row()["state"], "rerequest")
+        _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done")
+
+    def test_a_running_journal_is_continued(self):
+        original = write._copy_assets
+
+        def stop(*args):
+            raise KeyboardInterrupt
+        with patch.object(write, "_copy_assets", side_effect=stop), self.assertRaises(KeyboardInterrupt):
+            ctx = self.ctx("y\ny\n")
+            batch.interactive_batch(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                    input_stream=ctx.stream, output_stream=ctx.output, environment=self.environment,
+                                    steam=self.steam, settings=self.settings, home=self.home)
+        self.assertEqual(self.row()["state"], "unknown")
+        self.assertEqual(self.row()["reason"], "journal-unfinished")
+        self.assertIsNotNone(original)
+        _, report, output = self.script("status")
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
+        self.assertTrue((self.place() / "request.json").exists())
+
+    def test_a_place_left_right_after_it_was_made_is_tidied(self):
+        (self.compatdata() / "pfx").mkdir(parents=True)
+        (self.compatdata() / "pfx/system.reg").write_text("x")
+        self.place().mkdir(parents=True, mode=0o700)
+        (self.place() / "lock").touch()
+        (self.place() / "stopped.json").write_text("{}")
+        self.assertEqual(self.row()["state"], "before-request")
+        self.assertEqual(write.sweep_places(self.ctx()), [KEY])
+        self.assertFalse(self.place().exists())
+
+    def test_a_place_of_a_takeable_prefix_is_kept(self):
+        self.place().mkdir(parents=True, mode=0o700)
+        (self.place() / "lock").touch()
+        self.assertEqual(write.sweep_places(self.ctx()), [])
+        self.assertTrue(self.place().exists())
+        self.assertEqual(self.row()["state"], "rerequest")
+
+
+class FolderShapeTests(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+
+    def test_two_folders_of_one_id_are_never_read(self):
+        self.register([{"appid": int(LARGE), "exe": str(self.games / "Large.exe"), "name": "Large"}])
+        (self.games / "Large.exe").write_bytes(GAME["pe"]())
+        self.map({KEY: TOOL, LARGE: TOOL})
+        self.compatdata(LARGE).mkdir()
+        self.compatdata("-1").mkdir()
+        row = self.row(LARGE)
+        self.assertEqual((row["state"], row["reason"], row["exits"]), ("unknown", "two-folders", ["tidy-one"]))
+        self.assertEqual(view_of.redo_target(self.view(LARGE))["reason"], "several-prefixes")
+
+    def test_a_linked_compatdata_is_only_withdrawn(self):
+        target = self.root / "elsewhere"
+        target.mkdir()
+        self.compatdata().symlink_to(target)
+        self.assertEqual(self.row()["state"], "link")
+        self.place().mkdir(parents=True, mode=0o700)
+        (self.place() / "request.json").write_text("{}")
+        row = self.row()
+        self.assertEqual((row["state"], row["exits"]), ("link", ["withdraw"]))
+        _, report, output = self.script("recovery", "4\n1\ny\n")
+        self.assertEqual(report["status"], "done", (report, output))
+        self.assertTrue(self.compatdata().is_symlink())
+        self.assertEqual(list(target.iterdir()), [])
+
+
+class AssignmentRowTests(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        self.script("prepare", "y\n")
+
+    def test_the_rows_of_the_assignment(self):
+        self.map({KEY: TOOL})
+        self.assertEqual(self.row()["state"], "assigned-unusable")
+        INSTALL["adopt"](self.slot, TOOL)
+        self.map({KEY: "SoftDenchi-Prep-Proton-11-12.8-softdenchi-r3"})
+        self.assertEqual(self.row()["state"], "assigned-unusable")
+        self.map({KEY: "proton_experimental"})
+        self.assertEqual(self.row()["state"], "not-prep")
+        (self.settings / "games.json").write_text(json.dumps({"version": 1, "games": {KEY: {"valve": False, "dir": SLOT}}}))
+        self.assertEqual(self.row()["state"], "pending")
+        self.assertEqual(self.row()["exits"], ["choose-pending"])
+
+    def test_a_previous_version(self):
+        other = self.steam / "compatibilitytools.d/SoftDenchi-Prep-Proton 11-12.8-softdenchi-r3"
+        INSTALL["extract_fixture"](self.source.archive, other)
+        INSTALL["adopt"](other, "SoftDenchi-Prep-Proton-11-12.8-softdenchi-r3")
+        self.map({KEY: "SoftDenchi-Prep-Proton-11-12.8-softdenchi-r3"})
+        row = self.row()
+        self.assertEqual((row["state"], row["launch"], row["exits"]),
+                         ("previous", status.LAUNCH_TEXT["previous-same"], ["choose"]))
+
+
+class BundleTests(unittest.TestCase):
+    def setUp(self):
+        steps = patch.dict(launch.STEPS, STEPS, clear=True)
+        steps.start()
+        self.addCleanup(steps.stop)
+        self.config = bundle("DroidDeck-Proton-" + VERSION + "-aarch64.tar.gz", "d" * 128)
+
+    def test_a_2_0_0_bundle_is_accepted_and_others_are_refused(self):
+        selection.validate_selection_config(copy.deepcopy(self.config))
+        changes = [("schema_version", 1), ("launch_preparation", {"recipe": "other", "after": "ask"}),
+                   ("launch_preparation", {"recipe": launch.RECIPE, "after": "later"}), ("supersedes", [])]
+        for key, value in changes:
+            with self.subTest(key=key, value=value), self.assertRaises((Invalid, KeyError, TypeError)):
+                selection.validate_selection_config({**copy.deepcopy(self.config), key: value})
+        changed = copy.deepcopy(self.config)
+        changed["game_preparation"]["recipes"][1]["asset"] = asset_spec(INSTALLER_DATA, "mfc42.dll", "mfc42-x86")
+        with self.assertRaisesRegex(Invalid, "differs from the preparation Proton's table"):
+            selection.validate_selection_config(changed)
+
+    def test_every_embedded_module_exists_and_scripts_compile(self):
+        for entry in selection.SCRIPT_ENTRIES:
+            with self.subTest(entry=entry):
+                script = selection.selection_script(self.config, entry)
+                self.assertTrue(script.startswith("#!/bin/bash\n"))
+        embedded = set(selection.EMBEDDED)
+        present = {path.stem for path in HERE.glob("preparation_*.py")}
+        self.assertEqual(embedded, present)
+
+    def test_the_profile_of_a_game_with_its_folder_file(self):
+        exe_hash = hashlib.sha256(GAME["pe"]()).hexdigest()
+        config = bundle("DroidDeck-Proton-" + VERSION + "-aarch64.tar.gz", "d" * 128, folder_exe=exe_hash)
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            exe = Path(folder) / "Game.exe"
+            exe.write_bytes(GAME["pe"]())
+            plan = write.plan_request(config, {"exe": str(exe)})
+            self.assertEqual((plan["profile_id"], plan["note"]), ("softdenchi-mfc42", "matched-profile-without-game-folder-file"))
+            (Path(folder) / "MFC42.DLL").write_bytes(DLL_DATA)
+            plan = write.plan_request(config, {"exe": str(exe)})
+            self.assertEqual((plan["profile_id"], plan["steps"]), ("game-one", ["softdenchi-runtime"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

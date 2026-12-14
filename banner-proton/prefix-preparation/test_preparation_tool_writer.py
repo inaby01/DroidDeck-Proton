@@ -52,7 +52,7 @@ class ToolWriterTests(unittest.TestCase):
     def select_steam(self, name):
         self.steam = self.root / name
         self.steam.mkdir()
-        self.fixture.options.update(steam=self.steam, exe_root=self.exe_root, registrations=self.added, registration_id="42")
+        self.fixture.options.update(steam=self.steam)
         self.compatdata = self.steam / "steamapps/compatdata/42"
         self.lock_key = hashlib.sha256(str(self.compatdata).encode()).hexdigest()
         self.stop_check = ProcessStopCheck(self.compatdata, self.proc)
@@ -77,15 +77,21 @@ class ToolWriterTests(unittest.TestCase):
             store._guard()
             require(all(value is True for value in self.checks.values()), "installation prerequisites unverified")
             require(self.stop_check.check()["clear_in_view"], "active or unknown prefix process")
-            plan.target.verify()
-            plan.runtime.verify()
         return writer._write_installation_tree(plan, self.plan if refresh is None else refresh, store, self.settings, ready)
 
+    def records(self, store):
+        try:
+            with store.directory(("installations",)) as fd:
+                names = sorted(name for name in store._names(fd) if not name.startswith("tmp-"))
+        except FileNotFoundError:
+            return []
+        return [store.read_record("installations", name)[0] for name in names]
+
     def record(self, store):
-        inventory = store.inventory()["installations"]
-        self.assertEqual(len(inventory), 1)
-        self.assertTrue(inventory[0]["reinspection_required"])
-        return store.read_record("installations", inventory[0]["installation_id"] + ".json")[0]
+        found = self.records(store)
+        self.assertEqual(len(found), 1)
+        writer.validate_installation_record(found[0], any_version=True)
+        return found[0]
 
     def assert_new_install(self, mask):
         plan = self.plan()
@@ -106,7 +112,10 @@ class ToolWriterTests(unittest.TestCase):
         destination = Path(plan.summary()["destination"])
         self.assertTrue(verify_tree(destination, plan.inventory, plan.customization.overlays)["tree_matches"])
         self.assertEqual(destination.stat().st_mode & 0o777, plan.inventory.root_mode)
-        self.assertEqual((destination / "toolmanifest.vdf").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((destination / "compatibilitytool.vdf").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((destination / "toolmanifest.vdf").read_bytes(), FIXTURE["CUSTOM"]["MANIFEST"])
+        self.assertFalse((destination / "droiddeck-proton-wrap").exists())
+        self.assertIsNone(result["app_id"])
         self.assertEqual(before, (self.exe.read_bytes(), self.added.read_bytes()))
         self.assertFalse(self.compatdata.exists())
         self.assertEqual(list(destination.parent.glob(".prefix-preparation-staging-*")), [])
@@ -119,22 +128,6 @@ class ToolWriterTests(unittest.TestCase):
     def test_new_install_under_public_umask_uses_pinned_metadata_modes(self):
         self.assert_new_install(0o022)
 
-    def test_preparation_slot_publication_keeps_existing_legacy_tree(self):
-        with self.store() as store:
-            self.apply(store)
-            legacy = self.destination()
-            (legacy / "proton").write_bytes(b"KEEP_EXISTING_TOOL")
-            before = {str(path): (path.read_bytes(), path.stat().st_mtime_ns) for path in legacy.rglob("*") if path.is_file()}
-            self.fixture.options["tool_slot"] = "preparation"
-            plan = self.plan()
-            result = self.apply(store, plan)
-            self.assertEqual(result["status"], "installed-tree-verified")
-            destination = Path(plan.summary()["destination"])
-            self.assertNotEqual(destination, legacy)
-            self.assertTrue(verify_tree(destination, plan.inventory, plan.customization.overlays)["tree_matches"])
-            self.assertEqual(before, {str(path): (path.read_bytes(), path.stat().st_mtime_ns) for path in legacy.rglob("*") if path.is_file()})
-            self.assertFalse(self.compatdata.exists())
-
     def test_reuse_rechecks_whole_tree_without_installation_writes(self):
         with self.store() as store:
             self.apply(store)
@@ -145,7 +138,7 @@ class ToolWriterTests(unittest.TestCase):
             self.assertEqual(result["status"], "reused-tree-verified")
             self.assertFalse(result["published"])
             self.assertEqual(before, {str(p): (p.read_bytes(), p.stat().st_mtime_ns) for p in destination.rglob("*") if p.is_file()})
-            self.assertEqual(len(store.inventory()["installations"]), 2)
+            self.assertEqual(len(self.records(store)), 2)
 
     def test_a_refusing_readiness_callback_stops_before_any_write(self):
         # The callback is the caller's (apply_static_placement in the tool); the writer must call it
@@ -156,7 +149,7 @@ class ToolWriterTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(Invalid):
                     self.apply(store)
                 self.checks[key] = True
-            self.assertEqual(store.inventory()["installations"], [])
+            self.assertEqual(self.records(store), [])
         self.assertFalse((self.steam / "compatibilitytools.d").exists())
 
     def test_a_callback_refusing_on_the_process_view_stops_before_any_write(self):
@@ -167,14 +160,15 @@ class ToolWriterTests(unittest.TestCase):
 
     def test_mutated_plan_expected_bytes_are_rejected(self):
         plan = self.plan()
-        plan.customization.files["droiddeck-proton-wrap"] += b"changed"
+        plan.customization.files["user_settings.py"] += b"changed"
         with self.store() as store, self.assertRaises(Invalid):
             self.apply(store, plan)
         self.assertFalse((self.steam / "compatibilitytools.d").exists())
 
-    def test_changed_registration_invalidates_original_plan_before_writes(self):
+    def test_changed_archive_invalidates_original_plan_before_writes(self):
         plan = self.plan()
-        self.exe.write_bytes(self.exe.read_bytes() + b"changed")
+        self.fixture.source.make_archive(settings=b"user_settings = {'changed': 1}\n")
+        self.fixture.options["sha512"] = self.fixture.source.sha
         with self.store() as store, self.assertRaises(Invalid):
             self.apply(store, plan)
         self.assertFalse((self.steam / "compatibilitytools.d").exists())
@@ -274,12 +268,12 @@ class ToolWriterTests(unittest.TestCase):
             self.assertTrue(all(call.args[1].endswith(".json") for call in replace.call_args_list))
             self.assertEqual(self.record(store)["status"], "needs-inspection")
 
-    def test_target_changes_after_publish_preserve_installed_tree(self):
+    def test_readiness_refused_after_publish_preserves_installed_tree(self):
         plan = self.plan()
         original = writer._publish
         def change_target(*args):
             original(*args)
-            self.exe.write_bytes(self.exe.read_bytes() + b"changed")
+            self.checks["target"] = False
         with self.store() as store:
             with patch.object(writer, "_publish", side_effect=change_target), self.assertRaises(Invalid):
                 self.apply(store, plan)
@@ -369,7 +363,8 @@ class ToolWriterTests(unittest.TestCase):
             name = result["installation_id"] + ".json"
             _, digest = store.read_record("installations", name)
             store.write_record("installations", name, result, digest)
-            self.assertEqual(store.inventory()["installations"], [{"object": name, "status": "invalid"}])
+            with self.assertRaises(Invalid):
+                writer.validate_installation_record(store.read_record("installations", name)[0], any_version=True)
 
     def test_nested_directories_symlinks_and_hardlinks_keep_topology(self):
         archive = self.fixture.source.archive

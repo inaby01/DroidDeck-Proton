@@ -1,31 +1,21 @@
-"""recovery.sh 7: prepare one game again under the same registration.
+"""Removing a prefix out of view and retiring the tool's records of a game (design 7.4), and the journal
+records of these runs (``redos``).
 
-The game's prefix is removed after a confirmation and the tool's records of that ID move to the
-private ``retired`` folder (never deleted), so the next prepare.sh lists the game as new.
-
-Two kinds of games are offered (design: lifecycle 7):
-
-- never assigned by this tool and not set to a SoftDenchi Proton, as in 1.0.0 (one yes/no);
-- assigned once (any binding record), or already prepared again by this tool and still set to a
-  preparation Proton. Their SoftDenchi authentication is lost, so the registration ID has to be
-  typed. The same stronger confirmation is asked when SoftDenchi is explained only by an
-  initialization this tool cannot tell from a prefix made again.
-
-A redo records what it is going to move before it moves anything, so that an interrupted one is
-continued the next time 7 is opened.
+A run renames the game's compatdata folder to a hidden name first, so DroidDeck no longer finds it,
+moves the tool's records of that ID to the private ``retired`` folder (never deleted) and then
+removes the hidden folder without following links. What a run is going to move is recorded before it
+moves anything (``targets``), so that an interrupted one goes on the next time the tool opens. The runs
+of this version (schema 2: requests, redos, withdrawals) are carried by preparation_launch_write; the
+schema 1 records of 1.x are still continued here.
 """
 
 import hashlib
 import os
 import re
-import secrets
 import shutil
 import stat
-import time
-from pathlib import Path
 
 from preparation_common import (
-    VERSION,
     Invalid,
     folder_pin,
     require,
@@ -40,30 +30,12 @@ IDENTITIES = "game-identities"
 # In the order they move. The initialization record first: without it no step of this tool treats
 # the game as initialized.
 RETIRED = ("game-prefixes", "dependency-installs", "prefix-dlls", "installer-logs", "binding-notes", BINDINGS,
-           IDENTITIES)
+           IDENTITIES, "launch-requests")
 REMOVING = ".prefix-preparation-removing-"
 WORK_ROOT = ".local/share/droiddeck-preparation-work"  # The per-game private work folder (preparation_installer_log).
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 # What a redo's record says became of the prefix once nothing more is done with it.
 FINISHED_PREFIX = ("removed", "absent", "kept")
-
-REASON_TEXT = {
-    "assigned-to-softdenchi-proton": "ソフト電池用のProtonが選ばれています（認証済みの可能性があるため、やり直しません）",
-    "softdenchi-in-unprepared-prefix": "ツールが入れた記録のないソフト電池がprefixに入っています（手作業で準備した可能性があるため、やり直しません）",
-    "settings-unreadable": "DroidDeckの設定を読めません",
-    "records-unreadable": "読めない記録があり、このゲームのものか判断できません",
-    "not-a-directory": "prefixの場所がフォルダーではありません",
-    "several-prefixes": "このゲームのprefixが、IDの書き方違いで2つあります（どちらのものか判断できないため、やり直しません）",
-    "work-folder-unexpected": "このゲームの作業用フォルダーが想定外の形です",
-    "game-or-wine-running": "このゲームかWineが動いています。終了してからもう一度実行してください",
-    "changed-since-confirmation": "確認したあとで、このゲームのprefixか記録が変わりました（起動したなど）。もう一度 recovery.sh の7を実行してください",
-    "prefix-unreadable": "prefixの中を読めません（ソフト電池が入っているか確かめられないため、やり直しません）",
-    "registered-game-inside": "消す場所の中に、登録されたゲームの実行ファイルがあります（消すとゲームも消えます）",
-    "redo-unfinished": "前のやり直しの続きが終わっていません",
-}
-UNFINISHED_TEXT = ("このゲームは、やり直し（recovery.sh の7）が途中で止まっています。先に recovery.sh の7を開いて"
-                   "続きを終わらせてください。何も変更していません。")
-
 
 def _compatdata(ctx):
     return safe_path(ctx.steam / "steamapps/compatdata", ctx.steam)
@@ -120,7 +92,10 @@ def _redo_records(store):
 
 
 def _unfinished(record):
-    """A redo that recorded its targets and has not finished moving the records (design 7.5)."""
+    """A run that is not over: a schema 2 journal still "running", or a 1.x redo that recorded its targets and
+    has not finished moving the records."""
+    if record.get("schema_version") == 2:
+        return record.get("status") == "running"
     return "targets" in record and record.get("status") != "stopped" and record.get("records") != "retired"
 
 
@@ -144,68 +119,6 @@ def unfinished_redo(store, key):
     """Whether preparing or assigning this ID must wait for 7 (design 7.5). A record of an earlier
     version (no targets) or one that cannot be read does not make a game wait."""
     return any(record["app_id"] == key and _unfinished(record) for _, record in _redo_records(store))
-
-
-def waits_for_redo(management, key):
-    """``unfinished_redo`` without an open store (read-only)."""
-    from preparation_store import PrivateStore
-    if not os.path.lexists(management):
-        return False
-    with PrivateStore(management) as store:
-        return unfinished_redo(store, key)
-
-
-def _slot_choice(files, key, wanted):
-    """The first tool name any of DroidDeck's three files sets the registration to that ``wanted``
-    accepts, or None."""
-    from preparation_proton_update import current_selection, mapped_tool
-    selection = current_selection(files, key)
-    # A game without an entry of its own starts with the default of every game.
-    names = [selection["config"] or mapped_tool(files, "0")] + [choice.get(field) for choice in (selection["games"], selection["applied"])
-                                     if type(choice) is dict and choice.get("valve") is False for field in ("dir", "name")]
-    return next((name for name in names if type(name) is str and wanted(name)), None)
-
-
-def _softdenchi_choice(files, key):
-    """The SoftDenchi Proton (a preparation slot or a hand-installed one) a registration is set to."""
-    return _slot_choice(files, key, lambda name: "softdenchi" in name.casefold())
-
-
-def _preparation_choice(files, key):
-    """The preparation slot (by folder name or tool ID) a registration is set to."""
-    from preparation_slot_manifest import SLOT_PREFIX
-    prefix = SLOT_PREFIX.strip().casefold()
-    return _slot_choice(files, key, lambda name: name.casefold().startswith(prefix))
-
-
-# Where SoftDenchi's installer leaves files in a prefix (preparation_softdenchi_recipe).
-SOFTDENCHI_TRACES = (("pfx", "drive_c", "Program Files (x86)", "SoftDenchi"),
-                     ("pfx", "drive_c", "Program Files", "SoftDenchi"),
-                     ("pfx", "drive_c", "windows", "ucharge"))
-
-
-def _has_softdenchi(compatdata):
-    """Whether any of SoftDenchi's folders exists in a prefix (read-only, no links followed); None when a
-    folder on the way cannot be read or is a link or a file (the caller refuses: never treated as absent)."""
-    found = False
-    for trace in SOFTDENCHI_TRACES:
-        folder = compatdata
-        for part in trace:
-            try:
-                with os.scandir(folder) as entries:
-                    match = next((entry for entry in entries if entry.name.casefold() == part.casefold()), None)
-            except FileNotFoundError:
-                match = None
-            except OSError:
-                return None
-            if match is None:
-                break
-            if not match.is_dir(follow_symlinks=False):
-                return None  # A link (also a dangling one) or a file under that name.
-            folder = folder / match.name
-        else:
-            found = True
-    return found
 
 
 def _fsync_directory(path):
@@ -234,145 +147,6 @@ def _moving_name(redo_id):
 
 def _kept_work_name(redo_id):
     return "retired-" + redo_id.removeprefix("redo-")
-
-
-def _removal_folders(ctx, store, key):
-    """What a redo of this ID would remove or rename, and the hidden folders of earlier ones; the
-    prefix paths also under their usual names, which a hidden folder once had."""
-    base = _compatdata(ctx)
-    hidden = [] if store is None else [base / _moving_name(record["redo_id"]) for _, record in _redo_records(store)
-                                       if record["app_id"] == key]
-    hidden = [folder for folder in hidden if os.path.lexists(folder)]
-    prefixes = [base / name for name in prefix_names(key)]
-    prefixes = [folder for folder in prefixes if os.path.lexists(folder) or hidden]
-    work = ctx.home / WORK_ROOT / key
-    return prefixes + hidden + ([work] if os.path.lexists(work) else [])
-
-
-def candidate(ctx, key, title, files, games):
-    """Whether one registration can be prepared again.
-
-    Returns {app_id, title, eligible, reason, records, prefix, strong, warnings} and, when
-    eligible, ``pins``: what the confirmation shows and the write compares again (the prefix and
-    work folders and the records with their hashes). Reasons are checked in order of importance."""
-    from preparation_game_prefix import prefix_identity, read_prefix_marker
-    from preparation_store import PrivateStore
-    from preparation_target import registered_inside
-    item = {"app_id": key, "title": title, "eligible": False, "reason": None, "records": {}, "prefix": False,
-            "strong": False, "warnings": []}
-
-    def refused(reason, **extra):
-        item.update(reason=reason, **extra)
-        return item
-    base = ctx.steam / "steamapps/compatdata"
-    existing = [name for name in prefix_names(key) if os.path.lexists(base / name)]
-    if len(existing) > 1:
-        return refused("several-prefixes")
-    compatdata = base / (existing[0] if existing else key)
-    if existing:
-        if not _own_directory(compatdata):
-            return refused("not-a-directory")
-        item.update(prefix=True, prefix_name=existing[0])
-    work = ctx.home / WORK_ROOT / key
-    if os.path.lexists(work) and not _own_directory(work):
-        return refused("work-folder-unexpected")
-    unreadable, redone, records, initialized, installed = 0, False, [], [], set()
-    if os.path.lexists(ctx.management):
-        with PrivateStore(ctx.management) as store:
-            if unfinished_redo(store, key):
-                return refused("redo-unfinished")
-            for directory in RETIRED:
-                names, more = _records_of(store, directory, key)
-                unreadable += more
-                if names:
-                    item["records"][directory] = len(names)
-                for name in names:
-                    try:
-                        records.append({"directory": directory, "name": name,
-                                        "sha256": store.record_hash((directory,), name)})
-                        if directory == "game-prefixes":
-                            initialized.append(store.read_record(directory, name)[0])
-                        elif directory == "dependency-installs":
-                            found = store.read_record(directory, name)[0]
-                            # "running" is saved before the installer is spawned (preparation_dependency_install).
-                            if found["installer"]["status"] not in ("not-started", "staged"):
-                                installed.add(found["trial_id"])
-                    except FAILURES:
-                        unreadable += 1
-            redone = any(record["app_id"] == key and _prefix_gone(record, _compatdata(ctx))
-                         for _, record in _redo_records(store))
-            inside = registered_inside(games, _removal_folders(ctx, store, key))
-    else:
-        inside = registered_inside(games, _removal_folders(ctx, None, key))
-    if unreadable:
-        return refused("records-unreadable")
-    if files is None:
-        return refused("settings-unreadable")
-    prepared = BINDINGS in item["records"] or (redone and _preparation_choice(files, key) is not None)
-    tool = _softdenchi_choice(files, key)
-    if tool is not None:
-        item["tool"] = tool
-        if not prepared:
-            return refused("assigned-to-softdenchi-proton")
-    found = _has_softdenchi(compatdata) if item["prefix"] else False
-    if prepared:
-        item["strong"] = True
-        if found is not False:
-            item["warnings"].append("softdenchi-found" if found else "softdenchi-unreadable")
-        if tool is not None:
-            item["warnings"].append("softdenchi-proton-chosen")
-    elif found is not False:
-        # SoftDenchi that no run of the tool's installer in this prefix explains may have been set
-        # up (and authenticated) by hand, also in a prefix the tool initialized or a tool install
-        # that stopped before its installer.
-        identity = prefix_identity(compatdata)
-        explaining = [record for record in initialized
-                      if record.get("prefix_identity") == identity and record.get("trial_id") in installed]
-        if not explaining:
-            return refused("prefix-unreadable" if found is None else "softdenchi-in-unprepared-prefix")
-        if not any(record.get("prefix_marker") and read_prefix_marker(compatdata) == record["trial_id"]
-                   for record in explaining):
-            item["strong"] = True  # The identity alone cannot rule out a prefix made again.
-            item["warnings"].append("softdenchi-found" if found else "softdenchi-unreadable")
-    if inside:
-        return refused("registered-game-inside", inside=inside)
-    item["pins"] = {
-        "prefix": None if not item["prefix"] else {
-            "name": item["prefix_name"], "folder": folder_pin(compatdata), "pfx": folder_pin(compatdata / "pfx")},
-        "work": folder_pin(work), "records": records}
-    item["eligible"] = True
-    return item
-
-
-def candidates(ctx):
-    """Every registration with a prefix, tool records or a work folder of its ID, eligible or with its reason
-    (read-only)."""
-    import preparation_selection as selection
-    from preparation_proton_update import current_files
-    from preparation_store import PrivateStore
-    _, _, games = selection.registration_catalog(ctx.environment)
-    try:
-        files = current_files(ctx.steam, ctx.settings)
-    except FAILURES:
-        files = None
-    recorded = set()
-    if os.path.lexists(ctx.management):
-        with PrivateStore(ctx.management) as store:
-            for key in games:
-                if any(_records_of(store, directory, key)[0] for directory in RETIRED):
-                    recorded.add(key)
-    found = []
-    for key in sorted(games, key=int):
-        if not (any(os.path.lexists(ctx.steam / "steamapps/compatdata" / name) for name in prefix_names(key)) or
-                key in recorded or
-                os.path.lexists(ctx.home / WORK_ROOT / key)):
-            continue
-        try:
-            found.append(candidate(ctx, key, games[key]["title"], files, games))
-        except FAILURES:
-            found.append({"app_id": key, "title": games[key]["title"], "eligible": False, "reason": "settings-unreadable",
-                          "records": {}, "prefix": False, "strong": False, "warnings": []})
-    return found
 
 
 def _remove_tree(path):
@@ -566,7 +340,7 @@ def continue_redo(ctx, store, name):
 
 
 def finish_redos(ctx):
-    """Continue every unfinished redo (not the removal of leftovers). Failures are reported."""
+    """Continue every unfinished 1.x redo (not the removal of leftovers). Failures are reported."""
     from preparation_store import PrivateStore
     found = []
     if not os.path.lexists(ctx.management):
@@ -574,8 +348,8 @@ def finish_redos(ctx):
     parent = _compatdata(ctx)
     with PrivateStore(ctx.management) as store:
         for name, record in _redo_records(store):
-            if not _unfinished(record):
-                continue
+            if not _unfinished(record) or record.get("schema_version") == 2:
+                continue  # This version's runs go on in preparation_launch_write.continue_runs.
             key = record["app_id"]
             try:
                 with store.locked(hashlib.sha256(str(parent / key).encode()).hexdigest()):
@@ -637,244 +411,3 @@ def remove_leftovers(ctx, confirmed=False):
     return removed, remaining
 
 
-def pending_work(ctx):
-    """Whether opening 7 has anything of an earlier redo to continue or remove (read-only)."""
-    from preparation_store import PrivateStore
-    parent = safe_path(ctx.steam / "steamapps/compatdata", ctx.steam)
-    if not os.path.lexists(ctx.management):
-        return False
-    with PrivateStore(ctx.management) as store:
-        return any(_unfinished(record) or _leftover_pending(record, parent) for _, record in _redo_records(store))
-
-
-# ---- a new redo ----------------------------------------------------------------------------------
-
-
-def redo(ctx, key, confirmed):
-    """Under the game's lock: check again, record what will move, move the prefix out of view, retire the
-    records and the work folder, then remove the prefix. ``confirmed`` is the candidate the operator saw;
-    anything of its ``pins`` that differs now stops before any write.
-
-    Returns the report; after the first write it always names the redo ID and how far it got."""
-    import preparation_selection as selection
-    from preparation_proton_update import current_files
-    from preparation_store import PrivateStore
-    _, _, games = selection.registration_catalog(ctx.environment)
-    require(key in games, "registration missing")
-    parent = _compatdata(ctx)
-    compatdata = parent / key  # The lock of the game's prefix, as every writer takes it (the unsigned ID).
-    report = {"mode": MODE, "tool_version": VERSION, "app_id": key, "title": games[key]["title"],
-              "preparation_complete": False, "status": "stopped"}
-    with PrivateStore(ctx.management, create=True) as store, \
-            store.locked(hashlib.sha256(str(compatdata).encode()).hexdigest()):
-        files = current_files(ctx.steam, ctx.settings)
-        _, _, games = selection.registration_catalog(ctx.environment)  # Read again under the lock (7.4).
-        require(key in games, "registration missing")
-        again = candidate(ctx, key, games[key]["title"], files, games)
-        if not again["eligible"]:
-            report.update(reason=again["reason"], **({"inside": again["inside"]} if "inside" in again else {}))
-            return report
-        if again["pins"] != confirmed["pins"] or again["strong"] != confirmed["strong"]:
-            report.update(reason="changed-since-confirmation")
-            return report
-        redo_id = "redo-" + secrets.token_hex(16)
-        moving = parent / _moving_name(redo_id)
-        record = {"schema_version": 1, "tool_version": VERSION, "redo_id": redo_id, "app_id": key,
-                  "created_ns": time.time_ns(), "status": "running", "retired": {},
-                  "prefix": "present" if again["prefix"] else "absent",
-                  **({"prefix_name": again["prefix_name"]} if again["prefix"] else {}),
-                  "targets": again["pins"]}
-        # Written before the process check, so nothing but the check stands between it and the rename.
-        digest = [store.write_record(REDOS, redo_id + ".json", record)]
-        if not _stopped_view(ctx, prefix_names(key)):
-            record.update(status="stopped", reason="game-or-wine-running")
-            try:
-                store.write_record(REDOS, redo_id + ".json", record, digest[0])
-            except FAILURES:
-                pass
-            report.update(reason="game-or-wine-running")
-            return report
-        try:
-            states = {"records": [(item, "pending") for item in again["pins"]["records"]],
-                      "prefix": "pending" if again["prefix"] else None,
-                      "work": None if again["pins"]["work"] is None else "pending"}
-            _carry_out(ctx, store, record, digest, states)
-        except FAILURES as error:
-            record.update(status="partial", error_class=type(error).__name__)
-        try:
-            store.write_record(REDOS, redo_id + ".json", record, digest[0])
-        except FAILURES:
-            pass  # The report below still says how far it got.
-    report.update(status=record["status"], redo_id=redo_id, retired=record["retired"], prefix=record["prefix"],
-                  work=record.get("work"), records=record.get("records", "kept"),
-                  **({"error_class": record["error_class"]} if "error_class" in record else {}),
-                  **({"leftover": str(moving)} if record["prefix"] in ("moved", "removal-incomplete", "in-use") else {}))
-    return report
-
-
-# ---- the screen ------------------------------------------------------------------------------------
-
-WARNING_TEXT = {
-    "softdenchi-found": "このprefixにはソフト電池が入っています。",
-    "softdenchi-unreadable": "このprefixにソフト電池が入っているか、読めずに確かめられません。",
-    "softdenchi-proton-chosen": "DroidDeckでソフト電池用のProtonが選ばれています。",
-}
-
-
-def _earlier(ctx, stream, output, text):
-    """Continue interrupted redos and remove leftovers before the list; returns the continued ones."""
-    import preparation_selection as selection
-    from preparation_batch import confirm
-    from preparation_store import shut_out
-    confirmed = False
-    if pending_work(ctx) and shut_out(ctx.management) is not None:
-        # The one write of this screen that no confirmation precedes (design: lifecycle 9).
-        selection.print_upgrade_note(ctx.management, output)
-        confirmed = confirm(stream, output, "前回のやり直しの続きを行い、消しきれなかったprefixを消しますか？")
-        if not confirmed:
-            return []
-    continued = finish_redos(ctx) if confirmed or shut_out(ctx.management) is None else []
-    for item in continued:
-        head = "前のやり直し [ID " + item["app_id"] + "]: "
-        if item["outcome"] == "aborted":
-            print(head + "何も移していなかったので中止しました（選び直してやり直せます）。", file=output)
-        elif item["outcome"] == "waiting":
-            inside = "（" + text("、".join(item["inside"])) + "）" if item.get("inside") else ""
-            print(head + "続きを行えません（" + text(REASON_TEXT.get(item["reason"], item["reason"])) + "）" + inside + "。",
-                  file=output)
-        else:
-            print(head + "続きを行いました。" +
-                  ("確認したときと違うため触れずに残したもの: " + text("、".join(item["skipped"])) + "。"
-                   if item.get("skipped") else ""), file=output)
-    removed, remaining = remove_leftovers(ctx, confirmed)
-    if removed:
-        print(f"前回消しきれなかったprefixを消しました（{len(removed)}件）。", file=output)
-    if remaining:
-        print("前回消しきれなかったprefixが残っています: " + text("、".join(remaining)), file=output)
-    return continued
-
-
-def _confirmation(ctx, chosen, stream, output, text):
-    """Show what goes and ask; a stronger answer (the registration ID) when authentication may be lost."""
-    import preparation_selection as selection
-    from preparation_batch import confirm
-    head = text(chosen["title"]) + f" [ID {chosen['app_id']}]"
-    if chosen["prefix"]:
-        compatdata = ctx.steam / "steamapps/compatdata" / chosen["prefix_name"]
-        print(head + " のprefixを消します: " + text(str(compatdata)), file=output)
-        print("  prefixの中のファイルはすべて消えます（prefixの中に入れたゲーム、prefixの中に保存されたものも消えます）。"
-              "戻せません。ゲームのフォルダーは消しません。", file=output)
-    else:
-        print(head + " にはprefixがありません。ツールの記録だけを片付けます。", file=output)
-    for warning in chosen["warnings"]:
-        print("  注意: " + WARNING_TEXT[warning], file=output)
-    print("  このゲームのツールの記録は私有の場所の retired に移し、作業用のフォルダーも名前を変えて残します（消しません）。",
-          file=output)
-    selection.print_upgrade_note(ctx.management, output)
-    if not chosen["strong"]:
-        return confirm(stream, output, "消して、準備をやり直せるようにしますか？")
-    print("  ソフト電池の認証は消えます。もう一度認証が要ります。", file=output)
-    print(f"消して進める場合は、このゲームの登録ID（{chosen['app_id']}）を入力してください（ほかの入力は取消）: ",
-          end="", file=output, flush=True)
-    return stream.readline(32).strip() == chosen["app_id"]
-
-
-def _describe(report, output, text):
-    if report["status"] == "done":
-        print("消しました。prepare.sh を実行すると、このゲームが新しく準備するゲームとして一覧に出ます"
-              "（自動で準備できないゲームは、「しないこと」に理由と準備のしかたが出ます）。起動は準備のあとで。", file=output)
-    elif report["status"] == "partial" and report.get("prefix") == "in-use":
-        print("ツールの記録は移しましたが、prefixを移す直前にゲームかWineが起動していたため、まだ消していません。"
-              "残った場所: " + text(report["leftover"]), file=output)
-        print("DroidDeckからは見えない名前に変えてあるので、prepare.sh で新しく準備できます。"
-              "ゲームを終了してから recovery.sh の7を開くと、残りを消します。", file=output)
-    elif report["status"] == "partial" and report.get("records") == "retired" and report.get("leftover"):
-        print("ツールの記録は移しましたが、prefixを消しきれませんでした。残った場所: " + text(report["leftover"]), file=output)
-        print("DroidDeckからは見えない名前に変えてあるので、prepare.sh で新しく準備できます。"
-              "残りは、次に recovery.sh の7を開いたときにもう一度消します。", file=output)
-    elif report["status"] == "partial" and report.get("records") == "retired":
-        print("ツールの記録は片付けましたが、やり直しの記録を保存できませんでした（" +
-              text(str(report.get("error_class"))) + "）。prepare.sh で新しく準備できます。", file=output)
-    elif report["status"] == "partial":
-        head = "prefixはDroidDeckから見えない名前に移しましたが、そのあと途中で止まりました（" if report.get("leftover") \
-            else "ツールの記録を移す途中で止まりました（"
-        print(head + text(str(report.get("error_class"))) + "）。もう一度 recovery.sh の7を開くと、続きを行います。"
-              "それまで、このゲームは準備できません。", file=output)
-    else:
-        reason = str(report.get("reason") or report.get("error_class"))
-        if reason in REASON_TEXT:
-            print("やり直しませんでした（" + text(REASON_TEXT[reason]) + "）。", file=output)
-        else:
-            print("想定外の状態で止まり、やり直しませんでした（" + text(reason) + "）。何も変更していません。"
-                  "結果JSONを置いてください。", file=output)
-
-
-def interactive_redo(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
-                     steam=None, settings=None, home=None, runtime_root=Path("/")):
-    import sys
-
-    import preparation_selection as selection
-    from preparation_batch import Context
-    stream = sys.stdin if input_stream is None else input_stream
-    output = sys.stdout if output_stream is None else output_stream
-    home = safe_path(home if home is not None else Path.home())
-    ctx = Context(directory, renderer, config, input_stream=stream, output_stream=output,
-                  environment=os.environ if environment is None else environment,
-                  steam=steam if steam is not None else home / ".local/share/Steam",
-                  settings=settings if settings is not None else home / ".local/share/droiddeck-compat", home=home,
-                  runtime_root=runtime_root)
-    text = selection._text
-    print("準備をやり直すゲームを選びます。同じ登録のまま、今のprefixを消して、新しく準備し直せるようにします。", file=output)
-    protected = [ctx.steam, ctx.settings]
-
-    def save(report):
-        try:
-            saved, _ = selection.save_selection_result(ctx.directory, ctx.home, report, protected)
-        except (OSError, ValueError):
-            print("結果JSONを保存できませんでした。", file=output)
-            return 1, None
-        print("結果を保存しました: " + text(str(saved)), file=output)
-        return 2, str(saved)
-
-    try:
-        earlier = _earlier(ctx, stream, output, text)
-        found = candidates(ctx)
-    except FAILURES as error:
-        print("一覧を作れませんでした（" + type(error).__name__ + "）。何も変更していません。", file=output)
-        return 1, None
-
-    def closed(message):
-        # What was continued before the list is kept in a result also when nothing is chosen after it.
-        print(message, file=output)
-        if not earlier:
-            return 0, None
-        return save({"mode": MODE, "tool_version": VERSION, "status": "earlier-only", "earlier": earlier,
-                     "preparation_complete": False})
-
-    eligible = [item for item in found if item["eligible"]]
-    for item in found:
-        if not item["eligible"]:
-            extra = "（" + text("、".join(item["inside"])) + "）" if item.get("inside") else ""
-            print("  やり直さないゲーム: " + text(item["title"]) + f" [ID {item['app_id']}]（" +
-                  REASON_TEXT.get(item["reason"], item["reason"]) + "）" + extra, file=output)
-    if not eligible:
-        return closed("やり直せるゲームはありません。")
-    for number, item in enumerate(eligible, 1):
-        print(f"{number}. " + text(item["title"]) + f" [ID {item['app_id']}]" +
-              ("（認証がやり直しになります）" if item["strong"] else ""), file=output)
-    print("q. 取消", file=output)
-    answer = stream.readline(32).strip()
-    if not answer.isdigit() or not 1 <= int(answer) <= len(eligible):
-        return closed("取り消しました。")
-    chosen = eligible[int(answer) - 1]
-    if not _confirmation(ctx, chosen, stream, output, text):
-        return closed("取り消しました。")
-    try:
-        report = redo(ctx, chosen["app_id"], chosen)
-    except FAILURES as error:
-        from preparation_dependency_install import describe_error
-        report = {"mode": MODE, "tool_version": VERSION, "app_id": chosen["app_id"], "status": "stopped",
-                  "preparation_complete": False, **describe_error(error, "redo")}
-    report.update(strong=chosen["strong"], **({"earlier": earlier} if earlier else {}))
-    _describe(report, output, text)
-    return save(report)

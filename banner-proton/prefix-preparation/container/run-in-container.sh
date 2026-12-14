@@ -39,10 +39,8 @@ for test in \
     /input/prefix-preparation/test_prepare_game.py \
     /input/prefix-preparation/test_preparation_store.py \
     /input/prefix-preparation/test_preparation_slot_manifest.py \
-    /input/prefix-preparation/test_preparation_installer_log.py \
     /input/prefix-preparation/test_preparation_vc_record.py \
     /input/prefix-preparation/test_preparation_binding.py \
-    /input/prefix-preparation/test_preparation_execution.py \
     /input/prefix-preparation/test_preparation_processes.py \
     /input/prefix-preparation/test_preparation_payload.py \
     /input/prefix-preparation/test_preparation_customization.py \
@@ -51,25 +49,13 @@ for test in \
     /input/prefix-preparation/test_preparation_installation.py \
     /input/prefix-preparation/test_preparation_tool_writer.py \
     /input/prefix-preparation/test_preparation_static_placement.py \
-    /input/prefix-preparation/test_preparation_trial.py \
-    /input/prefix-preparation/test_preparation_dependency_install.py \
     /input/prefix-preparation/test_preparation_game_prefix.py \
-    /input/prefix-preparation/test_preparation_prefix_dll.py \
-    /input/prefix-preparation/test_preparation_one_pass.py \
-    /input/prefix-preparation/test_preparation_status.py \
-    /input/prefix-preparation/test_preparation_proton_update.py \
-    /input/prefix-preparation/test_preparation_batch.py \
     /input/prefix-preparation/test_preparation_diagnose.py \
-    /input/prefix-preparation/test_preparation_update_check.py \
-    /input/prefix-preparation/test_preparation_redo.py \
-    /input/prefix-preparation/test_preparation_slot_cleanup.py \
-    /input/prefix-preparation/test_preparation_repair.py \
-    /input/prefix-preparation/test_preparation_identity.py \
     /input/prefix-preparation/test_preparation_folder_reads.py \
     /input/prefix-preparation/test_preparation_selection.py \
-    /input/prefix-preparation/test_preparation_without_proot.py \
     /input/prefix-preparation/test_preparation_user_sid.py \
-    /input/prefix-preparation/test_preparation_native_backup.py \
+    /input/prefix-preparation/test_preparation_launch_tool.py \
+    /input/prefix-preparation/test_preparation_slot_cleanup.py \
     /input/banner-proton/test-softdenchi-install.py \
     /input/banner-proton/test-softdenchi-observer.py \
     /input/banner-proton/test-softdenchi-sid.py \

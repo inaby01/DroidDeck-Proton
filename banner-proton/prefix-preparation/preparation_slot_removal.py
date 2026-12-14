@@ -1,15 +1,13 @@
-"""The records of recovery.sh 10 and what every other operation asks of them (design: lifecycle 8).
+"""The records of recovery.sh 3 and what every other operation asks of them (design: lifecycle 8).
 
 Kept apart from the screen (preparation_slot_cleanup) so that the writers which must wait for an
 unfinished operation can ask without importing it.
 """
 
-import os
 import re
 
 from preparation_common import Invalid, fields, require
 from preparation_slot_manifest import slot_name
-from preparation_store import PrivateStore
 
 RECORDS = "slot-removals"
 DATA = "slot-removal-data"  # The new verification data of a replacement, saved before the exchange.
@@ -21,8 +19,6 @@ OPERATIONS = ("delete", "replace", "leftover")
 # "done" and "stopped" end an operation; "running" and "partial" are continued by opening 10.
 ENDED = ("done", "stopped")
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
-UNFINISHED_TEXT = ("この準備用Protonは、整理（recovery.sh の10）が途中で止まっています。先に recovery.sh の10を開いて"
-                   "続きを終わらせてください。")
 
 
 def _pin(value):
@@ -94,24 +90,10 @@ def unfinished_names(store):
 def require_finished(store, directory):
     """Before a placement, its record's completion, the slot data or an assignment of ``directory``."""
     if directory in unfinished_names(store):
-        error = Invalid("slot cleanup unfinished; open recovery.sh 10")
+        error = Invalid("slot cleanup unfinished; open recovery.sh 3")
         error.preparation_check = "unfinished-slot-removal"
         raise error
 
 
-BLOCKER = "slot-cleanup-unfinished"
 
 
-def add_blocker(blockers, home, directory):
-    """Add the blocker to ``blockers`` when ``directory`` has an unfinished removal or replacement, so a
-    screen says so before its confirmation instead of failing after it."""
-    if waits_for_removal(home / ".local/state/droiddeck-prefix-preparation/tool-store", directory):
-        blockers.append(BLOCKER)
-
-
-def waits_for_removal(management, directory):
-    """Whether ``directory`` has an unfinished removal or replacement (read-only)."""
-    if not os.path.lexists(management):
-        return False
-    with PrivateStore(management) as store:
-        return directory in unfinished_names(store)

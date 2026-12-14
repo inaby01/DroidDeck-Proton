@@ -426,8 +426,7 @@ SdProxy cleanup revalidates and sends SIGTERM to residual SdProxy processes afte
 handoff and exit, once no game process has been seen for two seconds; without it a game's exit does
 not return to DroidDeck while SdProxy remains. Cleanup is on unless `PROTON_SOFTDENCHI_CLEANUP=0`;
 with cleanup off, `PROTON_SOFTDENCHI_OBSERVE=1` still starts the observer without cleanup. (The
-prefix preparation tool's slot also sets `PROTON_SOFTDENCHI_CLEANUP=1`, and the tool's own Wine runs
-set both to `0`.) Cleanup requires pidfd support and confirmed process identity/origin; missing
+prefix preparation tool's slot also sets `PROTON_SOFTDENCHI_CLEANUP=1`.) Cleanup requires pidfd support and confirmed process identity/origin; missing
 observations or unknown processes prevent cleanup. When DroidDeck runs games without proot
 (`DDNATV_ROOT` is set), Python's pidfd calls answer ENOSYS; the observer then uses glibc's, takes a
 process's identity from the program `/proc/PID/exe` names (a process shown as the loader has none)
@@ -448,7 +447,7 @@ game (its parent is not seen), so it keeps cleanup from running. It does not ter
 
 `patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
 use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by
-the prefix preparation tool under proot), so the SID stays the same when DroidDeck runs games without
+the prefix preparation tool 1.x under proot), so the SID stays the same when DroidDeck runs games without
 proot, where `getuid()` is 0. A file that is there but not valid stops the wineserver with exit code 1.
 `PROTON_SOFTDENCHI_SID_LOG=1` makes it write one line, without the SID, when it uses the file. The
 file `softdenchi_user_sid_support` in the distribution tells the tool this. Without proot, `proton`
@@ -503,11 +502,12 @@ Builds are named `<upstream version>-softdenchi-r<N>`. `N` counts on across upst
 preparation tool (`render_installation`); it installs nothing itself. The earlier manual installer
 and selection helpers were removed in prefix preparation 1.0.0.
 
-The separate [prefix preparation tool](banner-proton/prefix-preparation/README.md)
-supports explicit local registration inputs, offline inspection, blocked plans and
-opt-in private asset caching/journaling. It does not invoke the installer or
-synchronizer and cannot prepare a prefix yet. Its version and validation results
-are independent of the Proton build.
+The separate [prefix preparation tool](banner-proton/prefix-preparation/README.md) (2.0.0) places
+this Proton as a preparation Proton (without DroidDeck's wrapper; DroidDeck adopts it on its next
+Steam start), writes the launch preparation requests described above for games assigned to it on
+DroidDeck's screen, shows each game's state and removes a prefix to prepare it again. It starts no
+Wine and writes none of DroidDeck's settings. Its version and validation results are independent of
+the Proton build.
 Keep configuration backups and diagnostic reports local. Per-game scripts, device-specific test
 reports and prefix-preparation design documents are not distributed in this branch.
 

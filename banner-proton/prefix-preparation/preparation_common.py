@@ -7,7 +7,7 @@ import re
 import stat
 from pathlib import Path
 
-VERSION = "1.4.3"
+VERSION = "2.0.0"
 MAX_JSON = 1024 * 1024
 MAX_REPORT = 1024 * 1024
 MAX_DEPTH = 16

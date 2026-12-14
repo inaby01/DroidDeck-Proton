@@ -1,4 +1,4 @@
-"""recovery.sh 10 (1.2.0): tidy up preparation Protons (design: lifecycle 8).
+"""recovery.sh 3 (1.2.0 as 10): tidy up preparation Protons (design: lifecycle 8).
 
 Three operations, each recorded before it changes anything and continued the next time 10 is
 opened:
@@ -154,14 +154,9 @@ def prefix_links(steam, root):
 
 
 def _bundle_judgement(ctx):
-    """(listing of the bundle slot from the same check prepare.sh makes, error text or None)."""
-    from preparation_status import _slot
-    slot = {"payload": "unverified", "slot": "unverified", "directory": None}
-    try:
-        _slot(slot, ctx.config, ctx.directory, ctx.renderer, ctx.steam, ctx.environment, ctx.runtime_root)
-    except (OSError, ValueError, TypeError, KeyError) as error:
-        slot["error"] = str(error) if isinstance(error, Invalid) else type(error).__name__
-    return slot
+    """The bundle slot checked as status.sh checks it: {"payload", "slot", "directory", ...}."""
+    from preparation_status import bundle_slot_check
+    return bundle_slot_check(ctx, collect=False)
 
 
 def delete_refusal(ctx, store, name, bundle, judged, proc_root):
@@ -180,7 +175,7 @@ def delete_refusal(ctx, store, name, bundle, judged, proc_root):
     if name == bundle:
         if judged["slot"] == "verified":
             return "bundle-slot-verified", []
-        if judged.get("payload") != "verified" or judged.get("runtime") != "verified":
+        if judged.get("payload") != "verified" or judged["slot"] != "differs":
             return "bundle-slot-unjudged", []
     if name not in placed_slots(store)[0]:
         return "not-placed-by-this-tool", []
@@ -452,8 +447,7 @@ def _close_installation(store, installation_id, published, matches):
 
 def _matches_saved(ctx, store, record):
     """Whether the folder under the slot name verifies against the data saved for the new tree."""
-    from preparation_binding import registered_tool
-    from preparation_payload import verify_fex_runtime_tree
+    from preparation_installation import verify_slot
     from preparation_slot_manifest import LIMIT, inventory_of
     from preparation_slot_manifest import validate as validate_data
     try:
@@ -461,8 +455,7 @@ def _matches_saved(ctx, store, record):
         require(data is not None and data[1] == record.get("data_sha256"), "saved slot data changed")
         saved = validate_data(data[0], record["name"])
         root = safe_path(_tools(ctx) / record["name"], ctx.steam)
-        verify_fex_runtime_tree(root, inventory_of(saved), saved["overlays"])
-        require(registered_tool(ctx.steam, record["name"])[0] == saved["tool_id"], "slot tool ID differs")
+        verify_slot(root, inventory_of(saved), saved["overlays"])
     except FAILURES:
         return False
     return True
@@ -627,9 +620,8 @@ def _record_reason(ctx, removal_id):
 def _replace(ctx, screen, bundle, judged):
     """The replacement of the bundle slot: one confirmation, then stage, exchange and complete."""
     import preparation_selection as selection
-    from preparation_batch import _assigned_to_slots, place_automatically
+    from preparation_batch import place, plan_placement
     from preparation_processes import ProcessStopCheck, observe_slot_users
-    from preparation_runtime_context import plan_runtime_environment
     from preparation_slot_manifest import placed_slots
     from preparation_slots import references
     from preparation_store import PrivateStore
@@ -643,7 +635,6 @@ def _replace(ctx, screen, bundle, judged):
     if os.path.lexists(ctx.management):
         with PrivateStore(ctx.management) as store:
             placed = bundle in placed_slots(store)[0]
-    runtime = plan_runtime_environment(ctx.runtime_root, ctx.config["runtime_reference"], ctx.environment)
 
     def stopped():
         for app in assigned:
@@ -656,6 +647,7 @@ def _replace(ctx, screen, bundle, judged):
     print("置き直すProton: " + text(bundle), file=output)
     print("新しいProtonを展開して確かめてから、今のフォルダーと入れ替えます。今の中身は脇に残します（消すのは別の操作です）。",
           file=output)
+    print("置き直したProtonは、本体が取り込み直すまで使えません。置き直したあと、Steamを1回起動して閉じてください。", file=output)
     if not placed:
         print("今のフォルダーには、ツールが置いた記録がありません。", file=output)
     if assigned:
@@ -664,12 +656,11 @@ def _replace(ctx, screen, bundle, judged):
     if unreadable:
         print("読めない設定ファイル: " + text("、".join(unreadable)), file=output)
     print("操作が終わるまで、ゲームを起動しないでください。", file=output)
-    selection.print_drift(runtime.drift, output)
     selection.print_upgrade_note(ctx.management, output)
     if not screen["confirm"]("置き直しますか？"):
         return None
     stopped()
-    screen["report"].update(runtime_drift=list(runtime.drift), replaced=bundle)
+    screen["report"]["replaced"] = bundle
     holder = {}
 
     def replacer(store):
@@ -686,8 +677,7 @@ def _replace(ctx, screen, bundle, judged):
         holder.update(saved=saved)
         return _Replacement(ctx, saved, stopped)
 
-    placement = place_automatically(ctx, _assigned_to_slots(ctx), runtime, replacer=replacer)
-    screen["report"]["placement"] = placement
+    screen["report"]["placement"] = place(ctx, plan_placement(ctx, replacing=True), replacer=replacer)
     saved = holder["saved"]
     with PrivateStore(ctx.management) as store, store.locked(_lock_key(ctx, bundle)):
         record, digest = store.read_record(RECORDS, saved.record["removal_id"] + ".json")
@@ -697,26 +687,23 @@ def _replace(ctx, screen, bundle, judged):
 
 def interactive_cleanup(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
                         steam=None, settings=None, home=None, runtime_root=Path("/"), proc_root=None):
-    """recovery.sh 10."""
+    """recovery.sh 3."""
     import sys
 
+    import preparation_launch_view as view_of
     import preparation_selection as selection
     from preparation_batch import Context, confirm
     from preparation_binding import droiddeck_lock
-    from preparation_dependency_install import describe_error
-    from preparation_proton_update import bundle_directory
+    from preparation_selection import describe_error
     from preparation_slots import listed_folders
-    from preparation_status import _print_slots
+    from preparation_status import _print_slots, slot_rows
     from preparation_store import PrivateStore
 
     stream = sys.stdin if input_stream is None else input_stream
     output = sys.stdout if output_stream is None else output_stream
     home = safe_path(home if home is not None else Path.home())
-    ctx = Context(directory, renderer, config, input_stream=stream, output_stream=output,
-                  environment=os.environ if environment is None else environment,
-                  steam=steam if steam is not None else home / ".local/share/Steam",
-                  settings=settings if settings is not None else home / ".local/share/droiddeck-compat", home=home,
-                  runtime_root=runtime_root)
+    ctx = Context(directory, renderer, config, input_stream=stream, output_stream=output, environment=environment,
+                  steam=steam, settings=settings, home=home, runtime_root=runtime_root, proc_root=proc_root)
     proc_root = Path("/proc") if proc_root is None else proc_root
     text = selection._text
     protected, stage, started = [ctx.steam, ctx.settings], "cleanup-list", False
@@ -750,13 +737,13 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
         earlier = _earlier(ctx, stream, output, text, proc_root)
         if earlier:
             report["earlier"] = earlier
-        bundle = bundle_directory(config)
+        bundle = view_of.bundle_slot(config)
         judged = _bundle_judgement(ctx)
-        from preparation_status import _expected_manifest
-        _print_slots(report, ctx.management, ctx.steam, ctx.settings, bundle, judged["slot"] == "verified",
-                     _expected_manifest(judged.pop("inventory", None), judged.pop("customization", None)), output, text)
-        judged.pop("runtime_plan", None)
-        report["bundle_slot"] = judged
+        judged.pop("inventory", None)
+        judged.pop("customization", None)
+        rows = slot_rows(ctx, judged, view_of.read_settings(ctx.steam, ctx.settings), _games(ctx))
+        _print_slots(output, rows, judged)
+        report.update(bundle_slot=judged, slots=rows)
         directories = listed_folders(ctx.steam)
         removable, refused, left = [], {}, []
         if os.path.lexists(ctx.management):
@@ -773,7 +760,7 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
             refused = {name: {"reason": "not-placed-by-this-tool", "details": []} for name in directories}
             waiting = set()
         replaceable = (bundle in directories and bundle not in waiting and judged.get("payload") == "verified" and
-                       judged.get("runtime") == "verified" and judged["slot"] not in ("verified", "absent"))
+                       judged["slot"] == "differs")
         report.update(refused=refused, removable=[name for name, _ in removable],
                       leftovers=[name for name, _ in left], replaceable=replaceable)
         print(file=output)
@@ -849,5 +836,5 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
         print("検査停止: " + text(report["check"]) + " / " + text(str(report["reason"] or report["error_class"])),
               file=output)
         if started:
-            print("途中で止まった場合は、もう一度 recovery.sh の10を開くと続きを行います。", file=output)
+            print("途中で止まった場合は、もう一度 recovery.sh の3を開くと続きを行います。", file=output)
     return save()

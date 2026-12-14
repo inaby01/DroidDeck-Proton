@@ -199,8 +199,10 @@ def validate_installation_record(record, any_version=False):
     require(type(token) is str and token.startswith("installation-") and len(token) == 45 and
             all(c in "0123456789abcdef" for c in token[13:]), "invalid installation ID")
     from preparation_common import SHA256, app_id
-    require(app_id(record["app_id"]) == record["app_id"] and type(record["input_digest"]) is str and
-            SHA256.fullmatch(record["input_digest"]), "invalid installation identity")
+    # 2.0.0 places without a confirmation registration: no app_id (earlier versions named one).
+    require((record["app_id"] is None and (any_version or record["tool_version"] == VERSION)) or
+            type(record["app_id"]) is str and app_id(record["app_id"]) == record["app_id"], "invalid installation identity")
+    require(type(record["input_digest"]) is str and SHA256.fullmatch(record["input_digest"]), "invalid installation identity")
     require(record["staging_name"] == ".prefix-preparation-staging-" + token[13:] and
             type(record["directory"]) is str and _relative(record["directory"]) == record["directory"] and
             "/" not in record["directory"], "invalid installation names")
@@ -227,20 +229,19 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
     The caller (apply_static_placement) requires an explicitly approved, absent preparation
     slot and a confirmation registration; it never authorizes a launch, prefix write or binding.
 
-    ``replacing`` (recovery.sh 10, preparation_slot_cleanup) publishes over a slot that does not
+    ``replacing`` (recovery.sh 3, preparation_slot_cleanup) publishes over a slot that does not
     match the payload, which must stay in place: it names the installation record in advance,
     and its ``staged``, ``exchange`` and ``set_aside`` steps run in place of the non-replacing
     publication. The record then follows the same states.
     """
-    steam = safe_path(plan.target.steam)
+    steam = safe_path(plan.steam)
     if private_xalia is not None:
         require(isinstance(private_xalia, _PrivateXaliaModes) and private_xalia.inventory_digest == plan.inventory.digest and
                 safe_path(private_xalia.parent) == safe_path(steam / "compatibilitytools.d", steam), "invalid private Xalia context")
     def refreshed():
         current = refresh()
-        require(isinstance(current, InstallationPlan) and current.digest == plan.digest and current.target == plan.target and
-                current.inventory == plan.inventory and current.customization == plan.customization and
-                current.runtime.identity_digest == plan.runtime.identity_digest, "installation plan changed")
+        require(isinstance(current, InstallationPlan) and current.digest == plan.digest and current.steam == plan.steam and
+                current.inventory == plan.inventory and current.customization == plan.customization, "installation plan changed")
         return current
 
     check_ready()
@@ -249,7 +250,7 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
         check_ready()
         token = secrets.token_hex(16) if replacing is None else replacing.token
         record = {"schema_version": 1, "tool_version": VERSION, "installation_id": "installation-" + token,
-                  "app_id": plan.target.registration_id, "input_digest": plan.digest, "status": "running", "phase": "planned",
+                  "app_id": None, "input_digest": plan.digest, "status": "running", "phase": "planned",
                   "staging_name": ".prefix-preparation-staging-" + token, "directory": current.customization.directory,
                   "published": False, "preparation_complete": False, "created_ns": time.time_ns()}
         validate_installation_record(record)

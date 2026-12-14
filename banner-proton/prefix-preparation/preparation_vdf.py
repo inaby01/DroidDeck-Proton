@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from preparation_common import MAX_DEPTH, MAX_JSON, MAX_STRING, app_id, require, string
+from preparation_common import MAX_DEPTH, MAX_JSON, MAX_STRING, require
 
 TOKEN = re.compile(r'\s+|//[^\n]*|"(?:[^"\\]|\\.)*"|[{}]')
 TOOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z", re.ASCII)
@@ -78,35 +78,3 @@ class Document:
         return unpack(self.root)
 
 
-def patch_game_mapping(raw, registration_id, tool):
-    """Modify only this game's name or insert its block. All other bytes survive."""
-    key = app_id(registration_id)
-    require(key == registration_id, "canonical unsigned game ID required")
-    require(type(tool) is str and TOOL_ID.fullmatch(tool), "invalid tool ID")
-    document = Document(raw, value_limit=MAX_JSON)
-    steam = document.node(("InstallConfigStore", "Software", "Valve", "Steam"))
-    require(type(steam.value) is dict, "Steam VDF block required")
-    mapping = steam.value.get("CompatToolMapping")
-    fragment = f'\n\t"{key}" {{ "name" "{tool}" "config" "" "priority" "250" }}\n'
-    if mapping is None:
-        position = steam.close
-        replacement = '\n"CompatToolMapping" {' + fragment + '}\n'
-        text = document.text[:position] + replacement + document.text[position:]
-    else:
-        require(type(mapping.value) is dict, "mapping block required")
-        game = mapping.value.get(key)
-        if game is None:
-            text = document.text[:mapping.close] + fragment + document.text[mapping.close:]
-        else:
-            require(type(game.value) is dict, "game mapping must be a block")
-            name = game.value.get("name")
-            if name is None:
-                text = document.text[:game.close] + f'\n"name" "{tool}"\n' + document.text[game.close:]
-            else:
-                require(type(name.value) is str, "mapping name must be a string")
-                text = document.text[:name.value_start] + '"' + string(tool) + '"' + document.text[name.end:]
-    result = text.encode("utf-8")
-    require(len(result) <= MAX_JSON, "result VDF too large")
-    # Parse the candidate before it can reach a writer.
-    Document(result, value_limit=MAX_JSON)
-    return result

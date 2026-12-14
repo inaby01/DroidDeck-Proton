@@ -1,7 +1,7 @@
-"""DroidDeck 0.7.1 target-only binding plans and an internal guarded writer.
+"""Reading DroidDeck's settings and a tool folder's registration; DroidDeck's settings lock.
 
-No global synchronizer, helper import, Proton launch or prefix mutation occurs here.
-The writer is not exposed by the CLI until real dependency/payload/stop checks exist.
+Since 2.0.0 the tool writes none of DroidDeck's settings (design 4.2): the assignment is made on
+DroidDeck's screen. The binding records of 1.x are only read (their shape, for status and redo).
 """
 
 import contextlib
@@ -10,9 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
-import secrets
 import stat
-from dataclasses import dataclass, field
 
 from preparation_common import (
     MAX_JSON,
@@ -29,7 +27,7 @@ from preparation_common import (
     safe_path,
     string,
 )
-from preparation_vdf import TOOL_ID, Document, patch_game_mapping
+from preparation_vdf import TOOL_ID, Document
 
 STEAM_PATH = ("InstallConfigStore", "Software", "Valve", "Steam")
 STOCK_TOOL = "droiddeck-proton-arm64"
@@ -127,100 +125,6 @@ def _games_document(raw):
     return value
 
 
-@dataclass(frozen=True)
-class BindingPlan:
-    registration_id: str
-    directory: str
-    tool: str
-    digest: str
-    other_pending_count: int
-    paths: dict = field(repr=False)
-    before: dict = field(repr=False)
-    after: dict = field(repr=False)
-    tool_hashes: dict = field(repr=False)
-    choice: object = field(default=None, repr=False)
-
-    def summary(self):
-        return {"adapter": "droiddeck-0.7.1-target-only", "app_id": self.registration_id,
-                "directory": self.directory, "tool": self.tool, "input_digest": self.digest,
-                "planned_files": [name for name in FILES if self.before[name] != self.after[name]],
-                "other_pending_count": self.other_pending_count, "other_games_changed": False,
-                "default_changed": False, "wrapper": "present-unverified", "launcher": "present-unverified",
-                "payload": "uninspected",
-                "blockers": ["dependency-postconditions-unverified", "payload-integrity-unverified",
-                             "binding-writer-not-exposed"], "writes": []}
-
-
-def plan_binding(steam, settings, registration_id, directory, choice=None):
-    """Read-only plan to assign one registration to ``directory`` in the three files.
-
-    ``choice`` is the selection to write to ``games.json`` and ``games_applied`` (default
-    ``{"valve": False, "dir": directory}``). Aligning a DroidDeck screen choice keeps the
-    operator's entry, ``name`` included (design: Proton update 4.6); it must point to
-    ``directory`` and the registered tool ID.
-    """
-    steam, settings = safe_path(steam), safe_path(settings)
-    require(steam != settings and not steam.is_relative_to(settings) and not settings.is_relative_to(steam),
-            "Steam/settings roots must be separate")
-    require(steam.is_dir() and settings.is_dir(), "existing Steam/settings directories required")
-    key = app_id(registration_id)
-    tool, tool_hashes = checked("binding-registered-tool", registered_tool, steam, directory)
-    paths = {"config": safe_path(steam / "config/config.vdf", steam),
-             "games": safe_path(settings / "games.json", settings), "state": safe_path(settings / "state.json", settings)}
-    before = {name: checked("binding-read-" + name, _raw, path) for name, path in paths.items()}
-    require(before["config"] is not None, "existing config required")
-    original_games = checked("binding-games-schema", _games_document, before["games"])
-    original_state = checked("binding-state-schema", _json, before["state"], {})
-    recorded = original_state.get("games_applied")
-    require(recorded is None and "games_applied" not in original_state or type(recorded) is dict, "invalid applied history")
-    if recorded is not None:
-        checked("binding-applied-history", _requests, recorded)
-    applied = copy.deepcopy(recorded if recorded is not None else
-                            original_games["games"] if "tools" in original_state else {})
-    pending = sum(1 for app, choice in original_games["games"].items() if app != key and (app not in applied or applied[app] != choice))
-    games, state = copy.deepcopy(original_games), copy.deepcopy(original_state)
-    wanted = {"valve": False, "dir": directory}
-    if choice is not None:
-        _choice(choice)
-        require(choice["valve"] is False and choice["dir"] == directory and choice.get("name", tool) == tool,
-                "selection does not name the target tool")
-        wanted = copy.deepcopy(choice)
-    games["games"][key] = wanted
-    applied[key] = copy.deepcopy(wanted)
-    state["games_applied"] = applied
-    steam_node = checked("binding-steam-config", lambda: Document(before["config"], value_limit=MAX_JSON).node(STEAM_PATH).value)
-    require(type(steam_node) is dict, "invalid Steam block")
-    mapping_node = steam_node.get("CompatToolMapping")
-    mapping = mapping_node.value if mapping_node is not None else {}
-    require(type(mapping) is dict, "invalid mapping block")
-    current = {}
-    for app, entry in mapping.items():
-        require(app == "0" or app_id(app) == app, "invalid mapping app ID")
-        require(type(entry.value) is dict, "invalid mapping entry")
-        entry_name = entry.value.get("name")
-        require(entry_name is None or type(entry_name.value) is str, "invalid mapping name")
-        current[app] = entry_name.value if entry_name else ""
-    auto = state.get("auto", {app: value for app, value in current.items() if app != "0" and value == STOCK_TOOL})
-    require(type(auto) is dict, "unsupported auto history format")
-    state["auto"] = {app: value for app, value in auto.items() if app != key}
-    for history in ("picked", "native_choices"):
-        if history in state:
-            require(type(state[history]) is list and len(state[history]) <= 4096, "invalid selection history")
-            require(all(type(app) is str and app_id(app) == app for app in state[history]), "invalid history ID")
-    picked = state.get("picked", [])
-    state["picked"] = picked if key in picked else picked + [key]
-    if "native_choices" in state:
-        state["native_choices"] = [app for app in state["native_choices"] if app != key]
-    after = {"config": checked("binding-target-mapping", patch_game_mapping, before["config"], key, tool),
-             "games": _encoded(before["games"], games, original_games),
-             "state": _encoded(before["state"], state, original_state)}
-    fingerprint = {"version": VERSION, "app_id": key, "directory": directory, "tool": tool, "choice": wanted,
-                   "roots": [str(steam), str(settings)], "tool_hashes": tool_hashes,
-                   "files": {name: hashlib.sha256(raw).hexdigest() if raw is not None else None for name, raw in before.items()}}
-    digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
-    return BindingPlan(key, directory, tool, digest, pending, paths, before, after, tool_hashes, choice)
-
-
 @contextlib.contextmanager
 def droiddeck_lock(settings):
     """Same lock filename/flock as DroidDeck 0.7.1, with nonblocking safety checks."""
@@ -248,38 +152,6 @@ def droiddeck_lock(settings):
         os.close(descriptor)
 
 
-def _atomic(path, data, previous, guard, replaced):
-    safe_path(path)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    temporary = "prefix-binding-" + secrets.token_hex(16) + ".tmp"
-    try:
-        mode = 0o600
-        if previous is not None:
-            info = path.stat()
-            require(info.st_uid == os.getuid() and info.st_nlink == 1, "binding file ownership changed")
-            mode = stat.S_IMODE(info.st_mode)
-            require(not mode & 0o022 and not mode & 0o7000, "unsafe binding file mode")
-        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd), "wb") as stream:
-            os.fchmod(stream.fileno(), mode)
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        guard()
-        require(_raw(path) == previous, "binding file changed before replace")
-        parent = path.parent.stat()
-        pinned = os.fstat(fd)
-        require((parent.st_dev, parent.st_ino) == (pinned.st_dev, pinned.st_ino), "binding parent changed")
-        os.replace(temporary, path.name, src_dir_fd=fd, dst_dir_fd=fd)
-        replaced()
-        os.fsync(fd)
-    finally:
-        try:
-            os.unlink(temporary, dir_fd=fd)
-        except FileNotFoundError:
-            pass
-        os.close(fd)
-
-
 def validate_binding_record(record, any_version=False):
     """Shape of a binding record. Writers require this version; history readers accept any version string."""
     bounded(record)
@@ -297,98 +169,3 @@ def validate_binding_record(record, any_version=False):
     completed = record["completed_files"]
     require(type(completed) is list and len(completed) <= len(FILES) and
             all(name in FILES for name in completed) and len(completed) == len(set(completed)), "invalid binding progress")
-
-
-READY_KEYS = {"normal": ("target", "dependencies", "payload", "stopped"),
-              # Revert (design: Proton update 4.8): only what is actually verified; never dependencies or payload.
-              "revert": ("target", "stopped", "slot_record")}
-
-
-def apply_binding(plan, steam, settings, store, ready, *, bundle_directory, on_binding_id, kind="normal",
-                  under_lock=None):
-    """Internal only: caller holds tool/prefix locks and supplies real readiness checks.
-
-    ``kind="normal"`` (ready: target registration, dependency postconditions, trusted payload,
-    stopped processes) may only assign the bundle's own slot; ``kind="revert"`` (ready:
-    target, stopped, revert slot record) may only assign another slot. ``bundle_directory``
-    names the bundle slot for both checks (always required). ``under_lock(fresh)``
-    runs once right after the DroidDeck lock is taken and the plan is rebuilt, to compare
-    the confirmed target items (design 3.5); ``on_binding_id(run_id)`` runs once after the
-    binding ID is chosen and before the binding record, backups or settings are written
-    (supplementary records, a revert's cache move; design 4.3, 4.7); it is required, so a
-    0.31.0 binding record never lacks its supplementary record. No CLI readiness
-    flags, automatic rollback or full-sync invocation are available.
-    """
-    steam, settings = safe_path(steam), safe_path(settings)
-    store._guard()
-    require(store._held_target == hashlib.sha256(str(safe_path(steam / "steamapps/compatdata" / plan.registration_id)).encode()).hexdigest(),
-            "binding requires the target preparation lock")
-    require(callable(ready), "trusted readiness callback required")
-    require(kind in READY_KEYS, "unknown binding kind")
-    require(type(bundle_directory) is str and callable(on_binding_id), "bundle slot and supplementary record required")
-    if kind == "revert":
-        require(plan.directory != bundle_directory, "a revert cannot assign the bundle slot")
-    else:
-        require(plan.directory == bundle_directory, "a binding can only assign the bundle slot")
-    def check_ready():
-        checks = ready()
-        fields(checks, READY_KEYS[kind])
-        require(all(value is True for value in checks.values()), "binding prerequisites not verified")
-    check_ready()
-    from preparation_slot_removal import require_finished
-    require_finished(store, plan.directory)  # A slot being removed or replaced takes no assignment.
-    for root in (steam, settings):
-        require(not (store.root == root or store.root.is_relative_to(root) or root.is_relative_to(store.root)), "backup root overlaps settings")
-    with droiddeck_lock(settings) as check_lock:
-        fresh = plan_binding(steam, settings, plan.registration_id, plan.directory, plan.choice)
-        require(fresh.digest == plan.digest and fresh.after == plan.after and fresh.before == plan.before
-                and fresh.paths == plan.paths and fresh.tool_hashes == plan.tool_hashes, "binding plan changed")
-        if under_lock is not None:
-            under_lock(fresh)
-        expected = dict(plan.before)
-
-        def guard():
-            store._guard()
-            check_lock()
-            check_ready()
-            require(all(_raw(plan.paths[name]) == raw for name, raw in expected.items()), "binding inputs changed")
-            _, hashes = registered_tool(steam, plan.directory)
-            require(hashes == plan.tool_hashes, "tool changed during binding")
-
-        guard()
-        run_id = "binding-" + secrets.token_hex(16)
-        on_binding_id(run_id)
-        guard()
-        result = {"schema_version": 1, "tool_version": VERSION, "binding_id": run_id,
-                  "app_id": plan.registration_id, "input_digest": plan.digest, "status": "binding-running",
-                  "completed_files": [], "preparation_complete": False}
-        record_hash = store.write_record("bindings", run_id + ".json", result)
-        try:
-            with store.directory(("backups",), create=True) as fd:
-                store._capacity(fd)
-                os.mkdir(run_id, mode=0o700, dir_fd=fd)
-                os.fsync(fd)
-            with store.directory(("backups", run_id)) as fd:
-                for name, raw in plan.before.items():
-                    if raw is not None:
-                        with store._new(fd, name + ".backup") as stream:
-                            stream.write(raw)
-                            stream.flush()
-                            os.fsync(stream.fileno())
-                os.fsync(fd)
-            for name in FILES:
-                if expected[name] == plan.after[name]:
-                    continue
-                def applied(name=name):
-                    result["completed_files"].append(name)
-                    expected[name] = plan.after[name]
-                _atomic(plan.paths[name], plan.after[name], expected[name], guard, applied)
-                record_hash = store.write_record("bindings", run_id + ".json", result, record_hash)
-            guard()
-            result["status"] = "binding-verified"
-            store.write_record("bindings", run_id + ".json", result, record_hash)
-        except (OSError, Invalid):
-            result["status"] = "binding-failed"
-            store.write_record("bindings", run_id + ".json", result, record_hash)
-            raise
-        return result

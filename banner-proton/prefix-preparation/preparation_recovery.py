@@ -1,0 +1,271 @@
+"""recovery.sh (2.0.0, design 7.4): operations used rarely.
+
+1. Read a prepared game's dependencies again (read-only).
+2. Prepare a game again: remove its prefix (renamed out of view first) with the tool's records and the
+   request place's history, then request again when the game is assigned to this bundle's preparation
+   Proton, else stop there. The confirmation is strong (the registration ID is typed) when the
+   authentication may be lost.
+3. Tidy up the preparation Protons (preparation_slot_cleanup).
+4. Withdraw a request and clear its place; the prefix and its mark are not touched.
+"""
+
+from pathlib import Path
+
+import preparation_launch_view as view_of
+from preparation_batch import FAILURES, Context, confirm, earlier, outcome_text, save
+from preparation_common import VERSION
+
+REDO_REFUSED_TEXT = {
+    "several-prefixes": "このゲームのprefixが、IDの書き方違いで2つあります（どちらのものか判断できないため、やり直しません）",
+    "not-a-directory": "prefixの場所がリンクか、フォルダーではありません",
+    "prefix-unreadable": "prefixの中を読めません（ソフト電池が入っているか確かめられないため、やり直しません）",
+    "redo-unfinished": "前の依頼・やり直しの続きが終わっていません（もう一度開くと続きを行います）",
+    "records-unreadable": "読めない記録があり、このゲームのものか判断できません",
+    "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
+    "registered-game-inside": "消す場所の中に、登録されたゲームの実行ファイルがあります（消すとゲームも消えます）",
+    "softdenchi-in-unprepared-prefix": "ツールの記録も印もないprefixにソフト電池が入っています（手作業で準備した可能性があるため、やり直しません）",
+}
+WITHDRAW_REFUSED_TEXT = {
+    "partial": "作りかけのprefixがあります（prepare.sh の頼み直しか、やり直しで扱います）",
+    "prepared-wait": "準備は完了していますが、印の書き直しがまだです（一度起動すると取り下げられます）",
+    "prepared-without-prefix": "準備は完了しましたがprefixがありません（やり直しで扱います）",
+    "unreadable": "prefixか印を読めません",
+    "two-folders": "prefixのフォルダーがIDの書き方違いで2つあります",
+    "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
+    "journal-unfinished": "前の依頼・やり直しの続きが終わっていません",
+}
+
+
+def _text(value):
+    import preparation_selection as selection
+    return selection._text(value)
+
+
+def _choose(ctx, items):
+    for number, item in enumerate(items, 1):
+        print(f"{number}. " + _text(item["title"]) + f" [ID {item['app_id']}]" + item.get("suffix", ""), file=ctx.output)
+    print("q. 取消", file=ctx.output)
+    answer = ctx.stream.readline(32).strip()
+    if not answer.isascii() or not answer.isdecimal() or not 1 <= int(answer) <= len(items):
+        return None
+    return items[int(answer) - 1]
+
+
+def _views(ctx, games):
+    from preparation_launch_write import inside_of
+    settings_view = view_of.read_settings(ctx.steam, ctx.settings)
+    bundle = view_of.bundle_slot(ctx.config)
+    found = []
+    for key in sorted(games, key=int):
+        item = view_of.observe(ctx, key, games[key]["title"], settings_view, bundle)
+        item["inside"] = inside_of(ctx, item, games)
+        found.append(item)
+    return found
+
+
+# ---- 1: reading the dependencies again --------------------------------------------------------------
+
+def reread(ctx, games, report):
+    from preparation_status import read_dependencies
+    items = [item for item in _views(ctx, games) if view_of.registry(item["compat"]) == "present" and
+             item["compat"]["folder"] == "dir" and (item["prepared"] or view_of.has_legacy(item))]
+    if not items:
+        print("依存を読み直せるゲーム（準備済みか、1.x で準備したゲーム）はありません。", file=ctx.output)
+        report["status"] = "nothing"
+        return
+    print("依存を読み直すゲームを選んでください（読むだけで、何も変更しません）。", file=ctx.output)
+    chosen = _choose(ctx, [{"app_id": item["app_id"], "title": item["title"], "view": item} for item in items])
+    if chosen is None:
+        report["status"] = "cancelled"
+        print("取り消しました。", file=ctx.output)
+        return
+    deps = read_dependencies(ctx, chosen["view"], games[chosen["app_id"]])
+    report.update(status="reported", app_id=chosen["app_id"], dependencies=deps)
+    if deps["state"] == "running":
+        print("ゲームかWineが動いているので読めません。ゲームを閉じてから、もう一度実行してください。", file=ctx.output)
+        return
+    for item in deps["items"]:
+        print("  " + _text(item["dependency_id"]) + ": " + _text(item["state"]) +
+              ("（" + _text(str(item["reason"])) + "）" if item.get("reason") else ""), file=ctx.output)
+    print("すべて検証済みです。" if deps["state"] == "verified" else "検証済みでないものがあります。準備し直すには、recovery.sh の2（やり直し）。",
+          file=ctx.output)
+
+
+# ---- 2: preparing again ------------------------------------------------------------------------------
+
+def redo_list(ctx, games):
+    """(eligible, refused): registrations with a compatdata folder, a mark, a place, the tool's records or a 1.x
+    work folder, each with the redo's decision and what follows it (request or removal only)."""
+    import preparation_launch_write as write
+    eligible, refused = [], []
+    for item in _views(ctx, games):
+        compat = item["compat"]
+        if not (compat["folder"] != "absent" or item["place"]["kind"] != "absent" or view_of.has_legacy(item) or
+                item["store"]["launch"] is not None or item["work"] or item["store"]["unfinished"]):
+            continue
+        target = view_of.redo_target(item)
+        entry = {"app_id": item["app_id"], "title": item["title"], "view": item, "target": target}
+        if not target["eligible"]:
+            refused.append(entry)
+            continue
+        entry["ending"], entry["why_not"] = "remove-only", "assignment"
+        if item["assignment"]["kind"] == "this":
+            plan = write.plan_request(ctx.config, games[item["app_id"]])
+            entry["plan"] = plan
+            if not plan["ok"]:
+                entry["why_not"] = plan["reason"]
+            else:
+                sources = write.source_assets(ctx.directory, plan["steps"])
+                if any(state != "ok" for state in sources.values()):
+                    entry["why_not"] = "assets"
+                elif not write.capacity_fits(ctx.home, plan["steps"]):
+                    entry["why_not"] = "no-space"
+                else:
+                    entry["ending"], entry["why_not"] = "request", None
+        entry["suffix"] = "（認証がやり直しになります）" if target["strong"] else ""
+        eligible.append(entry)
+    return eligible, refused
+
+
+def _redo_confirmation(ctx, chosen):
+    import preparation_selection as selection
+    from preparation_batch import CONSENT_TEXT, SKIP_TEXT, choose_after
+    item = chosen["view"]
+    output = ctx.output
+    head = _text(chosen["title"]) + f" [ID {chosen['app_id']}]"
+    if item["compat"]["folder"] == "dir":
+        print(head + " のprefixを消します: " + _text(item["compat"]["path"]), file=output)
+        print("  prefixの中のファイルはすべて消えます（prefixの中に入れたゲーム、prefixの中に保存されたものも消えます）。"
+              "戻せません。ゲームのフォルダーは消しません。", file=output)
+    else:
+        print(head + " にはprefixがありません。依頼の置き場所とツールの記録だけを片付けます。", file=output)
+    print("  ツールの記録と、依頼の置き場所の結果・ログは、私有の場所の retired に移します（消しません）。", file=output)
+    after = None
+    if chosen["ending"] == "request":
+        print("  消したあと: 続けて準備を頼みます（次の起動の中で準備されます）。", file=output)
+        print("  " + CONSENT_TEXT, file=output)
+        after = choose_after(ctx)
+    else:
+        why = "この束の準備用Protonが割り当てられていません（画面で選び、Steamを1回起動して閉じてから prepare.sh で頼めます）" \
+            if chosen["why_not"] == "assignment" else SKIP_TEXT.get(chosen["why_not"], chosen["why_not"])
+        print("  消したあと: 消すだけで、頼めません（" + why + "）。", file=output)
+    selection.print_upgrade_note(ctx.management, output)
+    if not chosen["target"]["strong"]:
+        return confirm(ctx.stream, output, "消しますか？"), after
+    print("  ソフト電池の認証は消えます。もう一度認証が要ります。", file=output)
+    print(f"消して進める場合は、このゲームの登録ID（{chosen['app_id']}）を入力してください（ほかの入力は取消）: ",
+          end="", file=output, flush=True)
+    return ctx.stream.readline(32).strip() == chosen["app_id"], after
+
+
+def redo(ctx, games, report):
+    import preparation_launch_write as write
+    import preparation_selection as selection
+    print("準備をやり直すゲームを選びます。同じ登録のまま、今のprefixを消して、新しく準備し直せるようにします。", file=ctx.output)
+    eligible, refused = redo_list(ctx, games)
+    for item in refused:
+        print("  やり直さないゲーム: " + _text(item["title"]) + f" [ID {item['app_id']}]（" +
+              REDO_REFUSED_TEXT.get(item["target"]["reason"], item["target"]["reason"]) + "）", file=ctx.output)
+    if not eligible:
+        report["status"] = "nothing"
+        print("やり直せるゲームはありません。", file=ctx.output)
+        return
+    chosen = _choose(ctx, eligible)
+    if chosen is None:
+        report["status"] = "cancelled"
+        print("取り消しました。", file=ctx.output)
+        return
+    accepted, after = _redo_confirmation(ctx, chosen)
+    if not accepted:
+        report["status"] = "cancelled"
+        print("取り消しました。", file=ctx.output)
+        return
+    selection._private_report_directory(ctx.home, [ctx.steam, ctx.settings])
+    try:
+        result = write.run(ctx, chosen["app_id"], chosen["title"], "redo", chosen["view"], chosen.get("plan"),
+                           after=after, ending=chosen["ending"], games=games)
+    except FAILURES as error:
+        result = {"status": "stopped", **selection.describe_error(error, "redo")}
+    report.update(status=result["status"], redo=result, strong=chosen["target"]["strong"])
+    if result["status"] == "done":
+        print("消しました。" + ("続けて準備を頼みました。ゲームを起動すると準備します。" if chosen["ending"] == "request"
+                              else "準備は頼んでいません。"), file=ctx.output)
+    else:
+        print(outcome_text(result) + "。", file=ctx.output)
+        if result.get("leftover") or result.get("prefix") in ("in-use", "removal-incomplete"):
+            print("prefixはDroidDeckから見えない名前に変えてあります。残りは、次にツールを開いたときに消します。", file=ctx.output)
+
+
+# ---- 4: withdrawing a request ------------------------------------------------------------------------
+
+def withdraw(ctx, games, report):
+    import preparation_launch_write as write
+    import preparation_selection as selection
+    items = [item for item in _views(ctx, games) if item["place"]["kind"] != "absent"]
+    eligible = []
+    for item in items:
+        target = view_of.withdraw_target(item)
+        if target["eligible"]:
+            eligible.append({"app_id": item["app_id"], "title": item["title"], "view": item})
+        else:
+            print("  取り下げないゲーム: " + _text(item["title"]) + f" [ID {item['app_id']}]（" +
+                  WITHDRAW_REFUSED_TEXT.get(target["reason"], target["reason"]) + "）", file=ctx.output)
+    if not eligible:
+        report["status"] = "nothing"
+        print("取り下げられる依頼はありません。", file=ctx.output)
+        return
+    print("依頼を取り下げるゲームを選んでください（依頼と資材の写しを消し、結果とログは retired に移します。prefixには触れません）。",
+          file=ctx.output)
+    chosen = _choose(ctx, eligible)
+    if chosen is None or not confirm(ctx.stream, ctx.output, "取り下げますか？"):
+        report["status"] = "cancelled"
+        print("取り消しました。", file=ctx.output)
+        return
+    selection._private_report_directory(ctx.home, [ctx.steam, ctx.settings])
+    try:
+        result = write.run(ctx, chosen["app_id"], chosen["title"], "withdraw", chosen["view"], None, after=None,
+                           ending="remove-only", games=games)
+    except FAILURES as error:
+        result = {"status": "stopped", **selection.describe_error(error, "withdraw")}
+    report.update(status=result["status"], withdraw=result)
+    print("取り下げました。" if result["status"] == "done" else outcome_text(result) + "。", file=ctx.output)
+
+
+# ---- the menu ----------------------------------------------------------------------------------------
+
+def recovery(directory, renderer, config, **options):
+    import preparation_selection as selection
+    output_options = {key: options.get(key) for key in ("input_stream", "output_stream", "environment", "steam",
+                                                        "settings", "home", "proc_root")}
+    ctx = Context(directory, renderer, config, runtime_root=options.get("runtime_root", Path("/")), **output_options)
+    output = ctx.output
+    print("めったに使わない操作です。ふだんの準備は prepare.sh で行います。", file=output)
+    print("1. 依存を読み直す（準備したゲームのソフト電池・MFC42を確かめます。読むだけです）", file=output)
+    print("2. ゲームの準備をやり直す（同じ登録のまま、prefixを消して、続けて準備を頼みます）", file=output)
+    print("3. 準備用Protonを整理する（使っていないものを消す・中身が合わないものを置き直す）", file=output)
+    print("4. 依頼を取り下げる（依頼の置き場所を片付けます。prefixには触れません）", file=output)
+    print("q. 取消", file=output)
+    answer = ctx.stream.readline(32).strip()
+    if answer == "3":
+        from preparation_slot_cleanup import interactive_cleanup
+        return interactive_cleanup(directory, renderer, config, **options)
+    if answer not in ("1", "2", "4"):
+        print("取り消しました。", file=output)
+        return 0, None
+    protected = [ctx.steam, ctx.settings]
+    report = {"mode": {"1": "dependency-reread-result", "2": "game-redo-result", "4": "request-withdraw-result"}[answer],
+              "tool_version": VERSION, "wine_executed": False, "settings_written": False, "preparation_complete": False}
+    try:
+        _, _, games = selection.registration_catalog(ctx.environment)
+        protected.extend(Path(game["exe"]).parent for game in games.values())
+        if answer != "1":
+            found = earlier(ctx)
+            if found:
+                report["earlier"] = found
+        {"1": reread, "2": redo, "4": withdraw}[answer](ctx, games, report)
+    except FAILURES as error:
+        report.update(status="stopped", **selection.describe_error(error, "recovery-" + answer))
+        print("検査停止: " + _text(report["check"]) + " / " + _text(str(report["reason"] or report["error_class"])), file=output)
+    if report.get("status") in ("cancelled", "nothing") and not report.get("earlier"):
+        return 0, None
+    return save(ctx, report, protected)

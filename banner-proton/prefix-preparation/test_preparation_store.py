@@ -104,7 +104,6 @@ class StorageTests(unittest.TestCase):
         self.source.write_bytes(b"source replaced after pinning")
         with self.store(False) as store:
             self.assertEqual(store.verify_asset(self.spec)["sha256"], self.spec["expected_sha256"])
-            self.assertEqual(store.inventory()["assets"][0]["status"], "integrity-checked")
 
     def test_asset_folder_timestamps_alone_do_not_stop_caching_and_the_private_copy_stays_strict(self):
         # The private copy keeps the strict read; only the prepare.sh folder is loose.
@@ -137,7 +136,8 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(Invalid):
                 self.cache(store)
             self.assertEqual(payload.read_bytes(), before)
-            self.assertEqual(store.inventory()["assets"][0]["status"], "invalid")
+            with self.assertRaises(Invalid):
+                store.verify_asset(self.spec)
 
     def test_copy_failure_remains_visible_and_cannot_be_reused(self):
         with self.store() as store, store.locked(self.key):
@@ -145,7 +145,8 @@ class StorageTests(unittest.TestCase):
                 self.cache(store)
             folder = self.store_root / "assets/example-runtime-r1"
             self.assertFalse((folder / "receipt.json").exists())
-            self.assertEqual(store.inventory()["assets"][0]["status"], "incomplete")
+            with self.assertRaises((Invalid, OSError)):
+                store.verify_asset(self.spec)
             with self.assertRaises(Invalid):
                 self.cache(store)
             self.assertTrue(folder.exists())
@@ -444,8 +445,9 @@ class MarkerTests(unittest.TestCase):
         with self.store() as store, store.locked(self.key):
             store.write_record("runs", "b.json", {"value": 2})
         self.assertEqual(self.marker()["writer"], storage.VERSION)
-        newer = str(int(storage.VERSION.split(".")[0]) + 1) + ".0.0"
-        for writer in (newer, "1.10.0"):
+        major, minor, _ = (int(part) for part in storage.VERSION.split("."))
+        newer = str(major + 1) + ".0.0"
+        for writer in (newer, f"{major}.{minor + 10}.0"):
             with self.subTest(writer=writer):
                 self.set_writer(writer)
                 before = (self.store_root / "store.json").read_bytes()
