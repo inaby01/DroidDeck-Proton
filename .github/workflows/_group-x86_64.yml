@@ -93,8 +93,9 @@ jobs:
           nproc; free -g
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, as upstream
         with:
+          persist-credentials: false
           fetch-depth: 0
           submodules: false
 
@@ -143,7 +144,7 @@ jobs:
 
       - name: Restore SDK image cache
         id: sdk
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/sdk-image.tar.zst
           key: ${{ env.SDK_CACHE_KEY }}
@@ -160,7 +161,7 @@ jobs:
 
       - name: Save SDK image cache
         if: steps.sdk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/sdk-image.tar.zst
           key: ${{ env.SDK_CACHE_KEY }}
@@ -171,28 +172,28 @@ jobs:
 
       - name: Restore graphics output
         if: inputs.stage == 1 && contains(format(' {0} ', inputs.restore), ' graphics ')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/grp/graphics.tar.zst
           key: ${{ fromJSON(inputs.keys).graphics }}
           fail-on-cache-miss: true
       - name: Restore media output
         if: inputs.stage == 1 && contains(format(' {0} ', inputs.restore), ' media ')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/grp/media.tar.zst
           key: ${{ fromJSON(inputs.keys).media }}
           fail-on-cache-miss: true
       - name: Restore misc output
         if: inputs.stage == 1 && contains(format(' {0} ', inputs.restore), ' misc ')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/grp/misc.tar.zst
           key: ${{ fromJSON(inputs.keys).misc }}
           fail-on-cache-miss: true
       - name: Restore wine output
         if: inputs.stage == 1 && contains(format(' {0} ', inputs.restore), ' wine ')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/grp/wine.tar.zst
           key: ${{ fromJSON(inputs.keys).wine }}
@@ -211,7 +212,7 @@ jobs:
 
       - name: Restore previous stage
         if: inputs.stage > 1
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4, as upstream
         with:
           name: state-${{ inputs.group }}-stage${{ inputs.prev_stage }}
           path: /home/runner/state
@@ -225,7 +226,7 @@ jobs:
 
       - name: Restore ccache
         if: inputs.stage == 1 && inputs.group != 'assemble'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/.ccache
           key: ccache-x86_64-${{ inputs.group }}-${{ github.run_id }}
@@ -306,7 +307,7 @@ jobs:
 
       - name: Upload make logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, as upstream
         with:
           name: make-log-${{ inputs.group }}-stage${{ inputs.stage }}
           path: build/make*.log
@@ -321,7 +322,7 @@ jobs:
 
       - name: Upload build state
         if: steps.make.outputs.done == 'false'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, as upstream
         with:
           name: state-${{ inputs.group }}-stage${{ inputs.stage }}
           path: /home/runner/state.tar.zst
@@ -336,14 +337,14 @@ jobs:
 
       - name: Save group output
         if: steps.make.outputs.done == 'true' && inputs.group != 'assemble'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/grp/${{ inputs.group }}.tar.zst
           key: ${{ env.GROUP_KEY }}
 
       - name: Save ccache
         if: steps.make.outputs.done == 'true' && inputs.group != 'assemble'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, as upstream
         with:
           path: /home/runner/.ccache
           key: ccache-x86_64-${{ inputs.group }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -394,7 +395,7 @@ jobs:
 
       - name: Upload tarball
         if: steps.make.outputs.done == 'true' && inputs.group == 'assemble'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, as upstream
         with:
           name: ${{ inputs.build_name }}
           path: |
