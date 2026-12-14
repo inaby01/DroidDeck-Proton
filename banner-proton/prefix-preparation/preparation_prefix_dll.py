@@ -34,7 +34,6 @@ from preparation_assets import (
     asset_blockers,
     digest_json,
     inspect_assets_from_folder,
-    measure_stream,
     pe_machine,
     source_path,
     validate_manifest,
@@ -51,22 +50,31 @@ from preparation_common import (
     safe_path,
     string,
 )
+from preparation_prefix_dll_state import (  # noqa: F401 -- re-exported for the tool's callers and tests
+    DESTINATION,
+    LIMIT,
+    NAME,
+    REFERENCE,
+    WINE_MARKERS,
+    _identity,
+    _matches,
+    _pe_of,
+    _read_all,
+    _write_all,
+    examine,
+    matches_asset,
+    state_of,
+)
 
 HANDLER = "prefix-dll"
 RECORDS = "prefix-dlls"
 SCOPE = "registered-game-prefix-dll"
 ID_PREFIX = "prefixdll-"
-DESTINATION = "syswow64"
-# Wine places this x86 builtin in every 64-bit prefix's syswow64.
-REFERENCE = "kernel32.dll"
-NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\.(?i:dll)\Z", re.ASCII)
-LIMIT = 64 * 1024 * 1024
 RESERVE = 16 * 1024 * 1024
 # ``linked`` is read from 0.29.0 records only.
 PHASES = ("planned", "created", "linked", "present-verified", "failed")
 IDENTIFIED = ("created", "linked", "present-verified")
 BUILTIN_ROOTS = ("files/lib/wine/", "files/share/default_pfx")
-WINE_MARKERS = (b"Wine builtin DLL", b"Wine placeholder DLL")
 
 
 def validate_prefix_dll_recipe(item):
@@ -102,23 +110,6 @@ def builtin_names(inventory):
     """Basenames (lower case) the verified Proton payload ships as builtins or prefix templates."""
     return {name.rsplit("/", 1)[-1].lower() for name, entry in inventory.entries.items()
             if entry["kind"] in ("file", "hardlink", "symlink") and name.startswith(BUILTIN_ROOTS)}
-
-
-def _identity(info):
-    return {"device": info.st_dev, "inode": info.st_ino}
-
-
-def _matches(fd, name):
-    return sorted(entry for entry in os.listdir(fd) if entry.isascii() and entry.lower() == name)
-
-
-def _pe_of(path_or_fd, dir_fd=None):
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    descriptor = os.open(path_or_fd, flags, dir_fd=dir_fd)
-    with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_size <= LIMIT, "reference is not a bounded regular file")
-        return pe_machine(stream, info.st_size)
 
 
 def check_layout(fd, directory, inventory, tool, previous_slots=()):
@@ -173,52 +164,6 @@ def require_own_layout(compatdata, inventory, tool):
         os.close(fd)
 
 
-def examine(fd, name):
-    """Raw facts about the destination name in an opened directory (read-only)."""
-    matches = _matches(fd, name)
-    if not matches:
-        return {"kind": "none"}
-    if len(matches) > 1:
-        return {"kind": "multiple", "names": matches}
-    info = os.stat(matches[0], dir_fd=fd, follow_symlinks=False)
-    if stat.S_ISLNK(info.st_mode):
-        return {"kind": "symlink", "name": matches[0]}
-    if not stat.S_ISREG(info.st_mode):
-        return {"kind": "other", "name": matches[0]}
-    if info.st_size > LIMIT:
-        return {"kind": "file", "name": matches[0], "identity": _identity(info), "links": info.st_nlink, "measured": None}
-    descriptor = os.open(matches[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    with os.fdopen(descriptor, "rb") as stream:
-        opened = os.fstat(stream.fileno())
-        require((opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino), "destination changed during inspection")
-        head = stream.read(0x80)
-        try:
-            measured = measure_stream(stream, LIMIT, "pe")
-        except Invalid:
-            measured = None
-    marker = any(mark in head[0x40:0x80] for mark in WINE_MARKERS)
-    return {"kind": "file", "name": matches[0], "identity": _identity(opened), "links": opened.st_nlink,
-            "size": opened.st_size, "measured": measured, "wine_marker": marker}
-
-
-def _read_all(fd, size):
-    data = bytearray()
-    while len(data) < size:
-        chunk = os.pread(fd, min(1024 * 1024, size - len(data)), len(data))
-        require(chunk, "file shrank while reading")
-        data += chunk
-    require(not os.pread(fd, 1, size), "file grew while reading")
-    return bytes(data)
-
-
-def _write_all(fd, data):
-    offset = 0
-    while offset < len(data):
-        written = os.pwrite(fd, data[offset:offset + 1024 * 1024], offset)
-        require(written > 0, "short write")
-        offset += written
-
-
 def load_asset(root, spec):
     """The asset bytes, read once and checked against the declaration (before anything is created)."""
     with regular_open(source_path(root, spec), LIMIT) as source:
@@ -231,29 +176,6 @@ def load_asset(root, spec):
     require((len(data), hashlib.sha256(data).hexdigest(), machine) ==
             (spec["expected_size"], spec["expected_sha256"], spec["pe_machine"]), "asset differs from its declaration")
     return data
-
-
-def matches_asset(facts, spec):
-    measured = facts.get("measured")
-    return (measured is not None and not facts.get("wine_marker") and
-            (measured["size"], measured["sha256"], measured["pe_machine"]) ==
-            (spec["expected_size"], spec["expected_sha256"], spec["pe_machine"]))
-
-
-def state_of(facts, spec):
-    """Design 5: absent / present-verified / incompatible from the destination facts."""
-    if facts["kind"] == "none":
-        return {"state": "absent"}
-    reasons = {"multiple": "several files differ only in case", "symlink": "symbolic link", "other": "not a regular file"}
-    if facts["kind"] in reasons:
-        return {"state": "incompatible", "reason": reasons[facts["kind"]]}
-    if facts.get("wine_marker"):
-        return {"state": "incompatible", "reason": "Wine builtin or placeholder file"}
-    if not matches_asset(facts, spec):
-        return {"state": "incompatible", "reason": "size, hash or architecture differs"}
-    if facts["links"] != 1:
-        return {"state": "incompatible", "reason": "several links"}
-    return {"state": "present-verified"}
 
 
 def inspect_prefix_dll(compatdata, item, inventory, tool, previous_slots=()):
