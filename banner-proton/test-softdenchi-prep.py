@@ -148,10 +148,13 @@ class Base(unittest.TestCase):
     def decide(self, compat, **keywords):
         state = self.launch_of(compat, **keywords)
         try:
-            return state.decide(), state
-        finally:
-            if state.record is None:
-                state.close()
+            decision = state.decide()
+        except BaseException:
+            state.close()  # the process ends after a stop
+            raise
+        if state.record is None:
+            state.close()
+        return decision, state
 
     def make_prefix(self, compat, lib_dir=None, version=PREFIX_VERSION):
         """What init_session leaves: the template's registry, syswow64 with a link to the builtin, the
@@ -234,6 +237,21 @@ class PrefixStateTests(Base):
         (compat / "pfx").write_text("x")
         self.assertEqual(self.state(compat), "other")
 
+    def test_links_below_windows(self):
+        compat = self.compat()
+        system = compat / "pfx/drive_c/windows/system32"
+        system.mkdir(parents=True)
+        (system / "real.dll").write_bytes(b"x")
+        (system / "alias.dll").symlink_to("real.dll")
+        self.assertEqual(self.state(compat), "takeable")  # a link to a file: copy_pfx leaves an existing name
+        outside = self.root / "outside"
+        outside.mkdir()
+        (compat / "pfx/drive_c/windows/syswow64").symlink_to(outside)
+        self.assertEqual(self.state(compat), "link")
+        (compat / "pfx/drive_c/windows/syswow64").unlink()
+        (system / "gone.dll").symlink_to(self.root / "missing")
+        self.assertEqual(self.state(compat), "link")
+
     def test_windows_folder_as_a_link_is_not_takeable(self):
         compat = self.compat()
         (compat / "pfx/drive_c").mkdir(parents=True)
@@ -311,6 +329,19 @@ class DecisionTests(Base):
             self.decide(compat)
         self.assertEqual(caught.exception.code, "request-already-done")
         self.assertEqual(self.stopped_code(place), "request-already-done")
+
+    def test_a_mark_that_cannot_be_linked_leaves_no_mark(self):
+        compat = self.compat()
+        place = self.request(compat)
+        with mock.patch.object(prep.os, "link", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaises(prep.Stop) as caught:
+            self.decide(compat)
+        self.assertEqual(caught.exception.code, "mark-unwritable")
+        self.assertEqual(sorted(os.listdir(compat)), [])
+        self.assertEqual(json.loads((place / launch.RESULT).read_text())["state"], "failed")
+        decision, state = self.decide(compat)  # the next launch takes the request again
+        self.addCleanup(state.close)
+        self.assertEqual(decision, "claimed")
 
     def test_a_previous_result_goes_to_attempts(self):
         compat = self.compat()
@@ -670,6 +701,25 @@ class StageTests(Base):
                 # The next launch reads nothing and goes on.
                 with mock.patch.object(launch, "read_json", side_effect=AssertionError("read")):
                     self.assertIsNone(self.decide(compat)[0])
+
+    def test_a_done_result_stays_done_when_the_mark_cannot_be_set(self):
+        compat = self.compat()
+        original = prep.Launch._write_mark
+
+        def failing(launch_state, request_id, state):
+            if state == "done":
+                raise OSError(28, "No space left on device")
+            return original(launch_state, request_id, state)
+        with mock.patch.object(prep.Launch, "_write_mark", failing), self.assertRaises(prep.Stop) as caught:
+            self.run_launch(compat)
+        self.assertEqual(caught.exception.code, "unexpected")
+        place = self.place()
+        self.assertEqual(json.loads((place / launch.RESULT).read_text())["state"], "done")
+        self.assertEqual((compat / launch.MARK).read_bytes(), launch.mark_bytes("a" * 32, "preparing"))
+        # The next launch finishes the mark and keeps the checked prefix.
+        self.assertIsNone(self.decide(compat)[0])
+        self.assertEqual((compat / launch.MARK).read_bytes(), launch.mark_bytes("a" * 32, "done"))
+        self.assertTrue((compat / "pfx/drive_c/windows/syswow64/mfc42.dll").exists())
 
     def test_one_byte_off_stops_before_wine(self):
         compat = self.compat()

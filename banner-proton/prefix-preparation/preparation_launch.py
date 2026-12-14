@@ -11,6 +11,7 @@ The asset table (names, sizes, SHA-256) is fixed here; a request only names the 
 steps. Nothing in this module starts Wine. Readers open files without following a link.
 """
 
+import errno
 import json
 import os
 import re
@@ -283,11 +284,46 @@ def prefix_state(compatdata_fd):
                 return "unknown"
             if kind == "link":
                 return "link"
-            return "takeable" if kind == "dir" else "occupied"
+            if kind != "dir":
+                return "occupied"
+            # Proton copies the template into these folders following links (copy_pfx): a link to a folder
+            # (or one that cannot be told) anywhere below would let the copy write outside the prefix.
+            try:
+                return "takeable" if _no_folder_links(drive, "windows") else "link"
+            except OSError:
+                return "unknown"
         finally:
             os.close(drive)
     finally:
         os.close(pfx)
+
+
+WALK_LIMIT = 100000
+
+
+def _no_folder_links(parent_fd, name, budget=None):
+    """True when the folder ``name`` (opened without following) holds no link to a folder and no link
+    whose target cannot be told, at any depth. Raises OSError, also past WALK_LIMIT entries."""
+    budget = [WALK_LIMIT] if budget is None else budget
+    fd = open_folder(name, parent_fd)
+    try:
+        for entry in os.listdir(fd):
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise OSError(errno.E2BIG, "too many entries")
+            info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                try:
+                    target = os.stat(entry, dir_fd=fd, follow_symlinks=True)
+                except OSError:
+                    return False
+                if not stat.S_ISREG(target.st_mode):
+                    return False
+            elif stat.S_ISDIR(info.st_mode) and not _no_folder_links(fd, entry, budget):
+                return False
+        return True
+    finally:
+        os.close(fd)
 
 
 def registry_state(compatdata_fd):

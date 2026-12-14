@@ -419,13 +419,23 @@ class Launch:
         return exe == base or exe.startswith(base.rstrip("/") + "/")
 
     def _place_mark(self):
-        fd = os.open(launch.MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+        """The first mark, written whole under another name and then linked to its name (never replacing
+        one), so that a stop at any point leaves either no mark or a complete one."""
+        temporary = launch.MARK + ".tmp-" + secrets.token_hex(4)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                      dir_fd=self.compat_fd)
         try:
-            os.write(fd, launch.mark_bytes(self.request["request_id"], "preparing"))
-            os.fsync(fd)
+            try:
+                os.write(fd, launch.mark_bytes(self.request["request_id"], "preparing"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.link(temporary, launch.MARK, src_dir_fd=self.compat_fd, dst_dir_fd=self.compat_fd, follow_symlinks=False)
         finally:
-            os.close(fd)
+            try:
+                os.unlink(temporary, dir_fd=self.compat_fd)
+            except OSError:
+                pass
         os.fsync(self.compat_fd)
 
     def _write_mark(self, request_id, state):
@@ -562,12 +572,10 @@ class Launch:
         try:
             Preparation(self, env, prefix_dir, wine, wineserver).run()
         except Stop as exc:
-            self.record.fail(str(exc))
-            self._clean_work()
+            self._failed(str(exc))
             raise
         except Exception as exc:
-            self.record.fail(type(exc).__name__ + ": " + str(exc))
-            self._clean_work()
+            self._failed(type(exc).__name__ + ": " + str(exc))
             raise Stop("unexpected " + type(exc).__name__ + " (see result.json)", "unexpected") from exc
         after = self.request["after"]
         seconds = time.time() - self.record.data["started_at"]
@@ -575,6 +583,14 @@ class Launch:
                                           "the game starts from the next launch"))
         self.close()
         return after
+
+    def _failed(self, reason):
+        """A stop after the stages: a result already "done" stays "done" (the prefix was checked; only the
+        mark could not be set, and the next launch sets it), anything else becomes "failed"."""
+        if self.record.data["state"] != "done":
+            self.record.fail(reason)
+        self._clean_work()
+        self.close()
 
     def _clean_work(self):
         try:
