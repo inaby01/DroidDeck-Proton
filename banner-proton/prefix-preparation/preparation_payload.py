@@ -239,8 +239,12 @@ ADOPTION_REWRITES = ("compatibilitytool.vdf", "toolmanifest.vdf")
 # (path, the archive's sha256), is exactly that result, computed from the archive's file with the
 # hook's rules (prefix preparation 1.4.3).
 HOOK_REWRITES = {
+    # 11-12.8-softdenchi-r2 and r3.
     ("protonfixes/files/bin/zenity", "a75c846e9461aef13120686cdf62750025e8fa2f234d71cd6b9846cace50c561"):
         "ec98ca5b1fd60e8f9b1b73ed05a91b2729f6d9c9b9d81953fd315ceef817aba1",
+    # 11-14.8-softdenchi-r4 (2.0.0; the hook's rules are the same in DroidDeck 0.8.0085).
+    ("protonfixes/files/bin/zenity", "bcb842a9ecdd0c105e9a5629477a620ac5391099e26a764ea7682d6285b9fc6a"):
+        "61bf6241478baeab7712554865d177f7649047f81149453dad8d58ef8b183667",
 }
 # How many more differing objects a TreeMismatch lists beside the first (diagnostics only).
 MORE_DIFFERENCES = 31
