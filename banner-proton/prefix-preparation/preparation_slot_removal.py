@@ -16,7 +16,7 @@ ASIDE = ".prefix-preparation-aside-"
 STAGING = ".prefix-preparation-staging-"
 PROBE = ".prefix-preparation-probe-"
 OPERATIONS = ("delete", "replace", "leftover")
-# "done" and "stopped" end an operation; "running" and "partial" are continued by opening 10.
+# "done" and "stopped" end an operation; "running" and "partial" are continued by opening recovery.sh 3.
 ENDED = ("done", "stopped")
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 

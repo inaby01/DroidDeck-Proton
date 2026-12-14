@@ -9,6 +9,7 @@
 4. Withdraw a request and clear its place; the prefix and its mark are not touched.
 """
 
+import os
 from pathlib import Path
 
 import preparation_launch_view as view_of
@@ -198,10 +199,31 @@ def redo(ctx, games, report):
 
 # ---- 4: withdrawing a request ------------------------------------------------------------------------
 
+UNREGISTERED = "（登録なし）"
+
+
+def unregistered_places(ctx, games):
+    """Views of request places whose ID no registration has any longer (design 7.4: they can be withdrawn)."""
+    import preparation_launch as launch
+    try:
+        names = sorted(os.listdir(view_of.place_root(ctx.home)))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    settings_view = view_of.read_settings(ctx.steam, ctx.settings)
+    bundle = view_of.bundle_slot(ctx.config)
+    found = []
+    for name in names:
+        if launch.folder_id(name) == name and name not in games:
+            item = view_of.observe(ctx, name, UNREGISTERED, settings_view, bundle)
+            item["inside"] = []
+            found.append(item)
+    return found
+
+
 def withdraw(ctx, games, report):
     import preparation_launch_write as write
     import preparation_selection as selection
-    items = [item for item in _views(ctx, games) if item["place"]["kind"] != "absent"]
+    items = [item for item in _views(ctx, games) if item["place"]["kind"] != "absent"] + unregistered_places(ctx, games)
     eligible = []
     for item in items:
         target = view_of.withdraw_target(item)

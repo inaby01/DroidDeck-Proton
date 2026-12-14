@@ -92,8 +92,11 @@ A bundle produces four scripts. Each embeds the same sources and the bundle, and
   rewrite of a static program are accepted as before.
 - "Placed" and "usable" are told apart: usable means adopted (the wrapper is there, the manifest names
   it, the catalog registers the folder's tool ID for windows, the entry points are executable). Only a
-  usable preparation Proton can be chosen for a request; DroidDeck starts another Proton for a game
-  whose `config.vdf` entry names an unusable one.
+  usable preparation Proton can be chosen for a request. A game whose `config.vdf` entry names a folder
+  that is placed but not adopted yet (after `recovery.sh` 3 replaced it) is still started by DroidDeck,
+  but without its wrapper (DroidDeck's environment, DirectAudio and Windows components are left out):
+  `status.sh` says to start Steam once before starting the game. For a folder DroidDeck cannot start,
+  it starts another Proton.
 - Nothing of DroidDeck is read for the placement (no helper templates, no label, no registered game).
 - A placed bundle folder that no longer matches is shown by `prepare.sh` and `status.sh` (what differs)
   and `prepare.sh` goes on with the requests (design 4.3: DroidDeck's launch uses that folder either
@@ -162,7 +165,7 @@ last; an exit is shown only when its operation would accept the game). The state
 
 A stop because the registration ID of the launch did not match (`launch-id`) hides "start the game"
 and names the withdrawal or the redo. A prefix the preparation Proton's SID step would stop (no valid
-SID value and no marker of the current machine-id) says so and offers the redo. The dependencies are
+SID value and no marker of the current machine-id) says so, in the state too, and offers the redo. The dependencies are
 read with the profile of this tool's request record, or of the 1.x initialization record, or the
 default profile (said so).
 
@@ -185,11 +188,12 @@ default profile (said so).
    folders an operation left. Runs without proot.
 4. Withdraw a request: the request and the asset copies are removed, the history moves to `retired`
    and the place is removed. The prefix and its mark are not touched. Refused while the mark is
-   `preparing` (prepare.sh or the redo handle an unfinished prefix).
+   `preparing` (prepare.sh or the redo handle an unfinished prefix). The place of a registration that is
+   gone is listed too. A place that still holds something else afterwards is left and named.
 
 ## The journal and what opening a script continues
 
-Each request, redo and withdrawal is recorded in the private store (`redos/<ID>.json`, schema 2)
+Each request, redo and withdrawal is recorded in the private store (`redos/redo-<32 hex>.json`, schema 2)
 before anything outside the store changes: the request it will write, the confirmed state and whether
 the run made the place. Its steps: withdraw the old request, remove the unfinished (or, for a redo,
 the) prefix and retire the records, move the place's history, write the asset copies, record the

@@ -131,6 +131,24 @@ def usable(steam, directory):
     return tool_id == tool_id_of(directory)
 
 
+def not_adopted(steam, directory):
+    """A placed preparation Proton DroidDeck has not adopted yet but would still start: its own manifest names
+    ``proton``, which is executable, and its catalog is for windows (``droiddeck-proton-run`` tools():
+    no wrapper is needed). DroidDeck's preparations of the launch (game-env, DirectAudio, components) are
+    then left out (Fable review 1, L4)."""
+    from preparation_binding import _raw
+    from preparation_vdf import Document
+    try:
+        root = safe_path(steam / "compatibilitytools.d" / directory, steam)
+        manifest = Document(_raw(root / "toolmanifest.vdf")).node(("manifest",)).value
+        tools = Document(_raw(root / "compatibilitytool.vdf")).node(("compatibilitytools", "compat_tools")).value
+        entry = next(iter(tools.values())).value
+        return (manifest["commandline"].value.split()[0] == "/proton" and os.access(root / "proton", os.X_OK) and
+                "windows" in entry["from_oslist"].value)
+    except FAILURES + (AttributeError, StopIteration):
+        return False
+
+
 def assignment(settings_view, key, steam, bundle):
     """What a launch of ``key`` starts as DroidDeck chooses it from config.vdf (design 7.3's first rows).
 
@@ -150,7 +168,8 @@ def assignment(settings_view, key, steam, bundle):
             directory = SLOT_PREFIX + name.removeprefix(TOOL_PREFIX)
             this = directory == bundle
             good = usable(steam, directory)
-            found.update(directory=directory, kind=("this" if this else "other") + ("" if good else "-unusable"))
+            found.update(directory=directory, kind=("this" if this else "other") + ("" if good else "-unusable"),
+                         not_adopted=not good and not_adopted(steam, directory))
         else:
             found["kind"] = "not-prep"
     choice = (settings_view["games"] or {}).get(key)

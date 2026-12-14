@@ -281,6 +281,17 @@ class RequestTests(LaunchFixture):
         self.assertTrue((self.place() / "request.json").exists())
         self.assertEqual((self.slot / "proton").read_bytes(), b"#!/bin/sh\n# changed\n")
 
+    def test_registrations_not_assigned_are_counted_with_what_to_do(self):
+        _, report, output = self.script("prepare", "n\nn\n")
+        self.assertEqual(report["skipped"]["not-assigned"], 1)
+        self.assertIn("頼まないもの（1本）: 準備用Protonに割り当てられていない登録です", output)
+
+    def test_a_closed_run_does_not_promise_a_continuation(self):
+        text = batch.outcome_text({"status": "closed", "reason": "failed"})
+        self.assertIn("status.sh", text)
+        self.assertNotIn("続きを行います", text)
+        self.assertIn("続きを行います", batch.outcome_text({"status": "running", "reason": "x"}))
+
     def test_cancel_writes_nothing(self):
         _, report, _ = self.script("prepare", "n\nn\n")
         self.assertEqual(report["status"], "cancelled")
@@ -423,6 +434,29 @@ class PreparedTests(LaunchFixture):
         self.assertEqual(before, self.tree(self.compatdata()))
         self.assertEqual(self.row()["state"], "not-verified")
 
+    def test_a_withdrawal_takes_what_an_interrupted_write_left(self):
+        (self.place() / "result.json.tmp-0a1b2c3d").write_text("{")
+        (self.place() / "mfc42.dll.tmp-0a1b2c3d").write_bytes(b"x")
+        _, report, _ = self.script("recovery", "4\n1\ny\n")
+        self.assertEqual(report["status"], "done", report)
+        self.assertFalse(self.place().exists())
+
+    def test_a_withdrawal_that_leaves_something_unknown_says_so(self):
+        (self.place() / "unknown").write_text("x")
+        _, report, output = self.script("recovery", "4\n1\ny\n")
+        self.assertEqual((report["status"], report["withdraw"]["reason"]), ("closed", "place-left"))
+        self.assertIn("unknown", output)
+        self.assertNotIn("取り下げました。", output)
+        self.assertTrue(self.place().exists())
+
+    def test_the_place_of_a_registration_that_is_gone_can_be_withdrawn(self):
+        self.added.write_text(json.dumps([{"appid": 77, "exe": str(self.other_exe), "name": "Unrelated"}]))
+        _, report, output = self.script("recovery", "4\n1\ny\n")
+        self.assertIn("（登録なし） [ID 42]", output)
+        self.assertEqual(report["status"], "done", output)
+        self.assertFalse(self.place().exists())
+        self.assertTrue(self.compatdata().exists())
+
     def test_redo_needs_the_id_and_requests_again(self):
         _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertIsNone(report)  # Cancelled: nothing to save.
@@ -461,6 +495,12 @@ class SixGamesTests(LaunchFixture):
         self.script("status")
         self.assertEqual(self.before, self.tree(self.compatdata()))
         self.assertFalse(self.place().exists())
+
+    def test_a_prefix_the_sid_step_would_stop_says_so_in_its_state(self):
+        (self.compatdata() / "pfx/.softdenchi-user-sid").unlink()
+        _, report, output = self.script("status")
+        self.assertIn("状態: 依存が検証済みでない（SIDの段で止まる見込み）", output)
+        self.assertTrue(report["games"][0]["sid_stop_expected"])
 
     def test_its_row_reads_the_old_profile(self):
         row = self.row()
@@ -576,7 +616,13 @@ class AssignmentRowTests(LaunchFixture):
 
     def test_the_rows_of_the_assignment(self):
         self.map({KEY: TOOL})
-        self.assertEqual(self.row()["state"], "assigned-unusable")
+        row = self.row()
+        # Placed but not adopted: DroidDeck starts it without its wrapper (Fable review 1, L4).
+        self.assertEqual((row["state"], row["launch"], row["exits"]),
+                         ("assigned-unusable", status.LAUNCH_TEXT["not-adopted"], ["steam-once"]))
+        (self.slot / "proton").chmod(0o644)
+        self.assertEqual(self.row()["exits"], ["replace", "choose"])
+        (self.slot / "proton").chmod(0o755)
         INSTALL["adopt"](self.slot, TOOL)
         self.map({KEY: "SoftDenchi-Prep-Proton-11-12.8-softdenchi-r3"})
         self.assertEqual(self.row()["state"], "assigned-unusable")

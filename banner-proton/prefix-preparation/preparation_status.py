@@ -43,6 +43,7 @@ EXIT_TEXT = {
     "launch": "ゲームを起動してください",
     "choose": "画面でこの束の準備用Proton（{slot}）を選び、Steamを1回起動して閉じてください。そのあと、もう一度 status.sh を見てください",
     "choose-pending": "画面では選んであります。Steamを1回起動して閉じてください。そのあと、もう一度 status.sh を見てください",
+    "steam-once": "Steamを1回起動して閉じてください（本体が取り込みます）。そのあと、もう一度 status.sh を見てください",
     "replace": "prepare.sh で準備用Protonを置き直してください",
     "request": "prepare.sh で準備を頼んでください",
     "withdraw": "recovery.sh の4（依頼の取り下げ）で、依頼を片付けられます",
@@ -57,6 +58,8 @@ EXIT_TEXT = {
 LAUNCH_TEXT = {
     "pending": "今の割り当て（{name}）で起動します（この束の準備用Protonは、まだ使われません）",
     "unusable": "本体が、既定やほかのProtonで起動します（準備用Protonの準備と片付けは働きません）",
+    "not-adopted": "本体がまだ取り込んでいないので、本体のラッパー（環境の設定・DirectAudio・Windows部品）を通らずに、"
+                   "この準備用Protonで起きます（依頼があれば準備も走ります）。Steamを1回起動して閉じるまで、起動しないでください",
     "previous-same": "前の版で、今までどおり起動します",
     "previous-other": "前の版が起動の中の準備を持つ版なら、起動は止まるか、その版の準備が走ります。r3 は持たないので、準備なしで進みます",
     "not-prep": "今の割り当て（{name}）のProtonで進みます（準備用Protonの準備と片付けは働きません）",
@@ -288,6 +291,8 @@ def _assignment_row(ctx, view, game, judged, assignment_row, name, finish):
     if assignment_row == "pending":
         return finish("pending", LAUNCH_TEXT["pending"].format(name=_note(name)), ["choose-pending"])
     if assignment_row == "assigned-unusable":
+        if view["assignment"].get("not_adopted"):
+            return finish("assigned-unusable", LAUNCH_TEXT["not-adopted"], ["steam-once"])
         return finish("assigned-unusable", LAUNCH_TEXT["unusable"], ["replace", "choose"])
     if assignment_row == "previous":
         prefix = view_of.registry(view["compat"]) == "present"
@@ -568,7 +573,9 @@ def print_game(ctx, output, found, game, version, report_games):
     if entry["assignment_row"] is not None and entry["state"] in ("unknown", "link") and \
             found["compat"]["folder"] in ("two", "link"):
         print("  割り当て: " + STATE_TEXT[entry["assignment_row"]], file=output)
-    print("  状態: " + STATE_TEXT[entry["state"]], file=output)
+    sid = entry["launch"] == LAUNCH_TEXT["sid"]
+    entry["sid_stop_expected"] = sid
+    print("  状態: " + STATE_TEXT[entry["state"]] + ("（SIDの段で止まる見込み）" if sid else ""), file=output)
     reason = entry["reason"]
     if reason:
         print("  理由: " + _note(UNKNOWN_TEXT.get(reason, reason)), file=output)
@@ -595,6 +602,7 @@ def print_game(ctx, output, found, game, version, report_games):
         print(f"  出口{number}: " + line, file=output)
     report_games.append({"app_id": found["app_id"], "state": entry["state"], "reason": reason,
                          "assignment_row": entry["assignment_row"], "exits": entry["exits"],
+                         "sid_stop_expected": entry["sid_stop_expected"],
                          "mark": found["mark_state"], "prefix": found["compat"]["prefix"],
                          "place": found["place"]["kind"], "request": found["place"]["request"].get("state"),
                          "result": result["data"] if result["status"] == "ok" else result["status"],

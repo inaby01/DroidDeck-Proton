@@ -2,7 +2,7 @@
 7.4) and the journal that lets an interrupted run go on the next time the tool opens.
 
 One run of a game (``prepare.sh``'s request, ``recovery.sh``'s redo or its withdrawal) is recorded in the
-tool's private store (``redos/<ID>.json``, schema 2) before anything outside the store changes:
+tool's private store (``redos/redo-<32 hex>.json``, schema 2) before anything outside the store changes:
 
 0. the request to write, the state that was confirmed and whether the run made the place; then the old
    request.json is moved to the store's ``retired`` folder (a launch now stops with "no request");
@@ -154,8 +154,12 @@ def _exists(fd, name):
 
 
 def _history(place_fd):
+    """The preparation Proton's records of the place, its work folders, and what an interrupted write of the
+    tool or of the preparation Proton left (``<name>.tmp-<hex>``)."""
     names = [name for name in PLACE_HISTORY if _exists(place_fd, name)]
-    names += sorted(name for name in os.listdir(place_fd) if name.startswith((launch.WORK_PREFIX, launch.REQUEST + ".tmp-")))
+    temporary = tuple(name + ".tmp-" for name in (launch.REQUEST, launch.RESULT, launch.STOPPED, launch.MARK) +
+                      tuple(spec["filename"] for spec in launch.STEPS.values()))
+    names += sorted(name for name in os.listdir(place_fd) if name.startswith((launch.WORK_PREFIX,) + temporary))
     return names
 
 
@@ -402,7 +406,8 @@ def run(ctx, key, title, operation, confirmed, plan, *, after, ending="request",
     require(operation in ("request", "redo", "withdraw"), "unknown operation")
     if games is None:
         games = selection.registration_catalog(ctx.environment)[2]
-    require(key in games, "registration missing")
+    # A withdrawal may clear the place of a registration that is gone (design 7.4).
+    require(key in games or operation == "withdraw", "registration missing")
     bundle = view_of.bundle_slot(ctx.config)
     report = {"status": "stopped", "app_id": key, "operation": operation, "ending": ending}
     with PrivateStore(ctx.management, create=True) as store, store.locked(view_of.lock_key(ctx.steam, key)):
@@ -503,7 +508,7 @@ def _locked_run(ctx, store, key, title, operation, confirmed, plan, after, endin
     except FAILURES:
         pass
     report.update({name: record.get(name) for name in ("status", "reason", "prefix", "records", "stages",
-                                                        "error_class", "error", "leftover")})
+                                                        "error_class", "error", "leftover", "left")})
     if request is not None:
         report["request_id"] = request["request_id"]
     return report
@@ -542,6 +547,10 @@ def _carry(ctx, store, record, digest, place, place_fd):
     if record["ending"] != "request":
         _remove_assets(place_fd)
         stages["place_removed"] = remove_place(place, place_fd)
+        if not stages["place_removed"]:
+            # Something else is in the place (or it could not be removed): said so, not reported as done.
+            record.update(status="closed", reason="place-left", left=sorted(os.listdir(place_fd))[:16])
+            return
         record["status"] = "done"
         return
     request = record["request"]

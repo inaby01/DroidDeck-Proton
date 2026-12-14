@@ -1,6 +1,6 @@
 """recovery.sh 3 (1.2.0 as 10): tidy up preparation Protons (design: lifecycle 8).
 
-Three operations, each recorded before it changes anything and continued the next time 10 is
+Three operations, each recorded before it changes anything and continued the next time 3 is
 opened:
 
 - delete a slot this tool placed that nothing names, runs or links to;
@@ -537,7 +537,7 @@ def continue_removal(ctx, store, name, proc_root):
 
 
 def pending_removals(ctx):
-    """Names of the records 10 continues when it is opened (read-only)."""
+    """Names of the records 3 continues when it is opened (read-only)."""
     from preparation_store import PrivateStore
     if not os.path.lexists(ctx.management):
         return []
@@ -647,7 +647,8 @@ def _replace(ctx, screen, bundle, judged):
     print("置き直すProton: " + text(bundle), file=output)
     print("新しいProtonを展開して確かめてから、今のフォルダーと入れ替えます。今の中身は脇に残します（消すのは別の操作です）。",
           file=output)
-    print("置き直したProtonは、本体が取り込み直すまで使えません。置き直したあと、Steamを1回起動して閉じてください。", file=output)
+    print("置き直したProtonは、本体が取り込み直すまで、本体のラッパーを通らずに起きます。置き直したら、ゲームを起動する前に"
+          "Steamを1回起動して閉じてください。", file=output)
     if not placed:
         print("今のフォルダーには、ツールが置いた記録がありません。", file=output)
     if assigned:

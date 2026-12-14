@@ -35,6 +35,8 @@ SKIP_TEXT = {
     "assignment-other-unusable": "取り込まれていない準備用Protonを指しています（画面で選び直してください）",
     "assignment-unreadable": "DroidDeckの割り当て（config.vdf）を読めません",
     "pending": "画面で選んであり、Steamをまだ起動していません（Steamを1回起動して閉じてください）",
+    "not-assigned": "準備用Protonに割り当てられていない登録です（準備するゲームなら、画面でこの束の準備用Protonを選び、"
+                    "Steamを1回起動して閉じてから、もう一度 prepare.sh を実行してください）",
     "prefix-exists": "prefixがすでにあります（status.sh で状態を見てください）",
     "prepared": "準備済みです",
     "already-requested": "準備を頼んであります（起動すると準備します）",
@@ -179,8 +181,11 @@ def request_list(ctx, games):
     import preparation_launch_write as write
     from preparation_status import observe_all
     version = view_of.bundle_version(ctx.config)
-    _, views, _ = observe_all(ctx, games)
+    _, views, others = observe_all(ctx, games)
     requests, skipped = [], {}
+    if others:
+        # Registrations not assigned to a preparation Proton at all (design 7.2's last paragraph).
+        skipped["not-assigned"] = others
     for found in views:
         key = found["app_id"]
         candidate = view_of.candidate(found, version)
@@ -287,7 +292,8 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         else:
             print("準備を頼めるゲームはありません。", file=output)
         for reason, keys in skipped.items():
-            print(f"  頼まないもの（{len(keys)}本）: " + SKIP_TEXT.get(reason, reason), file=output)
+            count = keys if type(keys) is int else len(keys)
+            print(f"  頼まないもの（{count}本）: " + SKIP_TEXT.get(reason, reason), file=output)
         if not placing and not requests:
             report["status"] = "nothing-to-do"
             print("することはありません。", file=output)
@@ -332,6 +338,16 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
     return save(ctx, report, protected)
 
 
+CLOSED_TEXT = {
+    "failed": "書き込みに失敗しました",
+    "prefix-changed": "prefixのフォルダーが確認のときと違いました",
+    "records-changed": "ツールの記録が確認のときと違いました",
+    "place-left": "置き場所に知らないものが残り、消せませんでした",
+    "changed-since-confirmation": "確認のときから状態が変わりました",
+    "game-or-wine-running": "ゲームかWineが動いていました",
+    "assets": "資材を確かめられませんでした",
+    "place-gone": "置き場所がなくなっていました",
+}
 OUTCOME_TEXT = {
     "changed-since-confirmation": "確認したあとで状態が変わったため、何もしていません（もう一度 prepare.sh を実行してください）",
     "game-or-wine-running": "ゲームかWineが動いているため、何もしていません",
@@ -343,11 +359,15 @@ OUTCOME_TEXT = {
 
 def outcome_text(result):
     if result["status"] == "done":
-        return "頼みました（依頼 " + str(result.get("request_id", ""))[:8] + "）"
+        return "頼みました（依頼 " + str(result.get("request_id", ""))[:8] + "）" if result.get("request_id") else "終わりました"
     reason = result.get("reason") or result.get("error_class")
     if result["status"] == "stopped":
         return OUTCOME_TEXT.get(reason, "何もしていません（" + _text(str(reason)) + "）")
-    return "途中で止まりました（" + _text(str(reason)) + "）。もう一度開くと続きを行います"
+    if result["status"] == "running":
+        return "途中で止まりました（" + _text(str(reason)) + "）。もう一度開くと続きを行います"
+    # "closed": the run ended part way and does not go on; what is there now is status.sh's to say.
+    left = "（置き場所に残っているもの: " + _text("、".join(result["left"])) + "）" if result.get("left") else ""
+    return "途中で終わりました（" + _text(CLOSED_TEXT.get(reason, str(reason))) + "）" + left + "。status.sh で状態と次の操作を見てください"
 
 
 # ---- the entry -------------------------------------------------------------------------------------
