@@ -248,6 +248,13 @@ class PrefixStateTests(Base):
         outside.mkdir()
         (compat / "pfx/drive_c/windows/syswow64").symlink_to(outside)
         self.assertEqual(self.state(compat), "link")
+        found = []
+        fd = launch.open_folder(str(compat))
+        try:
+            self.assertEqual(launch.prefix_state(fd, found), "link")
+        finally:
+            os.close(fd)
+        self.assertEqual(found, ["drive_c/windows/syswow64"])
         (compat / "pfx/drive_c/windows/syswow64").unlink()
         (system / "gone.dll").symlink_to(self.root / "missing")
         self.assertEqual(self.state(compat), "link")
@@ -720,6 +727,21 @@ class StageTests(Base):
         self.assertIsNone(self.decide(compat)[0])
         self.assertEqual((compat / launch.MARK).read_bytes(), launch.mark_bytes("a" * 32, "done"))
         self.assertTrue((compat / "pfx/drive_c/windows/syswow64/mfc42.dll").exists())
+
+    def test_a_done_result_that_cannot_be_saved_keeps_the_reason(self):
+        compat = self.compat()
+        original = prep.Record.save
+
+        def failing(record):
+            if record.data["state"] == "done":
+                raise OSError(28, "No space left on device")
+            return original(record)
+        with mock.patch.object(prep.Record, "save", failing), self.assertRaises(prep.Stop):
+            self.run_launch(compat)
+        result = json.loads((self.place() / launch.RESULT).read_text())
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("No space left on device", result["reason"])
+        self.assertEqual((compat / launch.MARK).read_bytes(), launch.mark_bytes("a" * 32, "preparing"))
 
     def test_one_byte_off_stops_before_wine(self):
         compat = self.compat()

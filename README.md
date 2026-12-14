@@ -472,15 +472,19 @@ checks the prefix offline with the tool's inspection. `result.json` in the reque
 each stage; the mark becomes `done` last, and a `done` prefix starts without reading the request.
 The request's `after` starts the game in the same launch (`game`) or ends it with status 0 (`exit`).
 A launch without a mark and without a place reads nothing more, so prefixes the tool prepared before
-are not affected. After a stopped preparation the next launch removes that unfinished prefix (`pfx`,
-`version`, `config_info`, `tracked_files`; links are never followed) and prepares again, but only
-when the mark, the request and the result name the same request, this version made it, the launch's
-registration ID is the folder's, the program is not inside the folder, no Wine of the prefix runs and
-no other runtime used it (another Proton's `config_info` library line or `version`, or
-`pfx/.droiddeck-bionic`). Anything else stops the launch with status 1 and removes nothing; the reason goes to the session
-log and, when the place is the user's own folder, to `stopped.json` when the launch stops before it
-starts an attempt (also after an earlier attempt stopped) or to that attempt's `result.json` once it
-has started one. The preparation runs only without proot under
+are not affected. A request is taken only when the prefix is not there yet or holds nothing but
+`drive_c/windows/...` without links to folders below it. After a stopped preparation the next launch
+removes that unfinished prefix (`pfx`, `version`, `config_info`, `tracked_files`; links are never
+followed) and prepares again, but only when the mark and a valid request name the same request, no
+result of that request says `done`, a readable result names this version, the launch's registration
+ID is the folder's, the program is inside neither the folder nor an unknown place, no Wine of the
+prefix runs and no other runtime used it (another Proton's `config_info` library line or `version`,
+or `pfx/.droiddeck-bionic`). A result that says `done` is kept even when the mark could not be set;
+the next launch sets it. Anything else stops the launch with status 1 and removes nothing; the
+reason goes to the session log and, when the place is the user's own folder, to `stopped.json` when
+the launch stops before it starts an attempt (also after an earlier attempt stopped) or to that
+attempt's `result.json` once it has started one (except when only the mark could not be set: then
+the session log only). The preparation runs only without proot under
 DroidDeck's handoff (`DDNATV_ROOT`, `DD_SPAWN`, `DD_HANDOFF`). The tool's reading modules it uses are
 shipped beside `proton`, from the same source, with `softdenchi_prep_version` (the build's name).
 

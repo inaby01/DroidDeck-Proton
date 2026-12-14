@@ -324,10 +324,12 @@ class Launch:
         if place != "dir":
             raise self._stop("the request place is not a folder", "place-unsafe")
         self._open_place()
-        prefix = launch.prefix_state(self.compat_fd) if self.compat_fd is not None else "absent"
+        found = []
+        prefix = launch.prefix_state(self.compat_fd, found) if self.compat_fd is not None else "absent"
         request, problem = self._read_request()
         if prefix not in ("absent", "takeable"):
-            raise self._stop("a request is waiting, but this prefix was there before it (" + prefix + "); "
+            what = prefix + (": pfx/" + found[0] if found else "")
+            raise self._stop("a request is waiting, but this prefix was there before it (" + what + "); "
                              "nothing is removed", "prefix-before-request")
         if request is None:
             raise self._stop("the request place has no valid request (" + problem + ")", "request-invalid")
@@ -420,7 +422,9 @@ class Launch:
 
     def _place_mark(self):
         """The first mark, written whole under another name and then linked to its name (never replacing
-        one), so that a stop at any point leaves either no mark or a complete one."""
+        one), then synced. With a real hard link a stop leaves either no mark or a complete one. Without
+        proot DroidDeck's hook makes the link a copy (Android allows no hard links there), created under the
+        mark's name and filled afterwards, so the mark is opened and synced once it is there."""
         temporary = launch.MARK + ".tmp-" + secrets.token_hex(4)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                      dir_fd=self.compat_fd)
@@ -431,6 +435,11 @@ class Launch:
             finally:
                 os.close(fd)
             os.link(temporary, launch.MARK, src_dir_fd=self.compat_fd, dst_dir_fd=self.compat_fd, follow_symlinks=False)
+            placed = os.open(launch.MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=self.compat_fd)
+            try:
+                os.fsync(placed)
+            finally:
+                os.close(placed)
         finally:
             try:
                 os.unlink(temporary, dir_fd=self.compat_fd)
@@ -632,8 +641,14 @@ class Record:
             pass
 
     def finish(self):
+        before = {key: self.data[key] for key in ("state", "stage", "ended_at")}
         self.data.update(state="done", stage=None, ended_at=time.time())
-        self.save()
+        try:
+            self.save()
+        except BaseException:
+            # Not saved: what is on disk is still "started", and the stop's reason is written over it.
+            self.data.update(before)
+            raise
 
 
 class Preparation:

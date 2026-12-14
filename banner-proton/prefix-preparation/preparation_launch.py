@@ -231,13 +231,15 @@ def _kind(directory_fd, name):
     return "other"
 
 
-def prefix_state(compatdata_fd):
+def prefix_state(compatdata_fd, found=None):
     """The pfx folder of an opened compatdata folder, without following links:
 
     "absent" (no pfx), "takeable" (a pfx holding nothing but drive_c/windows/..., which DroidDeck
     puts before Proton for Windows components), "present" (pfx/system.reg is there), "occupied"
-    (no system.reg, other content), "link" (pfx or a folder on the way is a link), "other" (pfx
-    is not a folder) or "unknown" (it could not be read)."""
+    (no system.reg, other content), "link" (pfx, drive_c or windows is a link, or below windows
+    there is a link to a folder or one whose target cannot be told: Proton's copy_pfx would write
+    through it), "other" (pfx is not a folder) or "unknown" (it could not be read). For a link below
+    windows, its path from pfx is appended to ``found`` (a list) when one is given."""
     try:
         kind = _kind(compatdata_fd, "pfx")
     except OSError:
@@ -289,9 +291,14 @@ def prefix_state(compatdata_fd):
             # Proton copies the template into these folders following links (copy_pfx): a link to a folder
             # (or one that cannot be told) anywhere below would let the copy write outside the prefix.
             try:
-                return "takeable" if _no_folder_links(drive, "windows") else "link"
+                link = _folder_link(drive, "windows")
             except OSError:
                 return "unknown"
+            if link is None:
+                return "takeable"
+            if found is not None:
+                found.append("drive_c/" + link)
+            return "link"
         finally:
             os.close(drive)
     finally:
@@ -301,10 +308,16 @@ def prefix_state(compatdata_fd):
 WALK_LIMIT = 100000
 
 
-def _no_folder_links(parent_fd, name, budget=None):
-    """True when the folder ``name`` (opened without following) holds no link to a folder and no link
-    whose target cannot be told, at any depth. Raises OSError, also past WALK_LIMIT entries."""
+WALK_DEPTH = 64
+
+
+def _folder_link(parent_fd, name, budget=None, depth=0):
+    """The path (from ``name``) of the first link to a folder, or link whose target cannot be told, in the
+    folder ``name`` (opened without following) at any depth; None when there is none. Raises OSError,
+    also past WALK_LIMIT entries or WALK_DEPTH levels."""
     budget = [WALK_LIMIT] if budget is None else budget
+    if depth > WALK_DEPTH:
+        raise OSError(errno.ELOOP, "too deep")
     fd = open_folder(name, parent_fd)
     try:
         for entry in os.listdir(fd):
@@ -316,12 +329,14 @@ def _no_folder_links(parent_fd, name, budget=None):
                 try:
                     target = os.stat(entry, dir_fd=fd, follow_symlinks=True)
                 except OSError:
-                    return False
+                    return name + "/" + entry
                 if not stat.S_ISREG(target.st_mode):
-                    return False
-            elif stat.S_ISDIR(info.st_mode) and not _no_folder_links(fd, entry, budget):
-                return False
-        return True
+                    return name + "/" + entry
+            elif stat.S_ISDIR(info.st_mode):
+                below = _folder_link(fd, entry, budget, depth + 1)
+                if below is not None:
+                    return name + "/" + below
+        return None
     finally:
         os.close(fd)
 
