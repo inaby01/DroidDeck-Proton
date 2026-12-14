@@ -559,6 +559,11 @@ def _carry(ctx, store, record, digest, place, place_fd):
                            store.record_hash((view_of.LAUNCH_REQUESTS,), record["app_id"] + ".json"))
         stages["recorded"] = True
         save()
+    # The folder DroidDeck will choose now (design 5.2): the one left of the ID, else the unsigned name, as a
+    # removed unfinished prefix may have had the signed name.
+    now = view_of.compat_view(ctx.steam, record["app_id"])
+    require(now["folder"] in ("absent", "dir"), "compatdata changed before the request")
+    record["compatdata"] = now["path"]
     body = request_body(ctx.config, record["compatdata"], request["request_id"], request["steps"], request["after"],
                         request["created_at"])
     _write_request(place_fd, body)

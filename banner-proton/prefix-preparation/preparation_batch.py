@@ -14,6 +14,7 @@ from pathlib import Path
 import preparation_launch_view as view_of
 from preparation_common import (
     VERSION,
+    Invalid,
     adjust_owner_view,
     guest_path,
     require,
@@ -252,14 +253,28 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
             report["earlier"] = found
         stage = "prepare-placement"
         print("この束の準備用Protonを確かめています（配布物を照合します）。", file=output, flush=True)
-        placement = plan_placement(ctx)
-        placing = placement.installation.summary()["action"] == "install-new"
-        report["placement_plan"] = placement.summary()
+        differs = None
+        try:
+            placement = plan_placement(ctx)
+        except Invalid as error:
+            if not hasattr(error, "installed_tree_diagnostic"):
+                raise
+            # design 4.3: what DroidDeck or anything else changed in a placed preparation Proton is shown, and
+            # does not keep requests from being written (the launch uses that folder either way).
+            placement, differs = None, error.installed_tree_diagnostic
+            report["placed_slot_differs"] = differs
+        placing = placement is not None and placement.installation.summary()["action"] == "install-new"
+        if placement is not None:
+            report["placement_plan"] = placement.summary()
         stage = "prepare-list"
         requests, skipped = request_list(ctx, games)
         report["skipped"] = skipped
         print(file=output)
-        if placing:
+        if differs is not None:
+            why = " ".join(str(part) for part in (differs.get("check"), differs.get("relative_path")) if part)
+            print("この束の準備用Protonは置いてありますが、配布物と違います（" + _text(why or "違い") + "）。置き直さずに続けます"
+                  "（置き直すには recovery.sh の3）。", file=output)
+        elif placing:
             print("置くもの: " + _text(placement.installation.customization.directory) + "（DroidDeckのラッパーは書きません。"
                   "置いたあと、Steamを1回起動して閉じると本体が取り込みます）", file=output)
         else:

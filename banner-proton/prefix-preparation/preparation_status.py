@@ -294,6 +294,13 @@ def _assignment_row(ctx, view, game, judged, assignment_row, name, finish):
         same = (mark == "absent" and view["place"]["kind"] == "absent") or (view["prepared"] and prefix)
         text = LAUNCH_TEXT["previous-same" if same else "previous-other"]
         exits = ["choose"]
+        if same and prefix:
+            # design 7.3: with a prefix, what reading its dependencies found is added.
+            view["dependencies"] = read_dependencies(ctx, view, game)
+            if view["dependencies"]["state"] == "running":
+                text += "（ゲームかWineが動いているので、依存は読んでいません）"
+            elif view["dependencies"]["state"] != "verified":
+                text += "（依存は検証済みではありません）"
         if same and prefix and _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
             exits = ["choose", "redo"]

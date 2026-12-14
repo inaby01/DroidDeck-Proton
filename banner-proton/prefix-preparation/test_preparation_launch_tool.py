@@ -272,6 +272,15 @@ class RequestTests(LaunchFixture):
         self.script("prepare", "n\ny\n")
         self.assertEqual(json.loads((self.place() / "request.json").read_bytes())["after"], "exit")
 
+    def test_a_placed_folder_that_differs_is_shown_and_requests_go_on(self):
+        (self.slot / "proton").write_bytes(b"#!/bin/sh\n# changed\n")
+        _, report, output = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertIn("配布物と違います", output)
+        self.assertEqual(report["placed_slot_differs"]["relative_path"], "proton")
+        self.assertTrue((self.place() / "request.json").exists())
+        self.assertEqual((self.slot / "proton").read_bytes(), b"#!/bin/sh\n# changed\n")
+
     def test_cancel_writes_nothing(self):
         _, report, _ = self.script("prepare", "n\nn\n")
         self.assertEqual(report["status"], "cancelled")
@@ -317,6 +326,25 @@ class RequestTests(LaunchFixture):
         retired = list((self.home / ".local/state/droiddeck-prefix-preparation/tool-store/retired").rglob("result.json"))
         self.assertEqual(len(retired), 1)
         self.assertEqual(self.row()["state"], "will-prepare")
+
+    def test_a_request_after_removing_a_signed_folder_names_the_unsigned_one(self):
+        self.register([{"appid": int(LARGE), "exe": str(self.games / "Large.exe"), "name": "Large"}])
+        (self.games / "Large.exe").write_bytes(GAME["pe"]())
+        self.map({KEY: TOOL, LARGE: TOOL})
+        self.script("prepare", "y\ny\n")
+        signed = self.compatdata("-1")
+        (self.compatdata(LARGE)).rename(signed) if self.compatdata(LARGE).exists() else signed.mkdir()
+        request = json.loads((self.place(LARGE) / "request.json").read_bytes())
+        request["compatdata"] = str(signed)
+        (self.place(LARGE) / "request.json").write_text(json.dumps(request))
+        (signed / launch.MARK).write_bytes(launch.mark_bytes(request["request_id"], "preparing"))
+        (self.place(LARGE) / "result.json").write_text(json.dumps(
+            {"schema": 1, "kind": launch.RESULT_KIND, "request_id": request["request_id"], "attempt": 1,
+             "state": "failed", "proton": "other"}))
+        _, report, output = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertFalse(signed.exists())
+        self.assertEqual(json.loads((self.place(LARGE) / "request.json").read_bytes())["compatdata"], str(self.compatdata(LARGE)))
 
     def test_a_partial_prefix_another_runtime_used_is_not_removed(self):
         self.script("prepare", "y\ny\n")
@@ -566,6 +594,11 @@ class AssignmentRowTests(LaunchFixture):
         row = self.row()
         self.assertEqual((row["state"], row["launch"], row["exits"]),
                          ("previous", status.LAUNCH_TEXT["previous-same"], ["choose"]))
+        (self.compatdata() / "pfx").mkdir(parents=True)
+        (self.compatdata() / "pfx/system.reg").write_text("x")
+        (self.compatdata() / "pfx/.softdenchi-user-sid").write_text("S-1-5-21-1-2-10000-1000\n")
+        row = self.row()
+        self.assertEqual(row["launch"], status.LAUNCH_TEXT["previous-same"] + "（依存は検証済みではありません）")
 
 
 class BundleTests(unittest.TestCase):

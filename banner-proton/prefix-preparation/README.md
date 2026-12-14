@@ -95,6 +95,9 @@ A bundle produces four scripts. Each embeds the same sources and the bundle, and
   usable preparation Proton can be chosen for a request; DroidDeck starts another Proton for a game
   whose `config.vdf` entry names an unusable one.
 - Nothing of DroidDeck is read for the placement (no helper templates, no label, no registered game).
+- A placed bundle folder that no longer matches is shown by `prepare.sh` and `status.sh` (what differs)
+  and `prepare.sh` goes on with the requests (design 4.3: DroidDeck's launch uses that folder either
+  way); `recovery.sh` 3 replaces it.
 
 ## Requests
 
