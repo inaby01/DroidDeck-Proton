@@ -95,10 +95,10 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
         hidden = [path for path in self.old.parent.iterdir() if path.name.startswith(removal.REMOVING)]
         self.assertEqual(len(hidden), 1)
         with patch("preparation_processes.observe_slot_users", return_value={"clear": False, "users": 1, "unknown": 0}):
-            _, report, output = self.tidy("q\n")
+            _, _, output = self.tidy("q\n")
         self.assertIn("このフォルダーを使っているプロセスがあります", output)
         self.assertTrue(hidden[0].exists())
-        _, report, output = self.tidy("q\n")
+        self.tidy("q\n")
         self.assertFalse(hidden[0].exists())
 
     def test_nothing_runs_while_a_game_runs(self):
