@@ -457,6 +457,20 @@ class PreparedTests(LaunchFixture):
         self.assertFalse(self.place().exists())
         self.assertTrue(self.compatdata().exists())
 
+    def test_a_stopped_withdrawal_of_a_game_inside_its_prefix_goes_on(self):
+        inside = self.compatdata() / "pfx/drive_c/Game2.exe"
+        inside.write_bytes(GAME["pe"]())
+        self.register([{"appid": 91, "exe": str(inside), "name": "Inside"}])
+        with patch.object(write, "_remove_assets", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                       input_stream=io.StringIO("4\n1\ny\n"), output_stream=io.StringIO(),
+                                       environment=self.environment, steam=self.steam, settings=self.settings,
+                                       home=self.home, entry="recovery")
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
+        self.assertFalse(self.place().exists())
+        self.assertTrue(inside.exists())
+
     def test_redo_needs_the_id_and_requests_again(self):
         _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertIsNone(report)  # Cancelled: nothing to save.
@@ -698,6 +712,13 @@ class AssignmentRowTests(LaunchFixture):
         (self.settings / "games.json").write_text(json.dumps({"version": 1, "games": {KEY: {"valve": False, "dir": SLOT}}}))
         self.assertEqual(self.row()["state"], "pending")
         self.assertEqual(self.row()["exits"], ["choose-pending"])
+
+    def test_a_replaced_slot_chosen_on_the_screen_and_in_config_is_not_waiting_for_the_assignment(self):
+        (self.settings / "games.json").write_text(json.dumps({"version": 1, "games": {KEY: {"valve": False, "dir": SLOT}}}))
+        self.map({KEY: TOOL})  # Placed again, not adopted yet: config.vdf already names it.
+        row = self.row()
+        self.assertEqual((row["state"], row["launch"], row["exits"]),
+                         ("assigned-unusable", status.LAUNCH_TEXT["not-adopted"], ["steam-once"]))
 
     def test_a_previous_version(self):
         other = self.steam / "compatibilitytools.d/SoftDenchi-Prep-Proton 11-12.8-softdenchi-r3"

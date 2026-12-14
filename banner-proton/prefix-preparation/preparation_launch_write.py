@@ -668,10 +668,14 @@ def _continue(ctx, store, name, games):
         if moved:
             # No registered game may lie in what is still to be moved or removed: the run waits, as the 1.x redo
             # did (Codex review, medium 1). Before anything moved, the checks below close the run instead.
-            folders = [base / folder for folder in view_of.prefix_names(key)] + [hidden]
-            if record["operation"] == "redo":
-                folders.append(ctx.home / view_of.WORK_ROOT / key)
-            inside = registered_inside(games, folders)
+            # Only what this run still moves or removes: nothing, for a withdrawal or once all is done (Fable 4, L1).
+            folders = [hidden] if os.path.lexists(hidden) else []
+            if record["records"] != "retired":
+                if states["prefix"] == "pending":
+                    folders += [base / folder for folder in view_of.prefix_names(key)]
+                if states["work"] == "pending":
+                    folders.append(ctx.home / view_of.WORK_ROOT / key)
+            inside = registered_inside(games, folders) if folders else []
             if inside:
                 return {"outcome": "waiting", "reason": "registered-game-inside", "inside": inside}
         else:

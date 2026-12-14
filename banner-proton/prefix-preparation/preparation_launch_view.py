@@ -173,8 +173,10 @@ def assignment(settings_view, key, steam, bundle):
         else:
             found["kind"] = "not-prep"
     choice = (settings_view["games"] or {}).get(key)
+    # Waiting for the assignment only while config.vdf does not name the bundle's tool yet (a bundle slot that is
+    # named but not adopted, right after a replacement, is the "not usable" row: Codex review, low).
     if type(choice) is dict and choice.get("valve") is False and choice.get("dir") == bundle and \
-            choice.get("name", tool_id_of(bundle)) == tool_id_of(bundle) and found["kind"] != "this":
+            choice.get("name", tool_id_of(bundle)) == tool_id_of(bundle) and found["name"] != tool_id_of(bundle):
         found["pending"] = True
     return found
 
