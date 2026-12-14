@@ -637,10 +637,12 @@ def _continue(ctx, store, name, games):
     digest = [found]
     place = view_of.place_root(ctx.home) / launch.folder_id(key)
 
+    moved = False
+
     def close(outcome, reason=None, place_fd=None):
         record.update(status="closed" if outcome != "done" else "done", reason=reason)
-        if place_fd is not None and record.get("place_created") and record.get("prefix") in ("present", "absent") \
-                and record["records"] != "retired" and record["ending"] == "request":
+        # A place this run made goes again only while nothing outside it moved (design 7.2).
+        if place_fd is not None and record.get("place_created") and not moved and record["ending"] == "request":
             record["stages"]["place_removed"] = remove_place(place, place_fd)
         digest[0] = store.write_record(REDOS, name, record, digest[0])
         return {"outcome": outcome, "reason": reason}
@@ -653,19 +655,29 @@ def _continue(ctx, store, name, games):
         if wanted is not None and current["state"] == "valid" and current["id"] == wanted:
             return close("done")
         title = games.get(key, {}).get("title", "ID " + key)
-        # No registered game may lie in what is still to be moved or removed (the prefix, its hidden name, the
-        # 1.x work folder): the run waits, as the 1.x redo did (Codex review, medium 1).
+        # Whether anything outside the place moved, from the record and from what is there: the prefix may have
+        # been renamed right before the record could say so (Fable review 4, M1).
         base = view_of.compatdata_base(ctx.steam)
-        folders = [base / folder for folder in view_of.prefix_names(key)] + [base / redo._moving_name(record["redo_id"])]
-        if record["operation"] == "redo":
-            folders.append(ctx.home / view_of.WORK_ROOT / key)
-        inside = registered_inside(games, folders)
-        if inside:
-            return {"outcome": "waiting", "reason": "registered-game-inside", "inside": inside}
-        moved = record.get("prefix") not in ("present", "absent") or record["records"] == "retired"
-        if not moved:
-            # Before anything outside the place moved: the confirmed state, the eligibility and the confirmation's
-            # strength are checked again, this run's own record not counted as one in progress.
+        hidden = base / redo._moving_name(record["redo_id"])
+        reached = []
+        if record["records"] != "retired":
+            states = redo._states(ctx, store, record)
+            reached = [state for _, state in states["records"]] + [states["prefix"], states["work"]]
+        moved = (record.get("prefix") not in ("present", "absent") or record["records"] == "retired" or
+                 os.path.lexists(hidden) or "moved" in reached)
+        if moved:
+            # No registered game may lie in what is still to be moved or removed: the run waits, as the 1.x redo
+            # did (Codex review, medium 1). Before anything moved, the checks below close the run instead.
+            folders = [base / folder for folder in view_of.prefix_names(key)] + [hidden]
+            if record["operation"] == "redo":
+                folders.append(ctx.home / view_of.WORK_ROOT / key)
+            inside = registered_inside(games, folders)
+            if inside:
+                return {"outcome": "waiting", "reason": "registered-game-inside", "inside": inside}
+        else:
+            # Before anything outside the place moved: the confirmed state, the eligibility (a registered game inside
+            # included) and the confirmation's strength are checked again, this run's own record not counted as one
+            # in progress; a change closes the run and a place it made goes again.
             again = _again(ctx, key, title, view_of.bundle_slot(ctx.config), games)
             again["store"]["unfinished"] = False
             now = snapshot(again)

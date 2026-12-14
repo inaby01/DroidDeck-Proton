@@ -529,6 +529,18 @@ class SixGamesTests(LaunchFixture):
         self.assertEqual(self.before, self.tree(self.compatdata()))
         self.assertFalse(self.place().exists())
 
+    def test_a_redo_stopped_right_after_the_rename_goes_on(self):
+        with patch.object(redo, "_fsync_directory", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                       input_stream=io.StringIO("2\n1\ny\n" + KEY + "\n"), output_stream=io.StringIO(),
+                                       environment=self.environment, steam=self.steam, settings=self.settings,
+                                       home=self.home, entry="recovery")
+        self.assertFalse(self.compatdata().exists())
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
+        self.assertTrue((self.place() / "request.json").exists())
+        self.assertEqual(self.row()["state"], "will-prepare")
+
     def test_a_redo_retires_the_old_records(self):
         _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
         self.assertEqual(report["status"], "done", report)
@@ -594,6 +606,21 @@ class JournalTests(LaunchFixture):
         self.prepare_started(proton="other")
         self.interrupt((redo, "_carry_out"))
         inside = self.compatdata() / "pfx/drive_c/Game2.exe"
+        inside.write_bytes(GAME["pe"]())
+        self.register([{"appid": 91, "exe": str(inside), "name": "Inside"}])
+        _, report, output = self.script("prepare", "n\n")
+        entry = report["earlier"]["continued"][0]
+        # Nothing had moved: the run is closed and the prefix stays (design 7.2; Fable review 4, M2).
+        self.assertEqual((entry["outcome"], entry["reason"]), ("closed", "changed-since-confirmation"), output)
+        self.assertTrue(inside.exists())
+        self.assertNotEqual(self.row()["reason"], "journal-unfinished")
+
+    def test_a_game_registered_in_a_renamed_prefix_makes_the_run_wait(self):
+        self.script("prepare", "y\ny\n")
+        self.prepare_started(proton="other")
+        self.interrupt((redo, "_fsync_directory"))
+        (hidden,) = [path for path in (self.steam / "steamapps/compatdata").iterdir() if path.name.startswith(redo.REMOVING)]
+        inside = hidden / "pfx/drive_c/Game2.exe"
         inside.write_bytes(GAME["pe"]())
         self.register([{"appid": 91, "exe": str(inside), "name": "Inside"}])
         _, report, output = self.script("prepare", "n\n")
