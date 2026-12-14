@@ -530,7 +530,9 @@ def continue_removal(ctx, store, name, proc_root):
         saved.save(status="done")
         return result()
     from preparation_processes import observe_slot_users
-    if not observe_slot_users(hidden, proc_root)["clear"] and record["operation"] == "leftover":
+    # A hidden folder whose catalog and entry point are still there can be started by DroidDeck's fallback
+    # (droiddeck-proton-run does not skip dot names): never removed while anything uses it (Codex review, medium 4).
+    if not observe_slot_users(hidden, proc_root)["clear"]:
         return result(waiting="in-use")
     _remove_hidden(saved, hidden)
     return result()

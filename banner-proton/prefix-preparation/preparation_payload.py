@@ -308,6 +308,18 @@ def _adopted_file(directory_fd, entry_name, name, inventory, adopted, differs):
         adopted["wrapper_sha256"] = digest
 
 
+def _require_adopted_registration(root, adopted):
+    """Files DroidDeck rewrote are accepted by their shape only when they register this folder's tool as
+    DroidDeck uses it (its wrapper, windows, the folder's tool ID): rewrites that do not are a difference the
+    replacement (recovery.sh 3) can repair (Codex review, medium 3)."""
+    if not (adopted["adopted"] and adopted["rewritten"]):
+        return
+    try:
+        _require_registration(root)
+    except (OSError, Invalid) as error:
+        raise TreeMismatch("adopted-registration", "compatibilitytool.vdf", ("registration",)) from error
+
+
 def _require_registration(root):
     tool_id, _ = inspect_registration(root)
     require(tool_id == root.name.replace(" ", "-", 1), "tool registers another name")
@@ -320,6 +332,7 @@ def verify_published_tree(root, inventory, overlays=None, collect=False):
     if _adoptable(overlays):
         adopted = {"wrapper": False, "original": False, "rewritten": {}}
         result = _verify_tree(root, inventory, overlays, hook=True, collect=collect, adopted=adopted)
+        _require_adopted_registration(safe_path(root), adopted)
         result["adopted"] = adopted
         return result
     if not _rewritable(overlays):
@@ -715,6 +728,7 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
     result = _verify_tree(root, inventory, overlays, None if before is None else {"kind": "directory", "mode": 0o700}, redist,
                           rewritten, hook=True, collect=collect, adopted=adopted)
     if adopted is not None:
+        _require_adopted_registration(root, adopted)
         result["adopted"] = adopted
     if rewritten is not None:
         _require_registration(root)

@@ -517,6 +517,18 @@ class SixGamesTests(LaunchFixture):
         self.assertFalse(self.place().exists())
         self.assertEqual(self.before, self.tree(self.compatdata()))
 
+    def test_a_redo_whose_assignment_changed_after_the_confirmation_removes_nothing(self):
+        original = write._again
+
+        def changed(*args):
+            self.map({KEY: "proton_experimental"})
+            return original(*args)
+        with patch.object(write, "_again", changed):
+            _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+        self.assertEqual((report["redo"]["reason"], report["redo"]["changed"]), ("changed-since-confirmation", ["assignment"]))
+        self.assertEqual(self.before, self.tree(self.compatdata()))
+        self.assertFalse(self.place().exists())
+
     def test_a_redo_retires_the_old_records(self):
         _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
         self.assertEqual(report["status"], "done", report)
@@ -560,6 +572,34 @@ class JournalTests(LaunchFixture):
         _, report, output = self.script("prepare", "n\n")
         self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
         self.assertTrue((self.place() / "request.json").exists())
+
+    def interrupt(self, target, text="y\ny\n"):
+        with patch.object(*target, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            ctx = self.ctx(text)
+            batch.interactive_batch(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                    input_stream=ctx.stream, output_stream=ctx.output, environment=self.environment,
+                                    steam=self.steam, settings=self.settings, home=self.home)
+
+    def test_a_run_stopped_before_it_retired_the_old_request_goes_on(self):
+        self.script("prepare", "y\ny\n")
+        self.prepare_started(proton="other")
+        self.interrupt((write, "_retire_names"))
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
+        self.assertFalse(self.compatdata().exists())
+        self.assertEqual(self.row()["state"], "will-prepare")
+
+    def test_a_game_registered_inside_the_prefix_meanwhile_keeps_it(self):
+        self.script("prepare", "y\ny\n")
+        self.prepare_started(proton="other")
+        self.interrupt((redo, "_carry_out"))
+        inside = self.compatdata() / "pfx/drive_c/Game2.exe"
+        inside.write_bytes(GAME["pe"]())
+        self.register([{"appid": 91, "exe": str(inside), "name": "Inside"}])
+        _, report, output = self.script("prepare", "n\n")
+        entry = report["earlier"]["continued"][0]
+        self.assertEqual((entry["outcome"], entry["reason"]), ("waiting", "registered-game-inside"), output)
+        self.assertTrue(inside.exists())
 
     def test_a_place_left_right_after_it_was_made_is_tidied(self):
         (self.compatdata() / "pfx").mkdir(parents=True)

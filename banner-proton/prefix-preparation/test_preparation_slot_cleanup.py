@@ -88,6 +88,19 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
         self.assertEqual(report["status"], "done", output)
         self.assertEqual([path for path in self.slot.parent.iterdir() if path.name.startswith(removal.ASIDE)], [])
 
+    def test_a_stopped_deletion_waits_while_its_hidden_folder_is_used(self):
+        import preparation_slot_cleanup as cleanup
+        with patch.object(cleanup, "_remove_hidden", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.tidy("1\n1\ny\n")
+        hidden = [path for path in self.old.parent.iterdir() if path.name.startswith(removal.REMOVING)]
+        self.assertEqual(len(hidden), 1)
+        with patch("preparation_processes.observe_slot_users", return_value={"clear": False, "users": 1, "unknown": 0}):
+            _, report, output = self.tidy("q\n")
+        self.assertIn("このフォルダーを使っているプロセスがあります", output)
+        self.assertTrue(hidden[0].exists())
+        _, report, output = self.tidy("q\n")
+        self.assertFalse(hidden[0].exists())
+
     def test_nothing_runs_while_a_game_runs(self):
         (self.slot / "proton").write_bytes(b"#!/bin/sh\n# changed\n")
         with patch("preparation_processes.observe_slot_users", return_value={"clear": False}):

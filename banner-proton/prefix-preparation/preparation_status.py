@@ -44,7 +44,7 @@ EXIT_TEXT = {
     "choose": "画面でこの束の準備用Proton（{slot}）を選び、Steamを1回起動して閉じてください。そのあと、もう一度 status.sh を見てください",
     "choose-pending": "画面では選んであります。Steamを1回起動して閉じてください。そのあと、もう一度 status.sh を見てください",
     "steam-once": "Steamを1回起動して閉じてください（本体が取り込みます）。そのあと、もう一度 status.sh を見てください",
-    "replace": "prepare.sh で準備用Protonを置き直してください",
+    "replace": "準備用Protonを置き直してください（置いていないときは prepare.sh、置いてあって配布物と違うときは recovery.sh の3）",
     "request": "prepare.sh で準備を頼んでください",
     "withdraw": "recovery.sh の4（依頼の取り下げ）で、依頼を片付けられます",
     "other-proton": "このまま使うなら、画面でほかのProtonを選んでください（印と置き場所を見るのは、準備用Protonだけです）",

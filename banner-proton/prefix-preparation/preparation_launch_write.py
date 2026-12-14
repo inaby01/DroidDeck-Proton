@@ -453,7 +453,11 @@ def _still_eligible(operation, again, version):
 
 def _locked_run(ctx, store, key, title, operation, confirmed, plan, after, ending, games, bundle, place, place_fd, made,
                 report):
+    import preparation_selection as selection
     version = view_of.bundle_version(ctx.config)
+    # The registrations are read again under the locks: a game registered meanwhile inside the prefix counts.
+    games = selection.registration_catalog(ctx.environment)[2]
+    require(key in games or operation == "withdraw", "registration missing")
     again = _again(ctx, key, title, bundle, games)
 
     def stop(reason, **extra):
@@ -469,6 +473,13 @@ def _locked_run(ctx, store, key, title, operation, confirmed, plan, after, endin
         return stop(reason or "not-eligible")
     if operation == "redo" and view_of.redo_target(again)["strong"] != view_of.redo_target(confirmed)["strong"]:
         return stop("changed-since-confirmation", changed=["strong"])
+    if ending == "request":
+        # What the confirmation said follows the removal (a request) must still hold (Codex review, medium 2).
+        if again["assignment"]["kind"] != "this":
+            return stop("changed-since-confirmation", changed=["assignment"])
+        now = plan_request(ctx.config, games[key])
+        if not now["ok"] or (now["profile_id"], now["steps"]) != (plan["profile_id"], plan["steps"]):
+            return stop("changed-since-confirmation", changed=["plan"])
     # A withdrawal touches only the place, which a preparing launch holds locked; the rest moves a prefix.
     if operation != "withdraw" and not _stopped_view(ctx, key):
         return stop("game-or-wine-running")
@@ -489,6 +500,7 @@ def _locked_run(ctx, store, key, title, operation, confirmed, plan, after, endin
               "app_id": key, "created_ns": time.time_ns(), "operation": operation, "ending": ending,
               "status": "running", "request": request, "confirmed": snapshot(again), "place_created": made,
               "compatdata": again["compat"]["path"], "targets": _pins(ctx, again, operation, records),
+              "strong": view_of.redo_target(again)["strong"] if operation == "redo" else None,
               "retired": {}, "records": "kept", "stages": {}}
     if operation == "withdraw":
         record["targets"] = {"prefix": None, "records": [], "work": None}
@@ -615,6 +627,10 @@ def continue_runs(ctx):
 
 
 def _continue(ctx, store, name, games):
+    import preparation_redo as redo
+    import preparation_selection as selection
+    from preparation_target import registered_inside
+    games = selection.registration_catalog(ctx.environment)[2]  # Read again under the game's lock.
     record, found = store.read_record(REDOS, name)
     require(record.get("status") == "running", "journal changed")
     key = record["app_id"]
@@ -636,15 +652,34 @@ def _continue(ctx, store, name, games):
         current = view_of._request(place_fd, record["compatdata"])
         if wanted is not None and current["state"] == "valid" and current["id"] == wanted:
             return close("done")
-        old = record["confirmed"]["old_request"]
         title = games.get(key, {}).get("title", "ID " + key)
-        if not record["stages"].get("old_request") and old is not None and current["state"] == "valid" and \
-                current["id"] == old:
+        # No registered game may lie in what is still to be moved or removed (the prefix, its hidden name, the
+        # 1.x work folder): the run waits, as the 1.x redo did (Codex review, medium 1).
+        base = view_of.compatdata_base(ctx.steam)
+        folders = [base / folder for folder in view_of.prefix_names(key)] + [base / redo._moving_name(record["redo_id"])]
+        if record["operation"] == "redo":
+            folders.append(ctx.home / view_of.WORK_ROOT / key)
+        inside = registered_inside(games, folders)
+        if inside:
+            return {"outcome": "waiting", "reason": "registered-game-inside", "inside": inside}
+        moved = record.get("prefix") not in ("present", "absent") or record["records"] == "retired"
+        if not moved:
+            # Before anything outside the place moved: the confirmed state, the eligibility and the confirmation's
+            # strength are checked again, this run's own record not counted as one in progress.
             again = _again(ctx, key, title, view_of.bundle_slot(ctx.config), games)
-            changed = [item for item in ("folder", "name", "pin", "mark", "mark_id", "prefix", "old_request",
-                                         "result_id", "result_state") if record["confirmed"][item] != snapshot(again)[item]]
+            again["store"]["unfinished"] = False
+            now = snapshot(again)
+            changed = [item for item in ("folder", "name", "pin", "mark", "mark_id", "prefix", "result_id", "result_state")
+                       if record["confirmed"][item] != now[item]]
+            if not record["stages"].get("old_request") and record["confirmed"]["old_request"] != now["old_request"]:
+                changed.append("old_request")
             operation = record["operation"]
             eligible, _reason = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
+            if operation == "redo" and record.get("strong") is not None and \
+                    view_of.redo_target(again)["strong"] != record["strong"]:
+                changed.append("strong")
+            if record["ending"] == "request" and again["assignment"]["kind"] != "this":
+                changed.append("assignment")
             if changed or not eligible:
                 return close("closed", "changed-since-confirmation", place_fd)
         if record["operation"] != "withdraw" and not _stopped_view(ctx, key):

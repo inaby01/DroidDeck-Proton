@@ -122,6 +122,13 @@ class InstallationTests(unittest.TestCase):
             self.plan()
         self.assertEqual(caught.exception.installed_tree_diagnostic["relative_path"], "toolmanifest.vdf")
 
+    def test_rewrites_that_register_another_tool_are_a_difference(self):
+        directory = self.install_fixture()
+        adopt(directory, "Other-Tool")
+        with self.assertRaisesRegex(Invalid, "existing installation differs") as caught:
+            self.plan()
+        self.assertEqual(caught.exception.installed_tree_diagnostic["check"], "adopted-registration")
+
     def test_droiddecks_copy_of_the_manifest_must_be_the_archives(self):
         directory = self.install_fixture()
         adopt(directory, "SoftDenchi-Prep-Proton-" + CUSTOM["VERSION"])
