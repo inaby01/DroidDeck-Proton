@@ -228,6 +228,16 @@ class PayloadTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             verify_slot(self.installed, self.inspect(), None)
 
+    def test_slot_check_counts_a_fex_folder_made_into_a_file_as_a_difference(self):
+        from preparation_installation import verify_slot
+        _template, inventory = self.redist_fixture()
+        folder = self.installed / 'files/share/fex-emu'
+        (folder / 'AppConfig').rmdir()
+        folder.rmdir()
+        folder.write_bytes(b'')
+        with self.assertRaises(payload.TreeMismatch):
+            verify_slot(self.installed, inventory, None)
+
     @unittest.skipIf(os.geteuid() == 0, "root searches any folder")
     def test_slot_check_counts_an_unsearchable_fex_folder_as_a_difference(self):
         from preparation_installation import verify_slot
@@ -391,6 +401,15 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(payload.runtime_writes(result), {'python_caches': caches})
         with self.assertRaises(Invalid):
             payload.verify_tree(self.installed, inventory)
+
+    def test_python_caches_are_accepted_only_with_appconfig(self):
+        # Before the first launch only DroidDeck's redist step is expected (stage G saw nothing else there).
+        inventory = self.pycache_fixture()
+        self.write_pyc('tool.py')
+        payload.verify_fex_runtime_tree(self.installed, inventory)
+        (self.installed / payload.FEX_RUNTIME_DIRECTORY).rmdir()
+        with self.assertRaises(payload.TreeMismatch):
+            payload.verify_fex_runtime_tree(self.installed, inventory)
 
     def test_runtime_contract_refuses_other_python_cache_content(self):
         cases = {
