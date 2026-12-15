@@ -95,9 +95,14 @@ def mark_launch(env):
     return value
 
 
+def stat_fields(text):
+    # comm can contain spaces and ')' characters. Fields after the final ')' are fixed:
+    # [0] state, [1] ppid, [11] utime, [12] stime, [17] num_threads, [19] starttime.
+    return text[text.rindex(")") + 2:].split()
+
+
 def read_stat(text):
-    # comm can contain spaces and ')' characters. Fields after the final ')' are fixed.
-    fields = text[text.rindex(")") + 2:].split()
+    fields = stat_fields(text)
     return fields[0], int(fields[1]), int(fields[19])
 
 
@@ -810,9 +815,55 @@ def cleanup_enabled(env):
     return env.get("PROTON_SOFTDENCHI_CLEANUP", "1") != "0"
 
 
+# PROTON_SOFTDENCHI_DIAG=1, set only for a launch under investigation (a game whose window does not
+# open after authentication): proton gives Wine these channels unless WINEDEBUG is already set, so
+# each process's modules show whether it got past Wine's start-up, and the observer samples the
+# state of this prefix's processes every DIAGNOSTIC_SECONDS once the game has been seen.
+DIAGNOSTIC_KEY = "PROTON_SOFTDENCHI_DIAG"
+DIAGNOSTIC_WINEDEBUG = "+timestamp,+pid,+tid,+loaddll"
+DIAGNOSTIC_SECONDS = 10
+WCHAN_LIMIT = 64
+
+
+def diagnostics_wanted(env):
+    return env.get(DIAGNOSTIC_KEY) == "1"
+
+
 def observer_wanted(env):
-    """proton starts the observer when cleanup is on, or when only observing is asked for."""
-    return cleanup_enabled(env) or env.get("PROTON_SOFTDENCHI_OBSERVE") == "1"
+    """proton starts the observer when cleanup is on, or when only observing or diagnostics are asked for."""
+    return cleanup_enabled(env) or env.get("PROTON_SOFTDENCHI_OBSERVE") == "1" or diagnostics_wanted(env)
+
+
+def process_detail(pid, started, proc=Path("/proc")):
+    """State, threads, their states and CPU time of one process, for the diagnostic sample. None when
+    the PID is gone or now names another process (its start time changed)."""
+    entry = proc / str(pid)
+    try:
+        fields = stat_fields(stat_of(entry / "stat"))
+        if int(fields[19]) != started:
+            return None
+        detail = {"state": fields[0], "threads": int(fields[17]),
+                  "cpu_ticks": int(fields[11]) + int(fields[12])}
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except (OSError, ValueError, IndexError) as exc:
+        return {"error": type(exc).__name__}
+    states = {}
+    try:
+        for task in (entry / "task").iterdir():
+            try:
+                state = stat_fields(stat_of(task / "stat"))[0]
+            except (OSError, ValueError, IndexError):
+                state = "?"
+            states[state] = states.get(state, 0) + 1
+        detail["thread_states"] = dict(sorted(states.items()))
+    except OSError as exc:
+        detail["thread_states_error"] = type(exc).__name__
+    try:
+        detail["wchan"] = (entry / "wchan").read_bytes().decode("ascii", "replace")[:WCHAN_LIMIT]
+    except OSError as exc:
+        detail["wchan_error"] = type(exc).__name__
+    return detail
 
 
 class Observer:
@@ -832,6 +883,10 @@ class Observer:
         # Cleanup is on unless PROTON_SOFTDENCHI_CLEANUP is "0" (proton starts the observer
         # under the same condition).
         self.cleanup_enabled = cleanup_enabled(env)
+        self.diagnostics = diagnostics_wanted(env)
+        self.winedebug = env.get("WINEDEBUG") if self.diagnostics else None
+        self.diagnostic_at = None
+        self.diagnostic_cpu = {}
         self.loaders = loader_identities(env)
         self.cleaner = (ProxyCleanup(self.prefix, self.tracker, self.emit, self.stop_event.is_set,
                                     reader=lambda prefix: self.observe(prefix, "pre_send"),
@@ -878,6 +933,8 @@ class Observer:
                    "pidfd_available": callable(getattr(os, "pidfd_open", None))
                                       and callable(getattr(signal, "pidfd_send_signal", None)),
                    "grace_seconds": self.tracker.grace,
+                   "diagnostics": self.diagnostics,
+                   "diagnostic_winedebug": self.winedebug,
                    "native_reference_status": native_reference_status(),
                    "limits": ["sampled_proc_not_wine_system_flags", "authentication_state_unknown",
                               "prefix_membership_not_session_ownership",
@@ -897,11 +954,50 @@ class Observer:
             heartbeat = time.monotonic()
             while not self.stop_event.wait(1):
                 self.poll()
+                if self.diagnostics:
+                    self.diagnose(time.monotonic())
                 if time.monotonic() - heartbeat >= 30:
                     self.emit({"event": "heartbeat", "decision": self.tracker.last_decision})
                     heartbeat = time.monotonic()
         except Exception as exc:  # noqa: BLE001 -- diagnostics must not affect game execution
             self.emit({"event": "observation_failed", "error_type": type(exc).__name__})
+
+    def diagnose(self, now):
+        """Every DIAGNOSTIC_SECONDS after the game was first seen, the state of each process of the last
+        read. Written while the launch runs, as a session stopped from the notification writes no stop."""
+        if not self.tracker.seen_game or (self.diagnostic_at is not None
+                                          and now - self.diagnostic_at < DIAGNOSTIC_SECONDS):
+            return
+        self.diagnostic_at = now
+        try:
+            self.emit({"event": "diagnostic_sample", **self.diagnostic_sample()})
+        except Exception as exc:  # noqa: BLE001 -- diagnostics must not stop the observation
+            self.emit({"event": "diagnostic_failed", "error_type": type(exc).__name__})
+
+    def diagnostic_sample(self):
+        processes, unreadable, _wall, monotonic, _kind = self.last_observation
+        listed = sorted(processes.values(), key=lambda p: p.pid)
+        game = self.tracker.tracked_game
+        entries, size, cpu = [], 0, {}
+        for p in listed[:OBSERVATION_LIMIT]:
+            detail = process_detail(p.pid, p.started)
+            item = {"pid": p.pid, "started": p.started, "image": p.image[:IMAGE_LIMIT],
+                    "static_role": self.tracker.role(p), "game": p.identity in game}
+            if detail is None:
+                item["gone"] = True
+            else:
+                item.update(detail)
+                if "cpu_ticks" in detail:
+                    cpu[p.identity] = detail["cpu_ticks"]
+                    previous = self.diagnostic_cpu.get(p.identity)
+                    item["cpu_ticks_since_last"] = None if previous is None else detail["cpu_ticks"] - previous
+            size += len(json.dumps(item, ensure_ascii=True))
+            if size > SUMMARY_BYTES:
+                break
+            entries.append(item)
+        self.diagnostic_cpu = cpu
+        return {"observed_elapsed": round(monotonic - self.started, 3), "phase": self.tracker.last_decision["phase"],
+                "unreadable_processes": unreadable, "omitted": len(listed) - len(entries), "processes": entries}
 
     def launcher_returned(self):
         """Called by Proton right after the Wine launcher returned a value (not on exceptions)."""

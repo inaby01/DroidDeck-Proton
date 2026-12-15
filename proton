@@ -2435,6 +2435,12 @@ class Session:
             if self.env["PROTON_LOG"] != "1":
                 append_to_env_str(self.env, "WINEDEBUG", self.env["PROTON_LOG"], ",")
 
+        # PROTON_SOFTDENCHI_DIAG=1 (a launch under investigation): Wine's module loads, so a process
+        # that ends in Wine's start-up can be told from one that ran (softdenchi_observer.DIAGNOSTIC_WINEDEBUG).
+        # A WINEDEBUG the user or PROTON_LOG gave is kept.
+        if self.env.get("PROTON_SOFTDENCHI_DIAG") == "1":
+            self.env.setdefault("WINEDEBUG", "+timestamp,+pid,+tid,+loaddll")
+
         #for performance, logging is disabled by default; override with user_settings.py
         self.env.setdefault("WINEDEBUG", "-all")
         self.env.setdefault("DXVK_LOG_LEVEL", "none")
@@ -3143,7 +3149,8 @@ class Session:
                 pass
 
         # SdProxy cleanup is on unless PROTON_SOFTDENCHI_CLEANUP is "0"; with it off, the observer
-        # still runs when PROTON_SOFTDENCHI_OBSERVE is "1" (softdenchi_observer.observer_wanted).
+        # still runs when PROTON_SOFTDENCHI_OBSERVE or PROTON_SOFTDENCHI_DIAG is "1"
+        # (softdenchi_observer.observer_wanted).
         # Under DroidDeck's handoff (0.8.0 and later) it puts this launch's value into self.env,
         # which run_proc then gives the Wine launcher (softdenchi_observer.mark_launch).
         try:

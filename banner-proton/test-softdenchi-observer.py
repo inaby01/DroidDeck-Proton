@@ -37,6 +37,7 @@ from softdenchi_observer import (
     pidfd_open,
     pidfd_preflight,
     pidfd_send_signal,
+    process_detail,
     read_stat,
     snapshot,
 )
@@ -1270,6 +1271,8 @@ class DefaultsTests(unittest.TestCase):
         self.assertFalse(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0"}))
         self.assertFalse(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0", "PROTON_SOFTDENCHI_OBSERVE": "0"}))
         self.assertTrue(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0", "PROTON_SOFTDENCHI_OBSERVE": "1"}))
+        self.assertTrue(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0", "PROTON_SOFTDENCHI_DIAG": "1"}))
+        self.assertFalse(observer_wanted({"PROTON_SOFTDENCHI_CLEANUP": "0", "PROTON_SOFTDENCHI_DIAG": "0"}))
 
     def test_observer_without_flag_cleans_up(self):
         observer = Observer({"WINEPREFIX": "/test/pfx"}, "/games/launch.exe", io.StringIO())
@@ -1278,6 +1281,116 @@ class DefaultsTests(unittest.TestCase):
         observer = Observer({"WINEPREFIX": "/test/pfx", "PROTON_SOFTDENCHI_CLEANUP": "0"}, "/games/launch.exe",
                             io.StringIO())
         self.assertIsNone(observer.cleaner)
+
+
+class DiagnosticTests(unittest.TestCase):
+    """PROTON_SOFTDENCHI_DIAG=1: process samples while the launch runs, and Wine's module loads."""
+
+    def setUp(self):
+        self.mono = [50.0]
+        clock = patch("softdenchi_observer.time.monotonic", lambda: self.mono[0])
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def observer(self, value="1", winedebug="+timestamp,+pid,+tid,+loaddll"):
+        self.output = io.StringIO()
+        env = {"WINEPREFIX": "/test/pfx", "PROTON_SOFTDENCHI_DIAG": value, "WINEDEBUG": winedebug}
+        return Observer(env, "/games/launch.exe", self.output)
+
+    def events(self, name):
+        return [event for event in events_of(self.output) if event["event"] == name]
+
+    def run_polls(self, observer, readings, detail):
+        """One poll and one diagnose per second, as Observer.run does."""
+        with patch("softdenchi_observer.process_detail", side_effect=detail):
+            for listed in readings:
+                with patch("softdenchi_observer.snapshot", return_value=({p.identity: p for p in listed}, 0)):
+                    observer.poll()
+                if observer.diagnostics:
+                    observer.diagnose(self.mono[0])
+                self.mono[0] += 1
+
+    def test_samples_every_ten_seconds_once_the_game_is_seen(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        ticks = iter(range(0, 1000, 7))
+        detail = lambda pid, started: {"state": "S", "threads": 3, "cpu_ticks": next(ticks),
+                                       "thread_states": {"S": 3}, "wchan": "0"}
+        self.run_polls(observer, [[]] * 3 + [[game]] * 21, detail)
+        samples = self.events("diagnostic_sample")
+        self.assertEqual(len(samples), 3)
+        self.assertEqual([round(s["observed_elapsed"]) for s in samples], [3, 13, 23])
+        first, second = samples[0]["processes"][0], samples[1]["processes"][0]
+        self.assertEqual((first["pid"], first["game"], first["state"], first["threads"]), (10, True, "S", 3))
+        self.assertIsNone(first["cpu_ticks_since_last"])
+        self.assertEqual(second["cpu_ticks_since_last"], 7)
+        self.assertTrue(observer.diagnostics)
+        self.assertEqual(observer.winedebug, "+timestamp,+pid,+tid,+loaddll")
+
+    def test_no_samples_without_the_flag(self):
+        observer = self.observer(value="0")
+        game = process(10, r"Z:\games\launch.exe")
+        self.run_polls(observer, [[]] + [[game]] * 25, lambda pid, started: {"state": "S"})
+        self.assertTrue(observer.tracker.seen_game)
+        self.assertEqual(self.events("diagnostic_sample"), [])
+        self.assertIsNone(observer.winedebug)
+
+    def test_gone_process_is_marked(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        self.run_polls(observer, [[], [game]], lambda pid, started: None)
+        self.assertEqual(self.events("diagnostic_sample")[0]["processes"][0]["gone"], True)
+
+    def test_sample_failure_does_not_stop_the_observation(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        self.run_polls(observer, [[]] + [[game]] * 12, lambda pid, started: (_ for _ in ()).throw(RuntimeError()))
+        self.assertEqual([e["error_type"] for e in self.events("diagnostic_failed")], ["RuntimeError", "RuntimeError"])
+        self.assertEqual(self.events("observation_failed"), [])
+
+    def test_run_loop_samples_only_with_the_flag(self):
+        for value, calls in (("1", 2), ("0", 0)):
+            observer = self.observer(value=value)
+            with patch.object(observer.stop_event, "wait", side_effect=[False, False, True]), \
+                    patch.object(observer, "poll"), patch.object(observer, "diagnose") as diagnose:
+                observer.run()
+            self.assertEqual(diagnose.call_count, calls)
+
+    def test_start_records_the_flag_and_winedebug(self):
+        observer = self.observer()
+        with patch("softdenchi_observer.snapshot", return_value=({}, 0)), patch("threading.Thread.start"):
+            observer.start()
+        start = self.events("start")[0]
+        self.assertTrue(start["diagnostics"])
+        self.assertEqual(start["diagnostic_winedebug"], "+timestamp,+pid,+tid,+loaddll")
+
+    def test_process_detail_reads_threads_cpu_and_wchan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            entry = root / "100001"
+            (entry / "task" / "100001").mkdir(parents=True)
+            (entry / "task" / "100002").mkdir()
+            fields = ["S", "1"] + ["0"] * 9 + ["40", "2"] + ["0"] * 4 + ["2", "0", "123"]
+            (entry / "stat").write_text("100001 (a b) c) " + " ".join(fields))
+            (entry / "task" / "100001" / "stat").write_text(stat_text(100001, "S"))
+            (entry / "task" / "100002" / "stat").write_text(stat_text(100002, "R"))
+            (entry / "wchan").write_text("futex_wait_queue")
+            detail = process_detail(100001, 123, root)
+            self.assertEqual(detail, {"state": "S", "threads": 2, "cpu_ticks": 42,
+                                      "thread_states": {"R": 1, "S": 1}, "wchan": "futex_wait_queue"})
+            self.assertIsNone(process_detail(100001, 999, root))
+            self.assertIsNone(process_detail(100009, 123, root))
+            (entry / "wchan").unlink()
+            self.assertEqual(process_detail(100001, 123, root)["wchan_error"], "FileNotFoundError")
+
+    def test_proton_gives_wine_the_channels_only_with_the_flag(self):
+        source = (DIST / "proton").read_text()
+        line = 'self.env.setdefault("WINEDEBUG", "' + softdenchi_observer.DIAGNOSTIC_WINEDEBUG + '")'
+        guard = 'if self.env.get("PROTON_SOFTDENCHI_DIAG") == "1":'
+        self.assertEqual(source.count(line), 1)
+        self.assertLess(source.index(guard), source.index(line))
+        self.assertLess(source.index(line), source.index('self.env.setdefault("WINEDEBUG", "-all")'))
+        self.assertIn(guard + "\n            " + line, source)
 
 
 class NativePidfdTests(unittest.TestCase):

@@ -16,6 +16,9 @@ user_settings = {
     #With cleanup off, still observe SoftDenchi process lifetimes in the log (never terminates processes).
     #"PROTON_SOFTDENCHI_OBSERVE": "1",
 
+    #Only for a launch under investigation: Wine module loads and the SoftDenchi observer's process samples.
+    #"PROTON_SOFTDENCHI_DIAG": "1",
+
     #Write one line (without the SID) when the wineserver uses the prefix's kept user SID.
     #"PROTON_SOFTDENCHI_SID_LOG": "1",
 
