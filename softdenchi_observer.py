@@ -25,9 +25,11 @@ INFRASTRUCTURE = {
 SYSTEM_HELPERS = {"lsass.exe", "tabtip.exe"}
 SYSTEM_DIRECTORIES = {r"c:\windows\system32", r"c:\windows\syswow64"}
 # Images in the launch directory with these extensions are the game's side: the launcher's EXE,
-# the payload it hands off to (Title.log, Title.bin) and a second EXE. One other than the
-# launched EXE proves the handoff past authentication (ProxyCleanup.readiness).
+# the payload it hands off to (Title.log, Title.bin) and a second EXE. An image of the game's side
+# other than the launched EXE proves the handoff past authentication (Tracker.handoff_image,
+# ProxyCleanup.readiness): a .exe or .log, or the launched EXE's own name with .bin.
 GAME_PAYLOAD_EXTENSIONS = {".exe", ".log", ".bin"}
+HANDOFF_EXTENSIONS = {".exe", ".log"}
 NATIVE_AUXILIARIES = {
     "/usr/bin/dbus-launch": "/usr/bin/dbus-launch",
     "/usr/bin/dbus-daemon": "/usr/bin/dbus-daemon",
@@ -293,6 +295,7 @@ class Tracker:
     def __init__(self, target, game_id, grace=GAME_ABSENCE_GRACE, launch=None):
         self.target = target_path(target)
         self.directory = ntpath.dirname(self.target) if self.target else None
+        self.payload = ntpath.splitext(self.target)[0] + ".bin" if self.target else None
         self.game_id = game_id
         self.grace = grace
         # This launch's LAUNCH_KEY value (mark_launch), or None when DroidDeck's handoff is off.
@@ -317,6 +320,16 @@ class Tracker:
         """A process of this launch whose parent is not a process of this prefix (under the handoff,
         Android's zygote): the parent proves nothing, and the launch value stands in for it."""
         return self.in_launch(process) and all(p.pid != process.parent for p in processes.values())
+
+    def handoff_image(self, process):
+        """Whether this process of the game's side proves the handoff past authentication. Under
+        DroidDeck's handoff only a process of this launch does (Codex review of r5, high 1)."""
+        image = process.image
+        if image == self.target or not ntpath.splitdrive(image)[0]:
+            return False
+        if ntpath.splitext(image)[1] not in HANDOFF_EXTENSIONS and image != self.payload:
+            return False
+        return self.launch is None or self.in_launch(process)
 
     def role(self, process):
         image = process.image
@@ -362,9 +375,7 @@ class Tracker:
         for key in self.tracked_game:
             if roles[key] != "game_image":
                 roles[key] = "game_descendant"
-            p = processes[key]
-            if (p.image != self.target and ntpath.splitdrive(p.image)[0]
-                    and ntpath.splitext(p.image)[1] in GAME_PAYLOAD_EXTENSIONS):
+            if self.handoff_image(processes[key]):
                 self.seen_handoff = True
 
         # A verified native binary is not sufficient: establish its origin while
@@ -820,13 +831,15 @@ def cleanup_enabled(env):
 # each process's modules show whether it got past Wine's start-up (Wine's err messages stay on, its
 # fixme messages are off), and the observer samples the state of this prefix's processes once the
 # game has been seen: every DIAGNOSTIC_SECONDS for DIAGNOSTIC_DENSE_SECONDS, then every
-# DIAGNOSTIC_SPARSE_SECONDS, so a long session does not grow the log without bound.
+# DIAGNOSTIC_SPARSE_SECONDS, so a long session grows the log more slowly (still without a limit).
 DIAGNOSTIC_KEY = "PROTON_SOFTDENCHI_DIAG"
 DIAGNOSTIC_WINEDEBUG = "+timestamp,+pid,+tid,+loaddll,fixme-all"
 DIAGNOSTIC_SECONDS = 10
 DIAGNOSTIC_DENSE_SECONDS = 300
 DIAGNOSTIC_SPARSE_SECONDS = 60
 WCHAN_LIMIT = 64
+# Threads read per process for a sample, so a sample's reads stay bounded beside the observation.
+THREAD_LIMIT = 128
 
 
 def diagnostics_wanted(env):
@@ -854,7 +867,10 @@ def process_detail(pid, started, proc=Path("/proc")):
         return {"error": type(exc).__name__}
     states = {}
     try:
-        for task in (entry / "task").iterdir():
+        for count, task in enumerate((entry / "task").iterdir()):
+            if count == THREAD_LIMIT:
+                detail["thread_states_omitted"] = True
+                break
             try:
                 state = stat_fields(stat_of(task / "stat"))[0]
             except (OSError, ValueError, IndexError):
@@ -888,7 +904,8 @@ class Observer:
         # under the same condition).
         self.cleanup_enabled = cleanup_enabled(env)
         self.diagnostics = diagnostics_wanted(env)
-        self.winedebug = env.get("WINEDEBUG") if self.diagnostics else None
+        # Whether Wine got the diagnostic channels (not the value: a WINEDEBUG set elsewhere is not logged).
+        self.winedebug = (env.get("WINEDEBUG") == DIAGNOSTIC_WINEDEBUG) if self.diagnostics else None
         self.diagnostic_at = None
         self.diagnostic_first = None
         self.diagnostic_cpu = {}
@@ -939,7 +956,7 @@ class Observer:
                                       and callable(getattr(signal, "pidfd_send_signal", None)),
                    "grace_seconds": self.tracker.grace,
                    "diagnostics": self.diagnostics,
-                   "diagnostic_winedebug": self.winedebug,
+                   "diagnostic_winedebug_default": self.winedebug,
                    "native_reference_status": native_reference_status(),
                    "limits": ["sampled_proc_not_wine_system_flags", "authentication_state_unknown",
                               "prefix_membership_not_session_ownership",

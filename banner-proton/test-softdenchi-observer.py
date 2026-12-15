@@ -1047,6 +1047,22 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(sent.call_count, 2)
         self.assertEqual(self.skipped(), [])
 
+    def test_bin_of_another_launch_or_name_is_not_a_handoff(self):
+        # Authentication cancelled while a .bin of another launch, or of another name, ran in the folder.
+        for payload in (self.wine(11, r"Z:\games\Another Title\launch.bin", 12, launch="b" * 32),
+                        self.wine(11, r"Z:\games\Another Title\launch.bin", 12, launch=""),
+                        self.wine(11, r"Z:\games\Another Title\helper.bin", 12)):
+            self.setUp()
+            decision = self.run_launch(during=self.helpers + [self.game, payload, self.proxy, self.second])
+            self.assertFalse(decision["game_handoff_observed"], payload)
+            opened, sent = self.attempt()
+            self.assertEqual((opened.call_count, sent.call_count), (0, 0))
+
+    def test_log_of_another_launch_is_not_a_handoff(self):
+        payload = self.wine(11, r"Z:\games\Another Title\payload.log", 12, launch="b" * 32)
+        decision = self.run_launch(during=self.helpers + [self.game, payload, self.proxy, self.second])
+        self.assertFalse(decision["game_handoff_observed"])
+
     def test_launched_exe_alone_is_not_a_handoff(self):
         # Authentication cancelled: only the launched EXE ran, so the proxies are left alone.
         again = self.wine(12, r"Z:\games\Another Title\launch.exe", 13)
@@ -1302,7 +1318,7 @@ class DiagnosticTests(unittest.TestCase):
         clock.start()
         self.addCleanup(clock.stop)
 
-    def observer(self, value="1", winedebug="+timestamp,+pid,+tid,+loaddll"):
+    def observer(self, value="1", winedebug=softdenchi_observer.DIAGNOSTIC_WINEDEBUG):
         self.output = io.StringIO()
         env = {"WINEPREFIX": "/test/pfx", "PROTON_SOFTDENCHI_DIAG": value, "WINEDEBUG": winedebug}
         return Observer(env, "/games/launch.exe", self.output)
@@ -1352,7 +1368,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual((len(sample["processes"]), sample["omitted"]), (64, 6))
         self.assertNotIn(LAUNCH, json.dumps(sample))
         allowed = {"pid", "started", "image", "static_role", "game", "gone", "state", "threads", "cpu_ticks",
-                   "cpu_ticks_since_last", "thread_states", "thread_states_error", "wchan", "wchan_error", "error"}
+                   "cpu_ticks_since_last", "thread_states", "thread_states_error", "thread_states_omitted",
+                   "wchan", "wchan_error", "error"}
         self.assertTrue(all(set(item) <= allowed for item in sample["processes"]))
         long = [process(10 + n, "Z:\\games\\" + "x" * 250 + str(n) + ".exe") for n in range(64)]
         observer = self.observer()
@@ -1362,7 +1379,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(len(sample["processes"]) + sample["omitted"], 64)
         self.assertLessEqual(sum(len(json.dumps(item)) for item in sample["processes"]), 16384)
         self.assertTrue(observer.diagnostics)
-        self.assertEqual(observer.winedebug, "+timestamp,+pid,+tid,+loaddll")
+        self.assertTrue(observer.winedebug)
+        self.assertFalse(self.observer(winedebug="+relay").winedebug)
 
     def test_no_samples_without_the_flag(self):
         observer = self.observer(value="0")
@@ -1399,7 +1417,12 @@ class DiagnosticTests(unittest.TestCase):
             observer.start()
         start = self.events("start")[0]
         self.assertTrue(start["diagnostics"])
-        self.assertEqual(start["diagnostic_winedebug"], "+timestamp,+pid,+tid,+loaddll")
+        self.assertIs(start["diagnostic_winedebug_default"], True)
+        observer = self.observer(winedebug="+relay,secret-looking-value")
+        with patch("softdenchi_observer.snapshot", return_value=({}, 0)), patch("threading.Thread.start"):
+            observer.start()
+        self.assertNotIn("secret-looking-value", self.output.getvalue())
+        self.assertIs(self.events("start")[0]["diagnostic_winedebug_default"], False)
 
     def test_process_detail_reads_threads_cpu_and_wchan(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1419,6 +1442,9 @@ class DiagnosticTests(unittest.TestCase):
             self.assertIsNone(process_detail(100009, 123, root))
             (entry / "wchan").write_text("w" * 100)
             self.assertEqual(process_detail(100001, 123, root)["wchan"], "w" * 64)
+            with patch.object(softdenchi_observer, "THREAD_LIMIT", 1):
+                capped = process_detail(100001, 123, root)
+            self.assertEqual((sum(capped["thread_states"].values()), capped["thread_states_omitted"]), (1, True))
             (entry / "task" / "100002" / "stat").write_text("unreadable")
             self.assertEqual(process_detail(100001, 123, root)["thread_states"], {"?": 1, "S": 1})
             (entry / "wchan").unlink()
@@ -1434,6 +1460,9 @@ class DiagnosticTests(unittest.TestCase):
         # After PROTON_LOG's channels, so a PROTON_LOG launch keeps its own.
         self.assertLess(source.index('self.env.setdefault("WINEDEBUG", "+timestamp,+pid,+tid,+seh'), source.index(guard))
         self.assertIn(guard + "\n            " + line, source)
+        # Nothing between it and the default replaces the value given to Wine.
+        between = source[source.index(line) + len(line):source.index('self.env.setdefault("WINEDEBUG", "-all")')]
+        self.assertNotIn("WINEDEBUG", between.replace("#for performance, logging is disabled by default", ""))
 
 
 class NativePidfdTests(unittest.TestCase):

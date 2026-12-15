@@ -445,9 +445,10 @@ this way is logged with the origin `launch_environment`. Without the handoff the
 unchanged. Under the handoff a game's child outside the launch folder is not recognised as the
 game (its parent is not seen), so it keeps cleanup from running. It does not terminate UCManSvc or reset authentication state.
 
-The handoff past authentication is a game-side image other than the launched EXE: a `.exe`, `.log`
-or `.bin` (`GAME_PAYLOAD_EXTENSIONS`; one game hands off from `Title.exe` to `Title.bin` and back to
-`Title.exe`). Images in the launch folder with these extensions count as the game. Without such a
+Images in the launch folder ending in `.exe`, `.log` or `.bin` count as the game. The handoff past
+authentication is a game-side image other than the launched EXE: a `.exe` or `.log`, or the launched
+EXE's own name with `.bin` (one game hands off from `Title.exe` to `Title.bin` and back to
+`Title.exe`); under DroidDeck's handoff it must also carry this launch's value. Without such a
 handoff, as when authentication is cancelled, cleanup is skipped (`game_handoff_not_observed`).
 
 `PROTON_SOFTDENCHI_DIAG=1` is for a launch under investigation, such as a game whose window does not
@@ -459,7 +460,9 @@ or hosts the game used. It also makes the observer write a `diagnostic_sample` o
 seen, every 10 seconds for five minutes and every 60 seconds after that: for each process of the prefix
 (at most 64, about 16 KiB a line) its state, threads and their states, CPU time and its change since
 the last sample, and `wchan`. Samples are written while the launch runs, so they remain when the
-session is stopped from the notification; the log still grows with the length of the session.
+session is stopped from the notification; the log still grows with the length of the session. The observer's `start` says
+whether Wine got these channels (`diagnostic_winedebug_default`), not the value of a `WINEDEBUG` set
+elsewhere.
 
 `patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
 use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by
