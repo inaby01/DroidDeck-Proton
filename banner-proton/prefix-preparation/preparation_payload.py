@@ -680,12 +680,13 @@ def _redist_marker(directory_fd, name):
 
 
 FEX_RUNTIME_CONTRACT = "fex-appconfig-empty-owned-0700-v1"
-FEX_RUNTIME_DIRECTORY = "files/share/fex-emu/AppConfig"
+FEX_FOLDER = "files/share/fex-emu"
+FEX_RUNTIME_DIRECTORY = FEX_FOLDER + "/AppConfig"
 
 
 def fex_runtime_layout(inventory):
     """The payload has FEX's folder but not its AppConfig (FEX creates that on the slot's first game launch)."""
-    return (inventory.entries.get("files/share/fex-emu", {}).get("kind") == "directory" and
+    return (inventory.entries.get(FEX_FOLDER, {}).get("kind") == "directory" and
             FEX_RUNTIME_DIRECTORY not in inventory.entries)
 
 
@@ -706,10 +707,17 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
     parent = safe_path(root.parent)
 
     def observe():
-        directory = safe_path(root / FEX_RUNTIME_DIRECTORY, root)
-        if not directory.exists():
-            # Nothing of FEX's is accepted then, so the parent's mode is not needed (2.0.0 checked such a
-            # slot without this contract and refused DroidDeck's redist step until the first launch).
+        try:
+            directory = safe_path(root / FEX_RUNTIME_DIRECTORY, root)
+            present = directory.exists()
+        except PermissionError:
+            # A folder on the way cannot be searched: its mode differs from the payload, which the walk
+            # reports (a difference, as in 2.0.0), so no AppConfig is accepted here.
+            return None
+        if not present:
+            # No AppConfig is accepted then, so the parent's mode is not needed (2.0.0 checked such a slot
+            # without this contract and refused DroidDeck's redist step until the first launch). The redist
+            # markers and caches have checks of their own shape.
             return None
         info = parent.stat()
         require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,

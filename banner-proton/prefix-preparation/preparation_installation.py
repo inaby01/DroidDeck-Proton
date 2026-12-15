@@ -13,9 +13,9 @@ from preparation_assets import digest_json
 from preparation_common import Invalid, checked, require, safe_path
 from preparation_customization import plan_customizations
 from preparation_payload import (
+    FEX_FOLDER,
     FEX_RUNTIME_CONTRACT,
     PayloadInventory,
-    fex_runtime_layout,
     inspect_archive,
     inspect_archive_from_folder,
     runtime_writes,
@@ -67,8 +67,9 @@ def verify_slot(directory, inventory, overlays, collect=False):
     """A published preparation slot: the FEX runtime contract for a payload with FEX's folder, else the plain check.
 
     The contract is used whether or not FEX made its AppConfig yet: DroidDeck's redist step in the template
-    runs on the Steam start that adopts the slot, before the slot's first game launch makes AppConfig."""
-    if fex_runtime_layout(inventory):
+    runs on the Steam start that adopts the slot, before the slot's first game launch makes AppConfig. A
+    payload that holds AppConfig itself is refused by the contract (``fex_runtime_layout``), as in 2.0.0."""
+    if inventory.entries.get(FEX_FOLDER, {}).get("kind") == "directory":
         return verify_fex_runtime_tree(directory, inventory, overlays, collect=collect)
     return verify_published_tree(directory, inventory, overlays, collect=collect)
 

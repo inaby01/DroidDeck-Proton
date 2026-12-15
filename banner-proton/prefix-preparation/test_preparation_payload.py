@@ -194,10 +194,48 @@ class PayloadTests(unittest.TestCase):
             verify_slot(self.installed, inventory, None)
         self.root.chmod(0o700)
         verify_slot(self.installed, inventory, None)
-        # A configuration file in AppConfig, or an AppConfig made into a file, still differs.
+        # An AppConfig made into a file still differs.
         (self.installed / payload.FEX_RUNTIME_DIRECTORY).rmdir()
         (self.installed / payload.FEX_RUNTIME_DIRECTORY).write_bytes(b'{}')
         with self.assertRaises(Invalid):
+            verify_slot(self.installed, inventory, None)
+
+    def test_slot_check_fails_when_appconfig_comes_or_goes_during_the_walk(self):
+        from preparation_installation import verify_slot
+        _template, inventory = self.redist_fixture()
+        directory = self.installed / payload.FEX_RUNTIME_DIRECTORY
+        walk = payload._verify_tree
+        for present in (False, True):
+            if not present:
+                directory.rmdir()
+            else:
+                directory.mkdir(mode=0o700)
+
+            def changing(*args, present=present, **kwargs):
+                result = walk(*args, **kwargs)
+                directory.rmdir() if present else directory.mkdir(mode=0o700)
+                return result
+            with patch.object(payload, "_verify_tree", changing), self.assertRaises(Invalid):
+                verify_slot(self.installed, inventory, None)
+            directory.rmdir() if not present else directory.mkdir(mode=0o700)
+
+    def test_slot_check_refuses_a_payload_that_holds_appconfig(self):
+        from preparation_installation import verify_slot
+        self.fex_fixture()
+        self.make_archive(MEMBERS + [('files/share', 'directory', None, 0o755),
+            ('files/share/fex-emu', 'directory', None, 0o755),
+            (payload.FEX_RUNTIME_DIRECTORY, 'directory', None, 0o700)])
+        with self.assertRaises(Invalid):
+            verify_slot(self.installed, self.inspect(), None)
+
+    @unittest.skipIf(os.geteuid() == 0, "root searches any folder")
+    def test_slot_check_counts_an_unsearchable_fex_folder_as_a_difference(self):
+        from preparation_installation import verify_slot
+        _template, inventory = self.redist_fixture()
+        folder = self.installed / 'files/share/fex-emu'
+        folder.chmod(0o600)
+        self.addCleanup(folder.chmod, 0o755)
+        with self.assertRaises(payload.TreeMismatch):
             verify_slot(self.installed, inventory, None)
 
     def test_slot_check_without_fex_in_the_payload_stays_the_plain_check(self):
