@@ -2439,7 +2439,7 @@ class Session:
         # that ends in Wine's start-up can be told from one that ran (softdenchi_observer.DIAGNOSTIC_WINEDEBUG).
         # A WINEDEBUG the user or PROTON_LOG gave is kept.
         if self.env.get("PROTON_SOFTDENCHI_DIAG") == "1":
-            self.env.setdefault("WINEDEBUG", "+timestamp,+pid,+tid,+loaddll")
+            self.env.setdefault("WINEDEBUG", "+timestamp,+pid,+tid,+loaddll,fixme-all")
 
         #for performance, logging is disabled by default; override with user_settings.py
         self.env.setdefault("WINEDEBUG", "-all")

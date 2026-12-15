@@ -817,11 +817,15 @@ def cleanup_enabled(env):
 
 # PROTON_SOFTDENCHI_DIAG=1, set only for a launch under investigation (a game whose window does not
 # open after authentication): proton gives Wine these channels unless WINEDEBUG is already set, so
-# each process's modules show whether it got past Wine's start-up, and the observer samples the
-# state of this prefix's processes every DIAGNOSTIC_SECONDS once the game has been seen.
+# each process's modules show whether it got past Wine's start-up (Wine's err messages stay on, its
+# fixme messages are off), and the observer samples the state of this prefix's processes once the
+# game has been seen: every DIAGNOSTIC_SECONDS for DIAGNOSTIC_DENSE_SECONDS, then every
+# DIAGNOSTIC_SPARSE_SECONDS, so a long session does not grow the log without bound.
 DIAGNOSTIC_KEY = "PROTON_SOFTDENCHI_DIAG"
-DIAGNOSTIC_WINEDEBUG = "+timestamp,+pid,+tid,+loaddll"
+DIAGNOSTIC_WINEDEBUG = "+timestamp,+pid,+tid,+loaddll,fixme-all"
 DIAGNOSTIC_SECONDS = 10
+DIAGNOSTIC_DENSE_SECONDS = 300
+DIAGNOSTIC_SPARSE_SECONDS = 60
 WCHAN_LIMIT = 64
 
 
@@ -886,6 +890,7 @@ class Observer:
         self.diagnostics = diagnostics_wanted(env)
         self.winedebug = env.get("WINEDEBUG") if self.diagnostics else None
         self.diagnostic_at = None
+        self.diagnostic_first = None
         self.diagnostic_cpu = {}
         self.loaders = loader_identities(env)
         self.cleaner = (ProxyCleanup(self.prefix, self.tracker, self.emit, self.stop_event.is_set,
@@ -963,11 +968,16 @@ class Observer:
             self.emit({"event": "observation_failed", "error_type": type(exc).__name__})
 
     def diagnose(self, now):
-        """Every DIAGNOSTIC_SECONDS after the game was first seen, the state of each process of the last
-        read. Written while the launch runs, as a session stopped from the notification writes no stop."""
-        if not self.tracker.seen_game or (self.diagnostic_at is not None
-                                          and now - self.diagnostic_at < DIAGNOSTIC_SECONDS):
+        """After the game was first seen, the state of each process of the last read (intervals above).
+        Written while the launch runs, as a session stopped from the notification writes no stop."""
+        if not self.tracker.seen_game:
             return
+        if self.diagnostic_at is not None:
+            dense = now - self.diagnostic_first < DIAGNOSTIC_DENSE_SECONDS
+            if now - self.diagnostic_at < (DIAGNOSTIC_SECONDS if dense else DIAGNOSTIC_SPARSE_SECONDS):
+                return
+        else:
+            self.diagnostic_first = now
         self.diagnostic_at = now
         try:
             self.emit({"event": "diagnostic_sample", **self.diagnostic_sample()})

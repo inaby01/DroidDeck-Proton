@@ -452,12 +452,14 @@ handoff, as when authentication is cancelled, cleanup is skipped (`game_handoff_
 
 `PROTON_SOFTDENCHI_DIAG=1` is for a launch under investigation, such as a game whose window does not
 open after authentication; leave it unset otherwise. It starts the observer even with cleanup off, gives
-Wine `WINEDEBUG=+timestamp,+pid,+tid,+loaddll` unless `WINEDEBUG` is already set (the main EXE of
-each process is in the module lines, so a process that ends in Wine's start-up has none), and makes the
-observer write a `diagnostic_sample` every 10 seconds once the game has been seen: for each process of the
-prefix its state, threads and their states, CPU time and its change since the last sample, and
-`wchan`. Samples are written while the launch runs, so they remain when the session is stopped from
-the notification.
+Wine `WINEDEBUG=+timestamp,+pid,+tid,+loaddll,fixme-all` unless `WINEDEBUG` is already set (the main
+EXE of each process is in the module lines, so a process that ends in Wine's start-up has none). Unlike
+the default `-all`, this leaves Wine's `err` messages of every channel on, which can name files, modules
+or hosts the game used. It also makes the observer write a `diagnostic_sample` once the game has been
+seen, every 10 seconds for five minutes and every 60 seconds after that: for each process of the prefix
+(at most 64, about 16 KiB a line) its state, threads and their states, CPU time and its change since
+the last sample, and `wchan`. Samples are written while the launch runs, so they remain when the
+session is stopped from the notification; the log still grows with the length of the session.
 
 `patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
 use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by

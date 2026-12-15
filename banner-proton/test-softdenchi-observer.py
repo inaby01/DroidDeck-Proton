@@ -91,6 +91,16 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual({p["role"] for p in result["game_processes"]}, {"game_image"})
         self.assertTrue(result["game_handoff_observed"])
 
+    def test_visible_child_with_another_extension_is_not_a_handoff(self):
+        # Without the handoff the lineage is seen: a child is the game's, but only these extensions hand off.
+        child = process(11, r"Z:\games\Another Title\launch.dat", parent=10)
+        sample(self.tracker, [self.launcher, self.proxy], 1)
+        result = sample(self.tracker, [self.launcher, child, self.proxy], 2)
+        self.assertIn(11, [p["pid"] for p in result["game_processes"]])
+        self.assertFalse(result["game_handoff_observed"])
+        payload = process(12, r"Z:\games\Another Title\launch.bin", parent=10)
+        self.assertTrue(sample(self.tracker, [self.launcher, child, payload, self.proxy], 3)["game_handoff_observed"])
+
     def test_other_extension_in_the_launch_folder_is_neither_game_nor_handoff(self):
         tracker = Tracker("/games/Another Title/launch.exe", "test-game", launch=LAUNCH)
         sample(tracker, [], 0)
@@ -1320,10 +1330,37 @@ class DiagnosticTests(unittest.TestCase):
         samples = self.events("diagnostic_sample")
         self.assertEqual(len(samples), 3)
         self.assertEqual([round(s["observed_elapsed"]) for s in samples], [3, 13, 23])
-        first, second = samples[0]["processes"][0], samples[1]["processes"][0]
+        first, second, third = (sample["processes"][0] for sample in samples)
         self.assertEqual((first["pid"], first["game"], first["state"], first["threads"]), (10, True, "S", 3))
         self.assertIsNone(first["cpu_ticks_since_last"])
-        self.assertEqual(second["cpu_ticks_since_last"], 7)
+        self.assertEqual((second["cpu_ticks_since_last"], third["cpu_ticks_since_last"]), (7, 7))
+
+    def test_samples_thin_out_after_five_minutes(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        self.run_polls(observer, [[]] + [[game]] * 421, lambda pid, started: {"state": "S"})
+        times = [round(s["observed_elapsed"]) for s in self.events("diagnostic_sample")]
+        self.assertEqual(times, list(range(1, 292, 10)) + [351, 411])
+
+    def test_sample_is_bounded_and_keeps_only_its_own_fields(self):
+        observer = self.observer()
+        listed = [replace(process(10 + n, rf"Z:\games\x{n}.exe"), launch=LAUNCH) for n in range(70)]
+        detail = lambda pid, started: {"state": "S", "threads": 1, "cpu_ticks": 0,
+                                       "thread_states": {"S": 1}, "wchan": "0"}
+        self.run_polls(observer, [[], listed], detail)
+        sample = self.events("diagnostic_sample")[0]
+        self.assertEqual((len(sample["processes"]), sample["omitted"]), (64, 6))
+        self.assertNotIn(LAUNCH, json.dumps(sample))
+        allowed = {"pid", "started", "image", "static_role", "game", "gone", "state", "threads", "cpu_ticks",
+                   "cpu_ticks_since_last", "thread_states", "thread_states_error", "wchan", "wchan_error", "error"}
+        self.assertTrue(all(set(item) <= allowed for item in sample["processes"]))
+        long = [process(10 + n, "Z:\\games\\" + "x" * 250 + str(n) + ".exe") for n in range(64)]
+        observer = self.observer()
+        self.run_polls(observer, [[], long], detail)
+        sample = self.events("diagnostic_sample")[0]
+        self.assertLess(len(sample["processes"]), 64)
+        self.assertEqual(len(sample["processes"]) + sample["omitted"], 64)
+        self.assertLessEqual(sum(len(json.dumps(item)) for item in sample["processes"]), 16384)
         self.assertTrue(observer.diagnostics)
         self.assertEqual(observer.winedebug, "+timestamp,+pid,+tid,+loaddll")
 
@@ -1380,6 +1417,10 @@ class DiagnosticTests(unittest.TestCase):
                                       "thread_states": {"R": 1, "S": 1}, "wchan": "futex_wait_queue"})
             self.assertIsNone(process_detail(100001, 999, root))
             self.assertIsNone(process_detail(100009, 123, root))
+            (entry / "wchan").write_text("w" * 100)
+            self.assertEqual(process_detail(100001, 123, root)["wchan"], "w" * 64)
+            (entry / "task" / "100002" / "stat").write_text("unreadable")
+            self.assertEqual(process_detail(100001, 123, root)["thread_states"], {"?": 1, "S": 1})
             (entry / "wchan").unlink()
             self.assertEqual(process_detail(100001, 123, root)["wchan_error"], "FileNotFoundError")
 
@@ -1390,6 +1431,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(source.count(line), 1)
         self.assertLess(source.index(guard), source.index(line))
         self.assertLess(source.index(line), source.index('self.env.setdefault("WINEDEBUG", "-all")'))
+        # After PROTON_LOG's channels, so a PROTON_LOG launch keeps its own.
+        self.assertLess(source.index('self.env.setdefault("WINEDEBUG", "+timestamp,+pid,+tid,+seh'), source.index(guard))
         self.assertIn(guard + "\n            " + line, source)
 
 
