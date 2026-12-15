@@ -242,7 +242,7 @@ HOOK_REWRITES = {
     # 11-12.8-softdenchi-r2 and r3.
     ("protonfixes/files/bin/zenity", "a75c846e9461aef13120686cdf62750025e8fa2f234d71cd6b9846cace50c561"):
         "ec98ca5b1fd60e8f9b1b73ed05a91b2729f6d9c9b9d81953fd315ceef817aba1",
-    # 11-14.8-softdenchi-r4 (2.0.0; the hook's rules are the same in DroidDeck 0.8.0085).
+    # 11-14.8-softdenchi-r4 and r5 (2.0.0, 2.0.1; the hook's rules are the same in DroidDeck 0.8.0085).
     ("protonfixes/files/bin/zenity", "bcb842a9ecdd0c105e9a5629477a620ac5391099e26a764ea7682d6285b9fc6a"):
         "61bf6241478baeab7712554865d177f7649047f81149453dad8d58ef8b183667",
 }
@@ -683,6 +683,12 @@ FEX_RUNTIME_CONTRACT = "fex-appconfig-empty-owned-0700-v1"
 FEX_RUNTIME_DIRECTORY = "files/share/fex-emu/AppConfig"
 
 
+def fex_runtime_layout(inventory):
+    """The payload has FEX's folder but not its AppConfig (FEX creates that on the slot's first game launch)."""
+    return (inventory.entries.get("files/share/fex-emu", {}).get("kind") == "directory" and
+            FEX_RUNTIME_DIRECTORY not in inventory.entries)
+
+
 def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
     """One source-reviewed empty directory and DroidDeck's redist markers; ordinary verify_tree stays strict.
 
@@ -696,17 +702,18 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
     chmodded or adopted. ``collect`` lists every difference (``verify_published_tree``).
     """
     root = safe_path(root)
-    require(inventory.entries.get("files/share/fex-emu", {}).get("kind") == "directory" and
-            FEX_RUNTIME_DIRECTORY not in inventory.entries, "unsupported FEX runtime layout")
+    require(fex_runtime_layout(inventory), "unsupported FEX runtime layout")
     parent = safe_path(root.parent)
 
     def observe():
+        directory = safe_path(root / FEX_RUNTIME_DIRECTORY, root)
+        if not directory.exists():
+            # Nothing of FEX's is accepted then, so the parent's mode is not needed (2.0.0 checked such a
+            # slot without this contract and refused DroidDeck's redist step until the first launch).
+            return None
         info = parent.stat()
         require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
                 "private 0700 tool parent required for FEX runtime contract")
-        directory = safe_path(root / FEX_RUNTIME_DIRECTORY, root)
-        if not directory.exists():
-            return None
         before = directory.lstat()
         require(stat.S_ISDIR(before.st_mode) and before.st_uid == os.getuid() and
                 stat.S_IMODE(before.st_mode) == 0o700, "FEX AppConfig must be owned empty 0700 directory")

@@ -173,6 +173,39 @@ class PayloadTests(unittest.TestCase):
         (template / '.droiddeck-redists-checked').unlink()
         payload.verify_fex_runtime_tree(self.installed, inventory)
 
+    def test_slot_check_accepts_the_redist_step_before_the_first_launch_makes_appconfig(self):
+        # DroidDeck's redist step runs on the Steam start that adopts the slot; FEX makes AppConfig on the
+        # slot's first game launch. Between the two the slot still matches the payload.
+        from preparation_installation import verify_slot
+        template, inventory = self.redist_fixture()
+        (self.installed / payload.FEX_RUNTIME_DIRECTORY).rmdir()
+        self.droiddeck_redist_step(template)
+        with self.assertRaises(Invalid):
+            payload.verify_published_tree(self.installed, inventory)
+        result = verify_slot(self.installed, inventory, None)
+        self.assertFalse(result['runtime_directory_present'])
+        self.assertEqual(result['droiddeck_redist']['registry_sections'], 2)
+        # Without AppConfig nothing of FEX's is accepted, so the parent's mode does not matter; with it, it does.
+        self.root.chmod(0o755)
+        self.addCleanup(self.root.chmod, 0o700)
+        verify_slot(self.installed, inventory, None)
+        (self.installed / payload.FEX_RUNTIME_DIRECTORY).mkdir(mode=0o700)
+        with self.assertRaises(Invalid):
+            verify_slot(self.installed, inventory, None)
+        self.root.chmod(0o700)
+        verify_slot(self.installed, inventory, None)
+        # A configuration file in AppConfig, or an AppConfig made into a file, still differs.
+        (self.installed / payload.FEX_RUNTIME_DIRECTORY).rmdir()
+        (self.installed / payload.FEX_RUNTIME_DIRECTORY).write_bytes(b'{}')
+        with self.assertRaises(Invalid):
+            verify_slot(self.installed, inventory, None)
+
+    def test_slot_check_without_fex_in_the_payload_stays_the_plain_check(self):
+        from preparation_installation import verify_slot
+        self.make_archive(MEMBERS)
+        result = verify_slot(self.installed, self.inspect(), None)
+        self.assertNotIn('runtime_contract', result)
+
     def test_runtime_contract_refuses_other_registry_changes_and_unsafe_markers(self):
         cases = {
             'other key': b'\n[Software\\\\Wine\\\\DllOverrides] 1\n"mfc42"="native"\n',
