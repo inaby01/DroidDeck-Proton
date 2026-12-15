@@ -24,6 +24,10 @@ INFRASTRUCTURE = {
 # dispatcher, which calls ProcessWineMakeProcessSystem. tabtip does so directly.
 SYSTEM_HELPERS = {"lsass.exe", "tabtip.exe"}
 SYSTEM_DIRECTORIES = {r"c:\windows\system32", r"c:\windows\syswow64"}
+# Images in the launch directory with these extensions are the game's side: the launcher's EXE,
+# the payload it hands off to (Title.log, Title.bin) and a second EXE. One other than the
+# launched EXE proves the handoff past authentication (ProxyCleanup.readiness).
+GAME_PAYLOAD_EXTENSIONS = {".exe", ".log", ".bin"}
 NATIVE_AUXILIARIES = {
     "/usr/bin/dbus-launch": "/usr/bin/dbus-launch",
     "/usr/bin/dbus-daemon": "/usr/bin/dbus-daemon",
@@ -319,7 +323,7 @@ class Tracker:
         # Treat executable payloads in the launch directory as game-side evidence.
         if self.target and (image == self.target or (
                 ntpath.dirname(image) == self.directory
-                and ntpath.splitext(image)[1] in {".exe", ".log"})):
+                and ntpath.splitext(image)[1] in GAME_PAYLOAD_EXTENSIONS)):
             return "game_image"
         if ntpath.basename(image) in INFRASTRUCTURE:
             return "infrastructure_name_only"
@@ -355,7 +359,7 @@ class Tracker:
                 roles[key] = "game_descendant"
             p = processes[key]
             if (p.image != self.target and ntpath.splitdrive(p.image)[0]
-                    and ntpath.splitext(p.image)[1] in {".exe", ".log"}):
+                    and ntpath.splitext(p.image)[1] in GAME_PAYLOAD_EXTENSIONS):
                 self.seen_handoff = True
 
         # A verified native binary is not sufficient: establish its origin while

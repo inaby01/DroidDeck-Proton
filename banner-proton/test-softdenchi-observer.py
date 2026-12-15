@@ -81,6 +81,24 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(result["proxy_candidates"], [[20, 10]])
         self.assertTrue(result["cleanup_requires_revalidation"])
 
+    def test_bin_payload_in_the_launch_folder_is_the_game_and_its_handoff(self):
+        payload = process(11, r"Z:\games\Another Title\launch.bin", parent=10)
+        sample(self.tracker, [self.launcher, self.proxy], 1)
+        self.assertFalse(self.tracker.seen_handoff)
+        result = sample(self.tracker, [self.launcher, payload, self.proxy], 2)
+        self.assertEqual(result["unclassified_processes"], [])
+        self.assertEqual({p["role"] for p in result["game_processes"]}, {"game_image"})
+        self.assertTrue(result["game_handoff_observed"])
+
+    def test_other_extension_in_the_launch_folder_is_neither_game_nor_handoff(self):
+        tracker = Tracker("/games/Another Title/launch.exe", "test-game", launch=LAUNCH)
+        sample(tracker, [], 0)
+        other = replace(process(11, r"Z:\games\Another Title\launch.dat", parent=ZYGOTE), launch=LAUNCH)
+        launcher = replace(self.launcher, parent=ZYGOTE, launch=LAUNCH)
+        result = sample(tracker, [launcher, other], 1)
+        self.assertEqual([p["pid"] for p in result["unclassified_processes"]], [11])
+        self.assertFalse(result["game_handoff_observed"])
+
     def test_proxy_alone_never_arms_before_game_observation(self):
         result = sample(self.tracker, [self.proxy], 1000)
         self.assertEqual(result["phase"], "awaiting_game_observation")
@@ -1004,6 +1022,28 @@ class HandoffTests(unittest.TestCase):
                                               unittest.mock.call(1021, signal.SIGTERM, None, 0)])
         self.assertEqual({e["origin"] for e in self.events if e["event"] == "cleanup_sigterm_sent"},
                          {"launch_environment"})
+
+    def test_exe_bin_exe_shape_cleans_up_both_proxies(self):
+        # A game on the device (2026-12-15): Title.exe -> Title.bin -> Title.exe again, every one
+        # handed off (zygote as the parent), so only the .bin shows the handoff past authentication.
+        payload = self.wine(11, r"Z:\games\Another Title\launch.bin", 12)
+        again = self.wine(12, r"Z:\games\Another Title\launch.exe", 13)
+        decision = self.run_launch(during=self.helpers + [self.game, payload, again, self.proxy, self.second])
+        self.assertEqual(decision["phase"], "helpers_remaining_candidate")
+        self.assertEqual(decision["blockers"], [])
+        self.assertTrue(decision["game_handoff_observed"])
+        _, sent = self.attempt()
+        self.assertEqual(sent.call_count, 2)
+        self.assertEqual(self.skipped(), [])
+
+    def test_launched_exe_alone_is_not_a_handoff(self):
+        # Authentication cancelled: only the launched EXE ran, so the proxies are left alone.
+        again = self.wine(12, r"Z:\games\Another Title\launch.exe", 13)
+        decision = self.run_launch(during=self.helpers + [self.game, again, self.proxy, self.second])
+        self.assertFalse(decision["game_handoff_observed"])
+        opened, sent = self.attempt()
+        self.assertEqual((opened.call_count, sent.call_count), (0, 0))
+        self.assertEqual(self.skipped(), ["game_handoff_not_observed"])
 
     def test_without_the_launch_value_the_device_shape_still_stops(self):
         # 0.7.11 and a launch without the handoff: no value given, judged by lineage as before.

@@ -445,6 +445,11 @@ this way is logged with the origin `launch_environment`. Without the handoff the
 unchanged. Under the handoff a game's child outside the launch folder is not recognised as the
 game (its parent is not seen), so it keeps cleanup from running. It does not terminate UCManSvc or reset authentication state.
 
+The handoff past authentication is a game-side image other than the launched EXE: a `.exe`, `.log`
+or `.bin` (`GAME_PAYLOAD_EXTENSIONS`; one game hands off from `Title.exe` to `Title.bin` and back to
+`Title.exe`). Images in the launch folder with these extensions count as the game. Without such a
+handoff, as when authentication is cancelled, cleanup is skipped (`game_handoff_not_observed`).
+
 `patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
 use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by
 the prefix preparation tool 1.x under proot), so the SID stays the same when DroidDeck runs games without
