@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -1063,6 +1064,26 @@ class HandoffTests(unittest.TestCase):
         decision = self.run_launch(during=self.helpers + [self.game, payload, self.proxy, self.second])
         self.assertFalse(decision["game_handoff_observed"])
 
+    def test_stages_seen_one_read_at_a_time_clean_up(self):
+        # The device shapes, each stage in a read of its own: .exe -> .log -> second .exe, and .exe -> .bin -> .exe.
+        for payload, again in ((self.wine(11, r"Z:\games\Another Title\payload.log", 12),
+                                self.wine(12, r"Z:\games\Another Title\second.exe", 13)),
+                               (self.wine(11, r"Z:\games\Another Title\launch.bin", 12),
+                                self.wine(12, r"Z:\games\Another Title\launch.exe", 13))):
+            self.setUp()
+            proxies = [self.proxy, self.second]
+            stages = [[], self.helpers + [self.game] + proxies, self.helpers + [self.game, payload] + proxies,
+                      self.helpers + [payload, again] + proxies, self.helpers + proxies, self.helpers + proxies]
+            for now, listed in zip((0, 1, 2, 3, 4, 9), stages):
+                current = {p.identity: p for p in listed}
+                self.tracker.update(current, 0, now)
+                self.cleaner.observe_origins(current, 0)
+            self.current = {p.identity: p for p in stages[-1]}
+            self.reader.return_value = (self.current, 0)
+            self.assertEqual(self.tracker.last_decision["phase"], "helpers_remaining_candidate", payload.image)
+            _, sent = self.attempt()
+            self.assertEqual(sent.call_count, 2, payload.image)
+
     def test_launched_exe_alone_is_not_a_handoff(self):
         # Authentication cancelled: only the launched EXE ran, so the proxies are left alone.
         again = self.wine(12, r"Z:\games\Another Title\launch.exe", 13)
@@ -1334,6 +1355,8 @@ class DiagnosticTests(unittest.TestCase):
                     observer.poll()
                 if observer.diagnostics:
                     observer.diagnose(self.mono[0])
+                    if observer.diagnostic_worker is not None:
+                        observer.diagnostic_worker.join(5)
                 self.mono[0] += 1
 
     def test_samples_every_ten_seconds_once_the_game_is_seen(self):
@@ -1402,6 +1425,30 @@ class DiagnosticTests(unittest.TestCase):
         self.run_polls(observer, [[]] + [[game]] * 12, lambda pid, started: (_ for _ in ()).throw(RuntimeError()))
         self.assertEqual([e["error_type"] for e in self.events("diagnostic_failed")], ["RuntimeError", "RuntimeError"])
         self.assertEqual(self.events("observation_failed"), [])
+
+    def test_sample_runs_beside_the_observation_and_is_skipped_while_one_runs(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        release = threading.Event()
+        seen = []
+
+        def slow(pid, started):
+            seen.append(threading.current_thread().name)
+            release.wait(5)
+            return {"state": "S"}
+
+        with patch("softdenchi_observer.process_detail", side_effect=slow):
+            for listed in ([], [game]):
+                with patch("softdenchi_observer.snapshot", return_value=({p.identity: p for p in listed}, 0)):
+                    observer.poll()
+            observer.diagnose(self.mono[0])
+            self.mono[0] += 10
+            observer.diagnose(self.mono[0])  # returns at once although the first sample still waits
+            self.assertEqual([e["reason"] for e in self.events("diagnostic_skipped")], ["previous_sample_running"])
+            release.set()
+            observer.diagnostic_worker.join(5)
+        self.assertEqual(seen, ["softdenchi-diagnostics"])
+        self.assertEqual(len(self.events("diagnostic_sample")), 1)
 
     def test_run_loop_samples_only_with_the_flag(self):
         for value, calls in (("1", 2), ("0", 0)):

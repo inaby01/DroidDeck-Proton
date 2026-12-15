@@ -908,6 +908,10 @@ class Observer:
         self.winedebug = (env.get("WINEDEBUG") == DIAGNOSTIC_WINEDEBUG) if self.diagnostics else None
         self.diagnostic_at = None
         self.diagnostic_first = None
+        # A sample is read and written by a worker of its own, so it never delays the next observation;
+        # while one still runs, the next is skipped (Codex review of r5, medium). emit() is shared.
+        self.diagnostic_worker = None
+        self.emit_lock = threading.Lock()
         self.diagnostic_cpu = {}
         self.loaders = loader_identities(env)
         self.cleaner = (ProxyCleanup(self.prefix, self.tracker, self.emit, self.stop_event.is_set,
@@ -924,13 +928,14 @@ class Observer:
         event = {"schema": 6, "elapsed": round(time.monotonic() - self.started, 3),
                  "wall": round(time.time(), 3), **event}
         line = "softdenchi-observer " + json.dumps(event, ensure_ascii=True) + "\n"
-        for output in self.outputs:
-            try:
-                output.write(line)
-                output.flush()
-            except (OSError, ValueError):
-                # Still write the other destination if one log is unavailable.
-                pass
+        with self.emit_lock:
+            for output in self.outputs:
+                try:
+                    output.write(line)
+                    output.flush()
+                except (OSError, ValueError):
+                    # Still write the other destination if one log is unavailable.
+                    pass
 
     def poll(self):
         processes, unreadable = self.observe(self.prefix, "periodic")
@@ -996,15 +1001,28 @@ class Observer:
         else:
             self.diagnostic_first = now
         self.diagnostic_at = now
+        if self.diagnostic_worker is not None and self.diagnostic_worker.is_alive():
+            self.emit({"event": "diagnostic_skipped", "reason": "previous_sample_running"})
+            return
+        # What the worker reads of the observation, taken here (the observation thread changes the rest).
+        view = (self.last_observation, frozenset(self.tracker.tracked_game), self.tracker.last_decision["phase"])
         try:
-            self.emit({"event": "diagnostic_sample", **self.diagnostic_sample()})
+            self.diagnostic_worker = threading.Thread(target=self.diagnostic_run, args=(view,),
+                                                      name="softdenchi-diagnostics", daemon=True)
+            self.diagnostic_worker.start()
+        except Exception as exc:  # noqa: BLE001 -- diagnostics must not stop the observation
+            self.diagnostic_worker = None
+            self.emit({"event": "diagnostic_failed", "error_type": type(exc).__name__})
+
+    def diagnostic_run(self, view):
+        try:
+            self.emit({"event": "diagnostic_sample", **self.diagnostic_sample(view)})
         except Exception as exc:  # noqa: BLE001 -- diagnostics must not stop the observation
             self.emit({"event": "diagnostic_failed", "error_type": type(exc).__name__})
 
-    def diagnostic_sample(self):
-        processes, unreadable, _wall, monotonic, _kind = self.last_observation
+    def diagnostic_sample(self, view):
+        (processes, unreadable, _wall, monotonic, _kind), game, phase = view
         listed = sorted(processes.values(), key=lambda p: p.pid)
-        game = self.tracker.tracked_game
         entries, size, cpu = [], 0, {}
         for p in listed[:OBSERVATION_LIMIT]:
             detail = process_detail(p.pid, p.started)
@@ -1023,7 +1041,7 @@ class Observer:
                 break
             entries.append(item)
         self.diagnostic_cpu = cpu
-        return {"observed_elapsed": round(monotonic - self.started, 3), "phase": self.tracker.last_decision["phase"],
+        return {"observed_elapsed": round(monotonic - self.started, 3), "phase": phase,
                 "unreadable_processes": unreadable, "omitted": len(listed) - len(entries), "processes": entries}
 
     def launcher_returned(self):
