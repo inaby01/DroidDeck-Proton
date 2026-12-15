@@ -840,6 +840,8 @@ DIAGNOSTIC_SPARSE_SECONDS = 60
 WCHAN_LIMIT = 64
 # Threads read per process for a sample, so a sample's reads stay bounded beside the observation.
 THREAD_LIMIT = 128
+# Seconds stop() waits for a sample still being read.
+DIAGNOSTIC_STOP_WAIT = 1
 
 
 def diagnostics_wanted(env):
@@ -1004,9 +1006,10 @@ class Observer:
         if self.diagnostic_worker is not None and self.diagnostic_worker.is_alive():
             self.emit({"event": "diagnostic_skipped", "reason": "previous_sample_running"})
             return
-        # What the worker reads of the observation, taken here (the observation thread changes the rest).
-        view = (self.last_observation, frozenset(self.tracker.tracked_game), self.tracker.last_decision["phase"])
         try:
+            # What the worker reads of the observation, taken here (the observation thread changes the rest).
+            view = (self.last_observation, frozenset(self.tracker.tracked_game),
+                    self.tracker.last_decision["phase"])
             self.diagnostic_worker = threading.Thread(target=self.diagnostic_run, args=(view,),
                                                       name="softdenchi-diagnostics", daemon=True)
             self.diagnostic_worker.start()
@@ -1074,6 +1077,11 @@ class Observer:
         if self.thread is not None and self.thread.ident is not None:
             self.thread.join(timeout=2)
             timed_out = self.thread.is_alive()
+        # A diagnostic sample still being read gets a short wait, so it is written before the stop line.
+        diagnostic_timed_out = None
+        if self.diagnostic_worker is not None:
+            self.diagnostic_worker.join(timeout=DIAGNOSTIC_STOP_WAIT)
+            diagnostic_timed_out = self.diagnostic_worker.is_alive()
         try:
             summary = self.observation_summary()
         except Exception as exc:  # noqa: BLE001 -- diagnostics must not affect game execution
@@ -1083,5 +1091,6 @@ class Observer:
                    "launcher_returned_wall": None if returned is None else round(returned[0], 3),
                    "launcher_returned_elapsed": None if returned is None else round(returned[1] - self.started, 3),
                    "observer_join_timed_out": timed_out,
+                   "diagnostic_join_timed_out": diagnostic_timed_out,
                    "last_observation": summary,
                    "cleanup_signalled": [list(key) for key in self.cleaner.signalled] if self.cleaner else []})

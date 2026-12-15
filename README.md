@@ -459,7 +459,8 @@ the default `-all`, this leaves Wine's `err` messages of every channel on, which
 or hosts the game used. It also makes the observer write a `diagnostic_sample` once the game has been
 seen, every 10 seconds for five minutes and every 60 seconds after that: for each process of the prefix
 (at most 64, about 16 KiB a line) its state, threads and their states, CPU time and its change since
-the last sample, and `wchan`. Samples are written while the launch runs, so they remain when the
+the last sample, and `wchan`. A sample is read beside the observation; when the previous one is still
+being read, the next is skipped (`diagnostic_skipped`) and the CPU change then spans both intervals. Samples are written while the launch runs, so they remain when the
 session is stopped from the notification; the log still grows with the length of the session. The observer's `start` says
 whether Wine got these channels (`diagnostic_winedebug_default`), not the value of a `WINEDEBUG` set
 elsewhere.

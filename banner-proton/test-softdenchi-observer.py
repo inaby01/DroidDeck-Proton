@@ -1450,6 +1450,52 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(seen, ["softdenchi-diagnostics"])
         self.assertEqual(len(self.events("diagnostic_sample")), 1)
 
+
+    def test_sample_keeps_the_observation_it_was_started_with(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(pid, started):
+            entered.set()
+            release.wait(5)
+            return {"state": "S"}
+
+        with patch("softdenchi_observer.process_detail", side_effect=slow):
+            for listed in ([], [game]):
+                with patch("softdenchi_observer.snapshot", return_value=({p.identity: p for p in listed}, 0)):
+                    observer.poll()
+                self.mono[0] += 1
+            observer.diagnose(self.mono[0])
+            self.assertTrue(entered.wait(5))
+            other = process(11, r"Z:\games\other.exe")
+            with patch("softdenchi_observer.snapshot", return_value=({other.identity: other}, 0)):
+                self.mono[0] += 5
+                observer.poll()      # the observation moves on while the sample still reads
+            release.set()
+            observer.diagnostic_worker.join(5)
+        sample = self.events("diagnostic_sample")[0]
+        self.assertEqual([(p["pid"], p["game"]) for p in sample["processes"]], [(10, True)])
+        self.assertEqual((sample["phase"], round(sample["observed_elapsed"])), ("game_processes_present", 1))
+
+    def test_stop_waits_briefly_for_a_sample_being_read(self):
+        observer = self.observer()
+        game = process(10, r"Z:\games\launch.exe")
+        release = threading.Event()
+        with patch("softdenchi_observer.process_detail", side_effect=lambda pid, started: release.wait(5) and {}):
+            for listed in ([], [game]):
+                with patch("softdenchi_observer.snapshot", return_value=({p.identity: p for p in listed}, 0)):
+                    observer.poll()
+            observer.diagnose(self.mono[0])
+            threading.Timer(0.2, release.set).start()
+            observer.stop(returncode=0)
+        names = [e["event"] for e in events_of(self.output)]
+        self.assertLess(names.index("diagnostic_sample"), names.index("stop"))
+        self.assertIs(self.events("stop")[0]["diagnostic_join_timed_out"], False)
+        observer = self.observer(value="0")
+        observer.stop(returncode=0)
+        self.assertIsNone(self.events("stop")[0]["diagnostic_join_timed_out"])
+
     def test_run_loop_samples_only_with_the_flag(self):
         for value, calls in (("1", 2), ("0", 0)):
             observer = self.observer(value=value)
