@@ -24,7 +24,7 @@ from preparation_common import (
 MODE = "prepare-result"
 FAILURES = view_of.FAILURES + (AttributeError,)
 ENTRIES = ("prepare", "status", "diagnose", "recovery")
-AFTER_TEXT = {"game": "準備が終わったら、続けてゲームを起こします", "exit": "準備だけで終えます（ゲームは次の起動から）"}
+AFTER_TEXT = {"game": "準備が終わったら、続けてゲームを起動します", "exit": "準備だけで終えます（ゲームは次の起動から）"}
 STEP_TEXT = {"softdenchi-runtime": "ソフト電池", "mfc42-prefix": "MFC42（prefixに置く）"}
 # Why a registration is not requested (design 7.2's last paragraph), with what to do.
 SKIP_TEXT = {
@@ -217,7 +217,7 @@ def choose_after(ctx, question=True):
         return after
     if not question:
         return None
-    print("最初の起動で、準備のあと続けてゲームまで起こしますか？（y: ゲームまで起こす / n: 準備だけで終える）: ",
+    print("最初の起動で、準備のあと続けてゲームを起動しますか？（y: ゲームまで起動する / n: 準備だけで終える）: ",
           end="", file=ctx.output, flush=True)
     return "game" if ctx.stream.readline(32).strip() in ("y", "Y") else "exit"
 

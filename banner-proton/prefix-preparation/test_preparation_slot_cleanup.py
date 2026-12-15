@@ -74,7 +74,7 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
         _, report, output = self.tidy("2\ny\n")
         self.assertIsNotNone(report, output)
         self.assertEqual((report["status"], report["operation"]), ("done", "replace"), output)
-        self.assertIn("本体が取り込み直すまで、本体のラッパーを通らずに起きます", output)
+        self.assertIn("本体が取り込み直すまで、本体のラッパーを通らずに起動します", output)
         self.assertEqual((self.slot / "proton").read_bytes(), b"#!/bin/sh\nexit 0\n")
         self.assertFalse((self.slot / "droiddeck-proton-wrap").exists())
         self.assertFalse(view_of.usable(self.steam, SLOT))

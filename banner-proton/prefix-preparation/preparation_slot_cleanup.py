@@ -649,7 +649,7 @@ def _replace(ctx, screen, bundle, judged):
     print("置き直すProton: " + text(bundle), file=output)
     print("新しいProtonを展開して確かめてから、今のフォルダーと入れ替えます。今の中身は脇に残します（消すのは別の操作です）。",
           file=output)
-    print("置き直したProtonは、本体が取り込み直すまで、本体のラッパーを通らずに起きます。置き直したら、ゲームを起動する前に"
+    print("置き直したProtonは、本体が取り込み直すまで、本体のラッパーを通らずに起動します。置き直したら、ゲームを起動する前に"
           "Steamを1回起動して閉じてください。", file=output)
     if not placed:
         print("今のフォルダーには、ツールが置いた記録がありません。", file=output)
