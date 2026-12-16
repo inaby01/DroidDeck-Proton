@@ -276,7 +276,8 @@ jobs:
           has server/main.c "apply_fixed_user_sid();"
           has server/token.c "static const char fixed_user_sid_name[] = \".softdenchi-user-sid\";"
           has dlls/ntdll/unix/process.c "softdenchi_spawn_fd_diag( socketfd, softdenchi_diag, softdenchi_pre_open, &softdenchi_pre );"
-          has dlls/ntdll/unix/server.c "softdenchi_bad_socket_diag( fd_socket );"
+          has dlls/ntdll/unix/server.c "softdenchi_socket_fds_diag( \"bad-socket\", fd_socket );"
+          has dlls/ntdll/unix/server.c "softdenchi_socket_fds_diag( \"socket-ok\", fd_socket );"
           has dlls/ntdll/sync.c "ret = wait_for_wake( entry, timeout );"
           has dlls/ntdll/unix/file.c "is_wine_install_fd( fd )"
           has dlls/ntdll/unix/file.c "else if (dir_folds_case( root_fd, dir, fd ))"
@@ -354,6 +355,9 @@ jobs:
           # the prefix preparation tool this wineserver reads it.
           need "$T/files/bin-arm64/wineserver" ".softdenchi-user-sid"
           need "$T/files/bin-arm64/wineserver" "PROTON_SOFTDENCHI_SID_LOG"
+          # The lines that tell where a new process's wineserver socket went missing (patches/softdenchi-fd-diag.patch).
+          need "$T/files/lib/wine/aarch64-unix/ntdll.so" "softdenchi-fd-diag: spawn pid="
+          need "$T/files/lib/wine/aarch64-unix/ntdll.so" "softdenchi-fd-diag: %s pid=%d"
           if [ -n "${DROIDDECK_ESYNC_PATCH:-}" ]; then
             need "$T/files/bin-arm64/wineserver" "droiddeck-esync: up and running"
           fi
@@ -481,6 +485,7 @@ jobs:
               "sha256": pins["SOFTDENCHI_PATCH_SHA256"],
             },
             "softdenchi_user_sid_patch_sha256": hashlib.sha256(open("patches/softdenchi-user-sid.patch", "rb").read()).hexdigest(),
+            "softdenchi_fd_diag_patch_sha256": hashlib.sha256(open("patches/softdenchi-fd-diag.patch", "rb").read()).hexdigest(),
             "build_dir": os.path.join(os.environ["GITHUB_WORKSPACE"], "build"),
             "sha256": sums,
             "run_id": os.environ["GITHUB_RUN_ID"],
