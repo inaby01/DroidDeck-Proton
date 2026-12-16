@@ -7,12 +7,13 @@ lost. The grandchild in spawn_process writes one, right before it execs the load
 socket is not open, has close-on-exec or is not the socket the parent had before the fork, and
 for every new process when PROTON_SOFTDENCHI_DIAG=1; it uses only async-signal-safe calls.
 server_init_process writes one with the pid and the fd numbers in /proc/self/fd before it stops
-with "Bad server socket", and with PROTON_SOFTDENCHI_DIAG=1 also when the socket is fine. All
-start with "softdenchi-fd-diag:" and carry numbers only, with a CLOCK_MONOTONIC time in
-milliseconds to pair them.
+with "Bad server socket", and with PROTON_SOFTDENCHI_DIAG=1 also when the socket fd is open. A
+child that wrote its line passes its pid to the new process in SOFTDENCHI_FD_DIAG_SPAWN, so the
+two lines pair even when the new process runs under another pid. All start with
+"softdenchi-fd-diag:" and carry numbers only, with a CLOCK_MONOTONIC time in milliseconds.
 ---
 diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
-index d0c83d1..0cc9d12 100644
+index d0c83d1..79e4888 100644
 --- a/dlls/ntdll/unix/process.c
 +++ b/dlls/ntdll/unix/process.c
 @@ -39,6 +39,7 @@
@@ -23,7 +24,7 @@ index d0c83d1..0cc9d12 100644
  #include <sys/wait.h>
  #ifdef HAVE_SYS_SYSCTL_H
  # include <sys/sysctl.h>
-@@ -398,6 +399,63 @@ static BOOL is_unix_console_handle( HANDLE handle )
+@@ -398,6 +399,76 @@ static BOOL is_unix_console_handle( HANDLE handle )
  }
  
  
@@ -34,6 +35,8 @@ index d0c83d1..0cc9d12 100644
 + * grandchild right before it execs the loader, so only async-signal-safe calls are used. It is
 + * written when the socket is not open, has close-on-exec or is not the socket the parent had
 + * before the fork, and for every new process when PROTON_SOFTDENCHI_DIAG=1. Numbers only.
++ * When it writes the line it also puts its pid into SOFTDENCHI_FD_DIAG_SPAWN, which the new
++ * process writes in its own line (server.c), so the two lines pair even when the pid changes.
 + * softdenchi_diag_num stays out of line so the line's start stays one string in ntdll.so, which
 + * the build checks.
 + */
@@ -50,10 +53,12 @@ index d0c83d1..0cc9d12 100644
 +    return p;
 +}
 +
-+static void softdenchi_spawn_fd_diag( int socketfd, BOOL diag, BOOL pre_open, const struct stat *pre )
++static void softdenchi_spawn_fd_diag( int socketfd, BOOL diag, BOOL pre_open, int pre_errno,
++                                      const struct stat *pre )
 +{
-+    int saved_errno = errno, flags, err;
-+    BOOL is_open, cloexec, same;
++    static char spawn_env[64];
++    int saved_errno = errno, flags, err, stat_err = 0;
++    BOOL is_open, cloexec, same = FALSE;
 +    struct timespec ts;
 +    struct stat st;
 +    char buf[256], *p = buf;
@@ -63,22 +68,31 @@ index d0c83d1..0cc9d12 100644
 +    err = flags == -1 ? errno : 0;
 +    is_open = flags != -1;
 +    cloexec = is_open && (flags & FD_CLOEXEC);
-+    same = is_open && pre_open && !fstat( socketfd, &st ) &&
-+           st.st_dev == pre->st_dev && st.st_ino == pre->st_ino;
++    if (is_open && pre_open)
++    {
++        if (fstat( socketfd, &st )) stat_err = errno;
++        else same = st.st_dev == pre->st_dev && st.st_ino == pre->st_ino;
++    }
 +    if (diag || !is_open || cloexec || !same)
 +    {
 +        if (clock_gettime( CLOCK_MONOTONIC, &ts )) ts.tv_sec = ts.tv_nsec = 0;
 +        p = softdenchi_diag_num( p, "softdenchi-fd-diag: spawn pid=", getpid() );
 +        p = softdenchi_diag_num( p, " fd=", socketfd );
 +        p = softdenchi_diag_num( p, " pre_open=", pre_open );
++        p = softdenchi_diag_num( p, " pre_errno=", pre_errno );
 +        p = softdenchi_diag_num( p, " open=", is_open );
 +        p = softdenchi_diag_num( p, " cloexec=", cloexec );
 +        p = softdenchi_diag_num( p, " same=", same );
 +        p = softdenchi_diag_num( p, " errno=", err );
++        p = softdenchi_diag_num( p, " stat_errno=", stat_err );
 +        p = softdenchi_diag_num( p, " mono_ms=", (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 );
 +        *p++ = '\n';
 +        ret = write( 2, buf, p - buf );
 +        (void)ret;
++        /* like the putenv() calls around it in the grandchild, not async-signal-safe */
++        p = softdenchi_diag_num( spawn_env, "SOFTDENCHI_FD_DIAG_SPAWN=", getpid() );
++        *p = 0;
++        putenv( spawn_env );
 +    }
 +    errno = saved_errno;
 +}
@@ -87,35 +101,38 @@ index d0c83d1..0cc9d12 100644
  /***********************************************************************
   *           spawn_process
   */
-@@ -408,6 +466,10 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+@@ -408,6 +479,11 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
      int stdin_fd = -1, stdout_fd = -1;
      pid_t pid;
      char **argv;
 +    const char *softdenchi_diag_env = getenv( "PROTON_SOFTDENCHI_DIAG" );
 +    BOOL softdenchi_diag = softdenchi_diag_env && !strcmp( softdenchi_diag_env, "1" );
 +    BOOL softdenchi_pre_open;
++    int softdenchi_pre_errno;
 +    struct stat softdenchi_pre;
  
      if (wine_server_handle_to_fd( params->hStdInput, FILE_READ_DATA, &stdin_fd, NULL ) &&
          isatty(0) && is_unix_console_handle( params->hStdInput ))
-@@ -417,6 +479,7 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+@@ -417,6 +493,8 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
          isatty(1) && is_unix_console_handle( params->hStdOutput ))
          stdout_fd = 1;
  
 +    softdenchi_pre_open = !fstat( socketfd, &softdenchi_pre );
++    softdenchi_pre_errno = softdenchi_pre_open ? 0 : errno;
      if (!(pid = fork()))  /* child */
      {
          if (!(pid = fork()))  /* grandchild */
-@@ -442,6 +505,7 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+@@ -442,6 +520,8 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
              }
              argv = build_argv( &params->CommandLine, 2 );
  
-+            softdenchi_spawn_fd_diag( socketfd, softdenchi_diag, softdenchi_pre_open, &softdenchi_pre );
++            softdenchi_spawn_fd_diag( socketfd, softdenchi_diag, softdenchi_pre_open, softdenchi_pre_errno,
++                                      &softdenchi_pre );
              exec_wineloader( argv, socketfd, pe_info );
              _exit(1);
          }
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
-index a088f23..13786a0 100644
+index a088f23..b40650c 100644
 --- a/dlls/ntdll/unix/server.c
 +++ b/dlls/ntdll/unix/server.c
 @@ -26,6 +26,8 @@
@@ -127,7 +144,7 @@ index a088f23..13786a0 100644
  #include <errno.h>
  #include <fcntl.h>
  #ifdef HAVE_LWP_H
-@@ -1672,6 +1674,50 @@ void create_eac_wine_pid( DWORD wine_pid )
+@@ -1672,6 +1674,63 @@ void create_eac_wine_pid( DWORD wine_pid )
  }
  
  
@@ -137,11 +154,14 @@ index a088f23..13786a0 100644
 + * SoftDenchi: one line on stderr with the pid and the numbers of the fds this process has (from
 + * /proc/self/fd), written before "Bad server socket" ("bad-socket"), so a log tells whether only
 + * the server socket is missing, and with PROTON_SOFTDENCHI_DIAG=1 also when the socket is fine
-+ * ("socket-ok"), for the fds a working process has. Numbers only.
++ * ("socket-ok"), for the fds a process whose socket fd is open has. "spawn" is the pid of the
++ * spawn_process line for this process (SOFTDENCHI_FD_DIAG_SPAWN), 0 when it wrote none. SIGPIPE
++ * is not ignored yet here, so it is for the write. Numbers only.
 + */
-+static void softdenchi_socket_fds_diag( const char *what, int fd )
++static void softdenchi_socket_fds_diag( const char *what, int fd, long spawn )
 +{
-+    int saved_errno = errno, count = 0, truncated = 0, len, n;
++    int saved_errno = errno, count = 0, truncated = 0, read_err = 0, len, n;
++    struct sigaction ign, old;
 +    struct timespec ts;
 +    struct dirent *de;
 +    char buf[4096];
@@ -149,11 +169,11 @@ index a088f23..13786a0 100644
 +    DIR *dir;
 +
 +    if (clock_gettime( CLOCK_MONOTONIC, &ts )) ts.tv_sec = ts.tv_nsec = 0;
-+    len = snprintf( buf, sizeof(buf), "softdenchi-fd-diag: %s pid=%d fd=%d errno=%d mono_ms=%lld fds=",
-+                    what, (int)getpid(), fd, saved_errno, (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 );
++    len = snprintf( buf, sizeof(buf), "softdenchi-fd-diag: %s pid=%d fd=%d spawn=%ld errno=%d mono_ms=%lld fds=",
++                    what, (int)getpid(), fd, spawn, saved_errno, (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 );
 +    if ((dir = opendir( "/proc/self/fd" )))
 +    {
-+        while ((de = readdir( dir )))
++        while ((errno = 0, de = readdir( dir )))
 +        {
 +            char *end;
 +            long v = strtol( de->d_name, &end, 10 );
@@ -164,13 +184,23 @@ index a088f23..13786a0 100644
 +                len += n;
 +            count++;
 +        }
++        read_err = errno;
 +        closedir( dir );
-+        len += snprintf( buf + len, sizeof(buf) - len, "%s count=%d\n", truncated ? ",..." : "", count );
++        if (read_err)
++            len += snprintf( buf + len, sizeof(buf) - len, "%s count=%d readdir_errno=%d\n",
++                             truncated ? ",..." : "", count, read_err );
++        else
++            len += snprintf( buf + len, sizeof(buf) - len, "%s count=%d\n", truncated ? ",..." : "", count );
 +    }
 +    else len += snprintf( buf + len, sizeof(buf) - len, "unavailable proc_errno=%d\n", errno );
 +    if (len > (int)sizeof(buf) - 1) len = sizeof(buf) - 1;
++    memset( &ign, 0, sizeof(ign) );
++    ign.sa_handler = SIG_IGN;
++    sigemptyset( &ign.sa_mask );
++    sigaction( SIGPIPE, &ign, &old );
 +    ret = write( 2, buf, len );
 +    (void)ret;
++    sigaction( SIGPIPE, &old, NULL );
 +    errno = saved_errno;
 +}
 +
@@ -178,12 +208,18 @@ index a088f23..13786a0 100644
  /***********************************************************************
   *           server_init_process
   *
-@@ -1695,7 +1741,20 @@ size_t server_init_process(void)
+@@ -1693,9 +1752,26 @@ size_t server_init_process(void)
+     server_pid = -1;
+     if (env_socket)
      {
++        const char *softdenchi_spawn_env = getenv( "SOFTDENCHI_FD_DIAG_SPAWN" );
++        long softdenchi_spawn = softdenchi_spawn_env ? strtol( softdenchi_spawn_env, NULL, 10 ) : 0;
++
++        unsetenv( "SOFTDENCHI_FD_DIAG_SPAWN" );
          fd_socket = atoi( env_socket );
          if (fcntl( fd_socket, F_SETFD, FD_CLOEXEC ) == -1)
 +        {
-+            softdenchi_socket_fds_diag( "bad-socket", fd_socket );
++            softdenchi_socket_fds_diag( "bad-socket", fd_socket, softdenchi_spawn );
              fatal_perror( "Bad server socket %d", fd_socket );
 +        }
 +        else
@@ -193,7 +229,7 @@ index a088f23..13786a0 100644
 +            if (softdenchi_diag && !strcmp( softdenchi_diag, "1" ))
 +            {
 +                errno = 0;
-+                softdenchi_socket_fds_diag( "socket-ok", fd_socket );
++                softdenchi_socket_fds_diag( "socket-ok", fd_socket, softdenchi_spawn );
 +            }
 +        }
          unsetenv( "WINESERVERSOCKET" );

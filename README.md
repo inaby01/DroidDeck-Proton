@@ -480,14 +480,18 @@ under proot removes it.
 to stderr (the session log), with numbers only, to tell where a new process's wineserver socket
 (`WINESERVERSOCKET`) went missing when it stops with `Bad server socket`. A `spawn` line comes from
 the forked child right before it starts the new process: whether the socket is open, has close-on-exec
-and is the one the parent had before the fork. It is written when one of these fails; without
-`PROTON_SOFTDENCHI_DIAG=1`, no `spawn` line means the socket was fine. With `PROTON_SOFTDENCHI_DIAG=1`
-it is written for every new process, so there a missing line means the process was not started this
-way or the patch is not in. A `bad-socket` line comes from the new process just before
+and is the one the parent had before the fork (`pre_errno` and `stat_errno` tell when that could not
+be checked). It is written when one of these fails, and for every new process when
+`PROTON_SOFTDENCHI_DIAG=1`. A `bad-socket` line comes from the new process just before
 `Bad server socket`, with its pid and the fd numbers in `/proc/self/fd`; with
-`PROTON_SOFTDENCHI_DIAG=1` a working new process writes the same as a `socket-ok` line, which shows
-its pid after DroidDeck's handoff and the fds a working process has. All carry a `CLOCK_MONOTONIC`
-time in milliseconds (`mono_ms`) to pair them.
+`PROTON_SOFTDENCHI_DIAG=1` a new process whose socket fd is open (not necessarily the right socket)
+writes the same as a `socket-ok` line. A child that wrote a `spawn` line passes its pid to the new
+process in `SOFTDENCHI_FD_DIAG_SPAWN`, and the new process writes it as `spawn=` (0 when there was no
+`spawn` line) and removes the variable, so the two lines pair even when DroidDeck's handoff runs the
+new process under another pid. Without `PROTON_SOFTDENCHI_DIAG=1`, `spawn=0` means the child saw
+nothing wrong; with it, `spawn=0` means the process was not started that way or the variable did not
+reach it. The lines are written to stderr as they are; one that could not be written is lost. All
+carry a `CLOCK_MONOTONIC` time in milliseconds (`mono_ms`).
 
 The launch preparation (`softdenchi_prep.py`, called by `proton` before the SID check and again right
 after the prefix is made, before protonfixes and the observer) prepares a new prefix inside
