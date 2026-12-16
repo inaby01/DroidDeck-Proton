@@ -30,7 +30,7 @@ import preparation_launch as launch
 
 import softdenchi_prep as prep
 
-VERSION = "11-14.8-softdenchi-r5"
+VERSION = "11-14.8-softdenchi-r6"
 LIB = "files/lib/"
 PREFIX_VERSION = "11.0-100"
 # An added game's registration ID (from 2^31 up), never written as a literal.
