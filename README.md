@@ -476,6 +476,16 @@ valid SID file nor a `pfx/.softdenchi-created-without-proot` marker for the curr
 `/etc/machine-id`; it puts that marker in a prefix it is about to create without proot, and a launch
 under proot removes it.
 
+`patches/softdenchi-fd-diag.patch` (ours, applied last) writes lines starting with `softdenchi-fd-diag:`
+to stderr (the session log), with numbers only, to tell where a new process's wineserver socket
+(`WINESERVERSOCKET`) went missing when it stops with `Bad server socket`. A `spawn` line comes from
+the forked child right before it starts the new process: whether the socket is open, has close-on-exec
+and is the one the parent had before the fork. It is written when one of these fails, and for every new
+process when `PROTON_SOFTDENCHI_DIAG=1` (so a missing line then means the socket was fine). A
+`bad-socket` line comes from the new process just before `Bad server socket`, with its pid and the fd
+numbers in `/proc/self/fd`. Both carry a `CLOCK_MONOTONIC` time in milliseconds (`mono_ms`) to pair
+them.
+
 The launch preparation (`softdenchi_prep.py`, called by `proton` before the SID check and again right
 after the prefix is made, before protonfixes and the observer) prepares a new prefix inside
 DroidDeck's ordinary launch when the prefix preparation tool left a request for that game in

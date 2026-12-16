@@ -56,3 +56,10 @@ echo "SoftDenchi user SID patch"
 git -C "$root/wine" apply --check "$sid_patch"
 git -C "$root/wine" apply "$sid_patch"
 git -C "$root/wine" apply --reverse --check "$sid_patch"
+
+# Lines that tell where a new process's wineserver socket went missing (patches/softdenchi-fd-diag.patch, our own).
+fd_diag_patch="$root/patches/softdenchi-fd-diag.patch"
+echo "SoftDenchi fd diagnostics patch"
+git -C "$root/wine" apply --check "$fd_diag_patch"
+git -C "$root/wine" apply "$fd_diag_patch"
+git -C "$root/wine" apply --reverse --check "$fd_diag_patch"
