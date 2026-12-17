@@ -203,7 +203,7 @@ the next time `prepare.sh` or `recovery.sh` 2 or 4 opens; it is closed without a
 changed since the confirmation, a game runs or the assets no longer match. A 1.x redo record
 (schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed. A redo 2.0.2 began for a game 1.x prepared and that stopped
 before anything moved is left to 2.0.2 (not closed, nothing written) while 2.0.2 wrote the store last;
-once 2.0.3 wrote to it, the run is closed like any other changed one.
+once 2.0.3 or later wrote to it, the run is closed like any other changed one.
 
 Opening also removes a request place that a run made and left right away: no journal of its ID runs,
 it holds nothing but `lock` and `stopped.json`, the compatdata folder is one folder that is not a link,
@@ -217,7 +217,7 @@ The private store is `~/.local/state/droiddeck-prefix-preparation/tool-store` (f
 `launch-requests`. The records 1.x wrote (`game-prefixes`, `bindings`, `binding-notes`,
 `dependency-installs`, `prefix-dlls`, `installer-logs`, `game-identities`, `batch-runs`, `assets`)
 are not read since 2.0.3 (they stay where they are). A game 1.x prepared with SoftDenchi in its prefix
-is then refused by `recovery.sh` 2: redo it with 2.0.2 before 2.0.3 first writes to the store (2.0.2
+is then refused by `recovery.sh` 2: redo it with 2.0.2 before 2.0.3 or later first writes to the store (2.0.2
 cannot write to it afterwards), or remove its prefix by hand.
 2.0.0 writes its version into the store's marker before its first write; 1.4.3 and earlier then no
 longer write to that store. Since 2.0.3, opening `prepare.sh` or `recovery.sh` 2 or 4 removes

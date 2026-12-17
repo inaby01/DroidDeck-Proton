@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cache, journal and lock tests using disposable files and generated PE headers."""
+"""Record, journal and lock tests using disposable files and generated PE headers."""
 
 import copy
 import hashlib
@@ -13,7 +13,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 FIXTURES = runpy.run_path(str(Path(__file__).with_name("test_prepare_game.py")))
-FOLDER = runpy.run_path(str(Path(__file__).with_name("test_preparation_folder_reads.py")))
 # The trusted entry point has already inserted the distribution path under -I.
 import preparation_assets as assets
 import preparation_store as storage
@@ -32,7 +31,6 @@ def spec_for(data):
 
 class StorageTests(unittest.TestCase):
     write_json = FIXTURES["SettingsFixture"].write_json
-    snapshot = FIXTURES["SettingsFixture"].snapshot
 
     def setUp(self):
         FIXTURES["SettingsFixture"].setUp(self)
@@ -134,11 +132,39 @@ class StorageTests(unittest.TestCase):
     def test_malicious_managed_links_do_not_write_outside_root(self):
         outside = self.root / "outside"
         outside.mkdir()
+        outside.chmod(0o700)  # A private folder of the same owner: only not following the link stops the write.
         with self.store() as store, store.locked(self.key):
             (self.store_root / "runs").symlink_to(outside, target_is_directory=True)
-            with self.assertRaises((OSError, Invalid)):
+            with self.assertRaises(OSError):
                 store.write_record("runs", "a.json", {"value": 1})
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_record_that_is_not_private_has_another_link_or_is_a_link_is_refused(self):
+        with self.store() as store, store.locked(self.key):
+            digest = store.write_record("runs", "a.json", {"value": 1})
+            record = self.store_root / "runs/a.json"
+            reads = {"read": lambda: store.read_record("runs", "a.json"),
+                     "hash": lambda: store.record_hash(("runs",), "a.json"),
+                     "large": lambda: store.read_large("runs", "a.json", 4096),
+                     "write": lambda: store.write_record("runs", "a.json", {"value": 2}, digest)}
+            link = self.root / "extra-link"
+            for label, (change, undo) in {"mode": (lambda: record.chmod(0o644), lambda: record.chmod(0o600)),
+                                          "link": (lambda: os.link(record, link), link.unlink)}.items():
+                change()
+                for name, operation in reads.items():
+                    with self.subTest(label=label, name=name), self.assertRaises(Invalid):
+                        operation()
+                undo()
+            self.assertEqual(store.read_record("runs", "a.json")[0], {"value": 1})
+            target = self.root / "target.json"
+            target.write_bytes(b"{}")
+            target.chmod(0o600)
+            (self.store_root / "runs/b.json").symlink_to(target)
+            with self.assertRaises(OSError):
+                store.read_record("runs", "b.json")
+            with self.assertRaises(OSError):
+                store.write_record("runs", "b.json", {"value": 2})
+            self.assertEqual(target.read_bytes(), b"{}")
 
     def test_lock_order_contention_and_release_across_processes(self):
         script_dir = str(Path(__file__).resolve().parent)
@@ -172,6 +198,7 @@ except Invalid:
         with self.store() as store:
             with self.assertRaises(Invalid):
                 store.write_record("runs", "a.json", {"value": 1})
+            self.assertEqual(os.listdir(self.store_root), ["store.json"])  # nothing written without the locks
             with store.locked(self.key):
                 renamed = self.store_root.with_name("old-store")
                 self.store_root.rename(renamed)
@@ -198,10 +225,16 @@ except Invalid:
             with self.assertRaises(Invalid):
                 store.write_record("runs", "large.json", {"data": ["x" * 4096] * 300})
             with store.directory(("runs",), create=True) as fd:
-                for name in ("slot-a", "slot-b", "slot-c"):
+                for name in ("slot-a", "slot-b", "slot-c", "slot-d"):
                     os.mkdir(name, mode=0o700, dir_fd=fd)
-            with patch.object(storage, "MAX_OBJECTS", 2), self.assertRaises(Invalid):
+            # The root holds store.json, locks and runs, locks holds two files: only runs is full at 4.
+            with patch.object(storage, "MAX_OBJECTS", 4), self.assertRaisesRegex(Invalid, "object limit reached"):
                 store.write_record("runs", "a.json", {"value": 1})
+            self.assertFalse((self.store_root / "runs/a.json").exists())
+            # A new folder is not made in a full root.
+            with patch.object(storage, "MAX_OBJECTS", 3), self.assertRaisesRegex(Invalid, "object limit reached"):
+                store.write_record("other", "a.json", {"value": 1})
+            self.assertFalse((self.store_root / "other").exists())
 
 class MarkerTests(unittest.TestCase):
     """The writer marker (design: lifecycle 9): 1.0.x requires the old marker exactly."""
@@ -257,7 +290,7 @@ class MarkerTests(unittest.TestCase):
                     operation(store)
                 self.assertEqual(self.marker()["writer"], storage.VERSION)
 
-    def test_a_refused_or_reusing_operation_leaves_a_1_0_marker(self):
+    def test_a_refused_operation_leaves_a_1_0_marker(self):
         with self.store() as store, store.locked(self.key):
             store.write_record("runs", "a.json", {"value": 1})
             store.write_record("runs", "gone.json", {"value": 2})

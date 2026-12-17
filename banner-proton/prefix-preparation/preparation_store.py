@@ -11,9 +11,7 @@ import re
 import secrets
 import stat
 
-from preparation_assets import (
-    sha256,
-)
+from preparation_assets import sha256
 from preparation_common import (
     MAX_JSON,
     VERSION,
@@ -322,7 +320,7 @@ class PrivateStore:
                 os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
                 os.fsync(fd)
             finally:
-                # Only our own transient JSON file, never user data or interrupted cache contents.
+                # Only our own transient JSON file, never user data.
                 try:
                     os.unlink(temporary, dir_fd=fd)
                 except FileNotFoundError:
