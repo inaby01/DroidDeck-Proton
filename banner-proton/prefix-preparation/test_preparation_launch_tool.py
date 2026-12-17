@@ -602,23 +602,43 @@ class OldRecordsTests(LaunchFixture):
         self.assertTrue((self.place() / "request.json").exists())
         self.assertEqual(self.row()["state"], "will-prepare")
 
-    def test_a_redo_begun_before_softdenchi_was_seen_waits_without_writing(self):
-        # Codex review of 2.0.3, medium 1: a run 2.0.2 confirmed for a game 1.x prepared (now refused) is neither
-        # closed nor written; 2.0.2 goes on with it. Here 2.0.3 begins it and SoftDenchi appears before it goes on.
+    def stopped_redo_then_softdenchi(self, writer=None):
+        """A redo stopped before anything moved, then SoftDenchi in the prefix (a 1.x game's state); ``writer``
+        stands for the version that wrote the store last (2.0.2 began the run)."""
         with patch.object(write, "_carry", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
                                        input_stream=io.StringIO("2\n1\ny\n"), output_stream=io.StringIO(),
                                        environment=self.environment, steam=self.steam, settings=self.settings,
                                        home=self.home, entry="recovery")
         (self.compatdata() / "pfx/drive_c/Program Files (x86)/SoftDenchi").mkdir(parents=True)
-        journal = self.home / ".local/state/droiddeck-prefix-preparation/tool-store/redos"
-        before = {path.name: path.read_bytes() for path in journal.iterdir()}
+        store = self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
+        if writer is not None:
+            marker = json.loads((store / "store.json").read_text())
+            marker["writer"] = writer
+            (store / "store.json").write_text(json.dumps(marker, sort_keys=True, ensure_ascii=True, indent=2) + "\n")
+        return store
+
+    def test_a_redo_2_0_2_began_for_a_1_x_game_waits_without_writing(self):
+        # Codex review of 2.0.3, medium 1: while 2.0.2 wrote the store last, the run is neither closed nor written.
+        store = self.stopped_redo_then_softdenchi("2.0.2")
+        before = {path.relative_to(store): path.read_bytes() for path in store.rglob("*")
+                  if path.is_file() and path.parent.name != "locks"}
         _, report, output = self.script("prepare", "n\n")
         self.assertEqual((report["earlier"]["continued"][0]["outcome"], report["earlier"]["continued"][0]["reason"]),
                          ("waiting", write.NEEDS_2_0_2), output)
         self.assertIn("2.0.2 の prepare.sh を開くと続きを行います", output)
-        self.assertEqual(before, {path.name: path.read_bytes() for path in journal.iterdir()})
+        self.assertEqual(before, {path.relative_to(store): path.read_bytes() for path in store.rglob("*")
+                                  if path.is_file() and path.parent.name != "locks"})
         self.assertTrue(self.place().exists())
+        self.assertTrue(self.compatdata().exists())
+
+    def test_once_this_version_wrote_the_store_such_a_redo_is_closed(self):
+        # Fable review 2, M1: then 2.0.2 cannot go on, so waiting would leave the game with no way out.
+        self.stopped_redo_then_softdenchi()
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual((report["earlier"]["continued"][0]["outcome"], report["earlier"]["continued"][0]["reason"]),
+                         ("closed", "changed-since-confirmation"), output)
+        self.assertFalse(self.place().exists())
         self.assertTrue(self.compatdata().exists())
 
     def test_a_redo_leaves_the_old_records(self):

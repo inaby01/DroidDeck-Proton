@@ -28,6 +28,7 @@ import time
 import preparation_launch as launch
 import preparation_launch_view as view_of
 from preparation_common import VERSION, Invalid, folder_pin, require, safe_path
+from preparation_store import _version_tuple
 
 JOURNAL_SCHEMA = 2
 REDOS = "redos"
@@ -686,10 +687,12 @@ def _continue(ctx, store, name, games):
                 changed.append("old_request")
             operation = record["operation"]
             eligible, reason = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
-            if operation == "redo" and reason == "softdenchi-in-unprepared-prefix":
+            if operation == "redo" and reason == "softdenchi-in-unprepared-prefix" and \
+                    store.writer() != _version_tuple(VERSION):
                 # A redo 2.0.2 confirmed for a game 1.x prepared (its old records exempted it then), stopped before
-                # anything moved: 2.0.3 neither closes it nor writes, so the store stays 2.0.2's and 2.0.2 can go on
-                # with it (Codex review of 2.0.3, medium 1).
+                # anything moved: while an earlier version still wrote the store last, 2.0.3 neither closes it nor
+                # writes, so 2.0.2 can go on with it (Codex review of 2.0.3, medium 1). Once this version wrote to
+                # the store, 2.0.2 cannot, so the run is closed as before and its place goes (Fable review 2, M1).
                 return {"outcome": "waiting", "reason": NEEDS_2_0_2}
             if operation == "redo" and record.get("strong") is not None and \
                     view_of.redo_target(again)["strong"] != record["strong"]:
