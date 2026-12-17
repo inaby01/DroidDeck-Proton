@@ -28,13 +28,13 @@ import time
 import preparation_launch as launch
 import preparation_launch_view as view_of
 from preparation_common import VERSION, Invalid, folder_pin, require, safe_path
-from preparation_store import _version_tuple
 
 JOURNAL_SCHEMA = 2
 REDOS = "redos"
 RETIRED_PLACE = "launch-place"
 # The reason a redo 2.0.2 began for a game 1.x prepared waits for 2.0.2 (2.0.3 does not read 1.x's records).
 NEEDS_2_0_2 = "needs-2.0.2"
+LAST_1X_READER = (2, 0, 2)  # the last version that read 1.x's records, and the store versions it can still write
 # What step 2 moves out of the place (the preparation Proton writes them; design 5.1).
 PLACE_HISTORY = (launch.RESULT, launch.ATTEMPTS, launch.STOPPED) + launch.LOGS
 RESERVE = 64 * 1024 * 1024
@@ -687,12 +687,14 @@ def _continue(ctx, store, name, games):
                 changed.append("old_request")
             operation = record["operation"]
             eligible, reason = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
+            writer = store.writer()
             if operation == "redo" and reason == "softdenchi-in-unprepared-prefix" and \
-                    store.writer() != _version_tuple(VERSION):
+                    (writer is None or writer <= LAST_1X_READER):
                 # A redo 2.0.2 confirmed for a game 1.x prepared (its old records exempted it then), stopped before
                 # anything moved: while an earlier version still wrote the store last, 2.0.3 neither closes it nor
-                # writes, so 2.0.2 can go on with it (Codex review of 2.0.3, medium 1). Once this version wrote to
-                # the store, 2.0.2 cannot, so the run is closed as before and its place goes (Fable review 2, M1).
+                # writes, so 2.0.2 can go on with it (Codex review of 2.0.3, medium 1). Once a later version wrote to
+                # the store, 2.0.2 cannot, so the run is closed as before and its place goes (Fable review 2, M1;
+                # "2.0.2 can still write", not "not this version", so a later tool keeps it: Fable review 3, L3).
                 return {"outcome": "waiting", "reason": NEEDS_2_0_2}
             if operation == "redo" and record.get("strong") is not None and \
                     view_of.redo_target(again)["strong"] != record["strong"]:
