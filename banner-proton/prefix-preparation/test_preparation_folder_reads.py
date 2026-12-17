@@ -168,19 +168,20 @@ class MeasureTests(unittest.TestCase):
         with common.regular_open(self.path, 1 << 20) as stream, self.assertRaises(Invalid):
             assets.measure_stream(stream, 1 << 20, 'pe', timestamps=False)
 
-    def test_folder_entry_of_inspect_assets_is_loose_and_the_default_is_strict(self):
+    def test_an_asset_folder_read_is_loose_and_the_default_is_strict(self):
         spec = {'asset_id': 'runtime', 'revision': 1, 'version': '1', 'purpose': 'test', 'filename': 'runtime.dll',
                 'format': 'pe', 'pe_machine': 'x86', 'expected_size': len(self.data),
                 'expected_sha256': hashlib.sha256(self.data).hexdigest(), 'hash_kind': 'external-reference',
                 'hash_reference': 'fixture', 'source_kind': 'official', 'source_reference': 'fixture',
                 'acquired_on': '2026-11-21', 'provenance_status': 'operator-reviewed', 'terms_status': 'personal-use-reviewed'}
-        document = {'schema_version': 1, 'assets': [spec]}
-        with patch.object(assets, 'regular_open', side_effect=touching_open(self.path)):
-            (report,) = assets.inspect_assets_from_folder(document, self.root)
-        self.assertEqual(report['blockers'], [])
-        with patch.object(assets, 'regular_open', side_effect=touching_open(self.path)), \
+        (checked,) = assets.validate_manifest({'schema_version': 1, 'assets': [spec]}).values()
+        limit = assets.INPUT_LIMITS['pe']
+        with touching_open(self.path)(self.path, limit) as stream:
+            measured = assets.measure_stream(stream, limit, 'pe', timestamps=False)
+        self.assertEqual(assets.asset_blockers(checked, measured), [])
+        with touching_open(self.path)(self.path, limit) as stream, \
                 self.assertRaisesRegex(Invalid, 'input changed during read'):
-            assets.inspect_assets(document, self.root)
+            assets.measure_stream(stream, limit, 'pe')
 
 
 class StrictSideTests(unittest.TestCase):

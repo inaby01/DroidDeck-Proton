@@ -18,7 +18,6 @@ from preparation_common import (
     regular_open,
     require,
     revision,
-    safe_path,
     string,
     unchanged,
 )
@@ -140,12 +139,6 @@ def validate_manifest(document):
     return result
 
 
-def source_path(root, spec):
-    root = safe_path(root)
-    require(root != Path("/") and root.is_dir(), "asset root must be an existing bounded directory")
-    return safe_path(root / spec["filename"], root)
-
-
 def asset_blockers(spec, measured):
     blockers = []
     if spec["source_kind"] == "unknown" or spec["provenance_status"] != "operator-reviewed":
@@ -170,26 +163,3 @@ def asset_blockers(spec, measured):
         if spec["pe_machine"] is not None and spec["pe_machine"] != measured["pe_machine"]:
             blockers.append("pe-machine-mismatch")
     return blockers
-
-
-def inspect_assets_from_folder(document, root):
-    """The operator's asset folder (shared storage): timestamps are not compared; bytes are hashed."""
-    return inspect_assets(document, root, timestamps=False)
-
-
-def inspect_assets(document, root, timestamps=True):
-    specs = validate_manifest(document)
-    reports = []
-    for key, spec in specs.items():
-        path = source_path(root, spec)
-        try:
-            with regular_open(path, INPUT_LIMITS[spec["format"]]) as stream:
-                measured = measure_stream(stream, INPUT_LIMITS[spec["format"]], spec["format"], timestamps=timestamps)
-        except FileNotFoundError:
-            measured = None
-        reports.append({"asset_id": key, "revision": spec["revision"], "spec_digest": digest_json(spec),
-                        "measured": measured, "hash_kind": spec["hash_kind"],
-                        "provenance": spec["provenance_status"], "terms": spec["terms_status"],
-                        "evidence_source": "operator-declared", "version_check": "uninspected",
-                        "blockers": asset_blockers(spec, measured), "execution": "not-implemented"})
-    return reports

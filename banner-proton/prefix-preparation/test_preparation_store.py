@@ -53,7 +53,8 @@ class StorageTests(unittest.TestCase):
         spec = {**self.spec, "source_kind": "unknown", "provenance_status": "unconfirmed",
                 "terms_status": "unconfirmed", "expected_sha256": None, "expected_size": None,
                 "hash_kind": "local-measurement", "hash_reference": None}
-        blockers = assets.inspect_assets({"schema_version": 1, "assets": [spec]}, self.source_root)[0]["blockers"]
+        (checked,) = assets.validate_manifest({"schema_version": 1, "assets": [spec]}).values()
+        blockers = assets.asset_blockers(checked, None)
         for expected in ("asset-missing", "provenance-unconfirmed", "terms-unconfirmed", "expected-hash-unknown",
                          "expected-size-unknown", "independent-hash-reference-unavailable"):
             self.assertIn(expected, blockers)
@@ -73,15 +74,15 @@ class StorageTests(unittest.TestCase):
                 assets.validate_manifest(document)
         with self.assertRaises(Invalid):
             assets.validate_manifest({"schema_version": 1, "assets": [self.spec, self.spec]})
-        with self.assertRaises(Invalid):
-            assets.source_path(self.source_root, {**self.spec, "filename": ".env.local"})
 
     def test_size_hash_and_pe_mismatch_are_distinct(self):
         for changes, expected in (({"expected_size": len(self.data) + 1}, "size-mismatch"),
                                   ({"expected_sha256": "0" * 64}, "hash-mismatch"),
                                   ({"pe_machine": "arm64"}, "pe-machine-mismatch")):
-            document = {"schema_version": 1, "assets": [{**self.spec, **changes}]}
-            self.assertIn(expected, assets.inspect_assets(document, self.source_root)[0]["blockers"])
+            (checked,) = assets.validate_manifest({"schema_version": 1, "assets": [{**self.spec, **changes}]}).values()
+            with assets.regular_open(self.source, assets.INPUT_LIMITS["pe"]) as stream:
+                measured = assets.measure_stream(stream, assets.INPUT_LIMITS["pe"], "pe")
+            self.assertIn(expected, assets.asset_blockers(checked, measured))
 
     def test_continuously_growing_source_is_rejected_at_initial_length(self):
         writes = []
@@ -105,7 +106,7 @@ class StorageTests(unittest.TestCase):
         with patch.dict(assets.INPUT_LIMITS, {"pe": 128}), self.assertRaises(Invalid):
             assets.validate_manifest({"schema_version": 1, "assets": [self.spec]})
 
-    def test_symlink_hardlink_and_fifo_source_never_enter_cache(self):
+    def test_symlink_hardlink_and_fifo_sources_are_not_opened(self):
         self.source.unlink()
         for kind in ("symlink", "hardlink", "fifo"):
             with self.subTest(kind=kind):
@@ -115,8 +116,8 @@ class StorageTests(unittest.TestCase):
                     os.link(self.exe, self.source)
                 else:
                     os.mkfifo(self.source)
-                with self.assertRaises(Invalid):
-                    assets.inspect_assets({"schema_version": 1, "assets": [self.spec]}, self.source_root)
+                with self.assertRaises(Invalid), assets.regular_open(self.source, assets.INPUT_LIMITS["pe"]):
+                    pass
                 self.source.unlink()
 
     def test_existing_broad_permissions_unknown_root_or_marker_are_rejected(self):
