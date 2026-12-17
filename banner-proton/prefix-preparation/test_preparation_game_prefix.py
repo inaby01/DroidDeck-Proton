@@ -45,6 +45,25 @@ def folder_recipe(exe_hash=EXE_HASH, data=DLL, status='ready', name='mfc42.dll')
 
 
 class ConfigTests(unittest.TestCase):
+    def test_a_ready_prefix_dll_recipe_needs_a_reviewed_declaration(self):
+        # The one caller of asset_blockers (Fable review 5, L2).
+        asset = {'asset_id': 'mfc42-x86', 'revision': 1, 'version': '1', 'purpose': 'synthetic', 'filename': 'mfc42.dll',
+                 'format': 'pe', 'pe_machine': 'x86', 'expected_size': len(DLL), 'expected_sha256': hashlib.sha256(DLL).hexdigest(),
+                 'hash_kind': 'external-reference', 'hash_reference': 'synthetic', 'source_kind': 'official',
+                 'source_reference': 'synthetic', 'acquired_on': '2026-11-19', 'provenance_status': 'operator-reviewed',
+                 'terms_status': 'personal-use-reviewed'}
+        recipe = {'dependency_id': 'mfc42-prefix', 'revision': 1, 'handler': 'prefix-dll', 'status': 'ready',
+                  'reason': 'synthetic', 'destination': 'syswow64', 'asset': asset}
+        profile = {**PROFILE, 'dependencies': ['softdenchi-runtime', 'mfc42-prefix']}
+        game.validate_game_config({'profiles': [profile], 'recipes': RECIPES + [recipe]})
+        for change in ({'provenance_status': 'unconfirmed'}, {'source_kind': 'unknown'}, {'terms_status': 'unconfirmed'},
+                       {'expected_sha256': None}, {'expected_size': None}, {'hash_kind': 'local-measurement'},
+                       {'hash_reference': None}):
+            changed = {**recipe, 'asset': {**asset, **change}}
+            with self.subTest(change=change), self.assertRaisesRegex(Invalid, 'not reviewed for use'):
+                game.validate_game_config({'profiles': [profile], 'recipes': RECIPES + [changed]})
+            game.validate_game_config({'profiles': [PROFILE], 'recipes': RECIPES + [{**changed, 'status': 'blocked'}]})
+
     def test_game_folder_recipe_is_ready_only_with_a_pinned_profile_exe(self):
         profile = {**PROFILE, 'dependencies': ['softdenchi-runtime', 'mfc42-game-folder'], 'exe_sha256': EXE_HASH}
         _profiles, recipes = game.validate_game_config({'profiles': [profile], 'recipes': RECIPES + [folder_recipe()]})

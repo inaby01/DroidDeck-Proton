@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Asset-folder reads do not compare timestamps (bytes are hashed); every other read stays strict."""
 
-import contextlib
 import hashlib
 import io
 import os
 import runpy
 import struct
-import sys
 import tarfile
 import tempfile
 import unittest
@@ -81,30 +79,6 @@ def touching_open(path_holder, grow=False):
     return opened
 
 
-# Every module that opens inputs through regular_open (each binds its own name).
-OPENERS = ('preparation_common', 'preparation_assets', 'preparation_payload', 'preparation_tool_writer', 'preparation_store',
-           'preparation_dependency_install', 'preparation_execution', 'preparation_dependency_state')
-
-
-@contextlib.contextmanager
-def touching_asset_folder(root):
-    """Change the timestamps of every file of the asset folder on its first read through each open (shared storage)."""
-    import preparation_common
-    root, real, touched = Path(root).resolve(), preparation_common.regular_open, []
-
-    def opened(path, limit):
-        stream = real(path, limit)
-        if Path(path).resolve().is_relative_to(root):
-            touched.append(Path(path).name)
-            return Touching(stream, path)
-        return stream
-    with contextlib.ExitStack() as stack:
-        for name in OPENERS:
-            if hasattr(sys.modules.get(name), 'regular_open'):
-                stack.enter_context(patch.object(sys.modules[name], 'regular_open', opened))
-        yield touched
-
-
 class UnchangedTests(unittest.TestCase):
     def test_names_of_the_differing_fields_and_the_timestamp_switch(self):
         class Info:
@@ -168,20 +142,21 @@ class MeasureTests(unittest.TestCase):
         with common.regular_open(self.path, 1 << 20) as stream, self.assertRaises(Invalid):
             assets.measure_stream(stream, 1 << 20, 'pe', timestamps=False)
 
-    def test_an_asset_folder_read_is_loose_and_the_default_is_strict(self):
-        spec = {'asset_id': 'runtime', 'revision': 1, 'version': '1', 'purpose': 'test', 'filename': 'runtime.dll',
-                'format': 'pe', 'pe_machine': 'x86', 'expected_size': len(self.data),
-                'expected_sha256': hashlib.sha256(self.data).hexdigest(), 'hash_kind': 'external-reference',
-                'hash_reference': 'fixture', 'source_kind': 'official', 'source_reference': 'fixture',
-                'acquired_on': '2026-11-21', 'provenance_status': 'operator-reviewed', 'terms_status': 'personal-use-reviewed'}
-        (checked,) = assets.validate_manifest({'schema_version': 1, 'assets': [spec]}).values()
-        limit = assets.INPUT_LIMITS['pe']
-        with touching_open(self.path)(self.path, limit) as stream:
-            measured = assets.measure_stream(stream, limit, 'pe', timestamps=False)
-        self.assertEqual(assets.asset_blockers(checked, measured), [])
-        with touching_open(self.path)(self.path, limit) as stream, \
-                self.assertRaisesRegex(Invalid, 'input changed during read'):
-            assets.measure_stream(stream, limit, 'pe')
+    def test_the_asset_folder_read_of_a_request_is_loose(self):
+        # The request's own reads (source_assets and _copy_assets) ignore timestamps on shared storage
+        # (design: operational entry 5.2; Fable review 5, L1).
+        import preparation_launch as launch
+        import preparation_launch_write as write
+        table = {'softdenchi-runtime': {'filename': 'runtime.dll', 'size': len(self.data), 'pe_machine': 'x86',
+                                        'sha256': hashlib.sha256(self.data).hexdigest()}}
+        (self.root / 'place').mkdir()
+        place = os.open(self.root / 'place', os.O_RDONLY)
+        self.addCleanup(os.close, place)
+        with patch.dict(launch.STEPS, table), \
+                patch.object(common, 'regular_open', side_effect=touching_open(self.path)):
+            self.assertEqual(write.source_assets(self.root, ['softdenchi-runtime']), {'softdenchi-runtime': 'ok'})
+            write._copy_assets(self.root, place, ['softdenchi-runtime'])
+        self.assertEqual((self.root / 'place/runtime.dll').read_bytes(), self.data)
 
 
 class StrictSideTests(unittest.TestCase):

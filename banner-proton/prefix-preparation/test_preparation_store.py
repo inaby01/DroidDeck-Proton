@@ -40,8 +40,6 @@ class StorageTests(unittest.TestCase):
         self.spec = spec_for(self.data)
         self.source = self.source_root / self.spec["filename"]
         self.source.write_bytes(self.data)
-        self.manifest = self.root / "assets.json"
-        self.write_json(self.manifest, {"schema_version": 1, "assets": [self.spec]})
         self.store_root = self.root / "private-store"
         self.key = hashlib.sha256(str(self.steam / "steamapps/compatdata/4294967295").encode()).hexdigest()
 
@@ -49,7 +47,6 @@ class StorageTests(unittest.TestCase):
         return storage.PrivateStore(self.store_root, create=create)
 
     def test_missing_asset_and_unreviewed_origin_terms_hash_remain_blocked(self):
-        self.source.unlink()
         spec = {**self.spec, "source_kind": "unknown", "provenance_status": "unconfirmed",
                 "terms_status": "unconfirmed", "expected_sha256": None, "expected_size": None,
                 "hash_kind": "local-measurement", "hash_reference": None}
@@ -157,6 +154,13 @@ class StorageTests(unittest.TestCase):
                         operation()
                 undo()
             self.assertEqual(store.read_record("runs", "a.json")[0], {"value": 1})
+            # The folder must be private too (Fable review 5, L4).
+            (self.store_root / "runs").chmod(0o755)
+            for name, operation in reads.items():
+                with self.subTest(label="folder", name=name), self.assertRaises(Invalid):
+                    operation()
+            (self.store_root / "runs").chmod(0o700)
+            self.assertEqual(store.read_record("runs", "a.json")[0], {"value": 1})
             target = self.root / "target.json"
             target.write_bytes(b"{}")
             target.chmod(0o600)
@@ -166,6 +170,16 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 store.write_record("runs", "b.json", {"value": 2})
             self.assertEqual(target.read_bytes(), b"{}")
+
+    def test_a_path_with_an_environment_file_name_is_not_opened(self):
+        # safe_path's rule, which every input path goes through (Fable review 5, M1).
+        for path in (self.source_root / ".env", self.source_root / ".env.local", self.source_root / ".env.local" / "a.dll"):
+            with self.subTest(path=path), self.assertRaisesRegex(Invalid, "environment files forbidden"), \
+                    assets.regular_open(path, assets.INPUT_LIMITS["pe"]):
+                pass
+        (self.source_root / "x.env").write_bytes(self.data)
+        with assets.regular_open(self.source_root / "x.env", assets.INPUT_LIMITS["pe"]):
+            pass
 
     def test_lock_order_contention_and_release_across_processes(self):
         script_dir = str(Path(__file__).resolve().parent)
@@ -280,12 +294,16 @@ class MarkerTests(unittest.TestCase):
             "record": lambda store: store.write_record("runs", "a.json", {"value": 1}),
             "large": lambda store: store.write_new_large("runs", "b.json", {"value": 1}, 4096),
             "retire": lambda store: store.retire_record("runs", "old.json", "redo-1"),
+            "retire-large": lambda store: store.retire_large("runs", "big.json", "redo-1", big["sha256"], 4096),
+            "claim": lambda store: store.claim(),  # before removing anything outside the store (Fable review 5, L3)
         }
+        big = {}
         for label, operation in operations.items():
             with self.subTest(label=label):
                 self.store_root = self.root / ("store-" + label)
                 with self.store() as store, store.locked(self.key):
                     store.write_record("runs", "old.json", {"value": 0})
+                    big["sha256"] = store.write_new_large("runs", "big.json", {"value": 0}, 4096)
                 (self.store_root / "store.json").write_text(json.dumps(storage.MARKER))
                 with self.store() as store, store.locked(self.key):
                     operation(store)
