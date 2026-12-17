@@ -50,7 +50,6 @@ for test in \
     /input/prefix-preparation/test_preparation_tool_writer.py \
     /input/prefix-preparation/test_preparation_static_placement.py \
     /input/prefix-preparation/test_preparation_game_prefix.py \
-    /input/prefix-preparation/test_preparation_diagnose.py \
     /input/prefix-preparation/test_preparation_folder_reads.py \
     /input/prefix-preparation/test_preparation_selection.py \
     /input/prefix-preparation/test_preparation_user_sid.py \

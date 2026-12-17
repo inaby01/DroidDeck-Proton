@@ -1,6 +1,6 @@
 """Bundle validation, guidance references, report saving and the four emitted scripts.
 
-The emitted scripts (prepare.sh, status.sh, diagnose.sh, recovery.sh) embed trusted code and
+The emitted scripts (prepare.sh, status.sh, recovery.sh) embed trusted code and
 the bundle, and preserve input separately from their Python heredoc. The plan-only selection
 screen was removed in 1.0.1.
 """
@@ -296,7 +296,7 @@ def save_selection_result(directory, home, report, protected_roots):
             return source, None
 
 
-SCRIPT_ENTRIES = ("prepare", "status", "diagnose", "recovery")
+SCRIPT_ENTRIES = ("prepare", "status", "recovery")
 # Every module the scripts run (each one's imports at load time come earlier).
 EMBEDDED = ("preparation_common", "preparation_assets", "preparation_vdf", "preparation_softdenchi_recipe",
             "preparation_launch", "preparation_publication", "preparation_binding", "preparation_target",
@@ -306,14 +306,14 @@ EMBEDDED = ("preparation_common", "preparation_assets", "preparation_vdf", "prep
             "preparation_prefix_dll_state", "preparation_game_prefix", "preparation_user_sid", "preparation_runtime",
             "preparation_runtime_context", "preparation_slots", "preparation_redo", "preparation_launch_view",
             "preparation_launch_write", "preparation_status", "preparation_batch", "preparation_recovery",
-            "preparation_slot_cleanup", "preparation_diagnose", "preparation_selection")
+            "preparation_slot_cleanup", "preparation_selection")
 
 
 def selection_script(config, entry="prepare"):
     """Embed only trusted distribution sources and optional validated local data.
 
-    ``entry`` is the use of the emitted script (1.0.0): prepare.sh, status.sh, diagnose.sh or
-    recovery.sh. Each script embeds the same sources and runs on its own. Only an operational
+    ``entry`` is the use of the emitted script (1.0.0): prepare.sh, status.sh or recovery.sh
+    (diagnose.sh until 2.0.2). Each script embeds the same sources and runs on its own. Only an operational
     bundle is accepted (1.0.1).
     """
     require(entry in SCRIPT_ENTRIES, "unknown script entry")

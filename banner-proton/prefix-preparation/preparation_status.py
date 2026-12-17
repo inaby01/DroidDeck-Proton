@@ -534,7 +534,7 @@ def _print_runtime(report, config, runtime_root, environment, output):
         return
     report["runtime"] = {"drift": drift}
     if drift:
-        print("DroidDeckの中の環境で、この束を作ったときと違うもの（表示だけです。diagnose.sh で詳しく測れます）:",
+        print("DroidDeckの中の環境で、この束を作ったときと違うもの（表示だけです）:",
               file=output)
         for item in drift:
             print("  違い: " + drift_text(item), file=output)

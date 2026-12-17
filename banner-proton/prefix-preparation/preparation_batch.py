@@ -1,4 +1,4 @@
-"""The entry of the four scripts and prepare.sh (2.0.0, design 7.1 and 7.2).
+"""The entry of the three scripts and prepare.sh (2.0.0, design 7.1 and 7.2).
 
 prepare.sh places the bundle's preparation Proton (without DroidDeck's wrapper: DroidDeck adopts it on
 its next Steam start) and writes launch preparation requests for the games assigned to it on DroidDeck's
@@ -23,7 +23,7 @@ from preparation_common import (
 
 MODE = "prepare-result"
 FAILURES = view_of.FAILURES + (AttributeError,)
-ENTRIES = ("prepare", "status", "diagnose", "recovery")
+ENTRIES = ("prepare", "status", "recovery")
 AFTER_TEXT = {"game": "準備が終わったら、続けてゲームを起動します", "exit": "準備だけで終えます（ゲームは次の起動から）"}
 STEP_TEXT = {"softdenchi-runtime": "ソフト電池", "mfc42-prefix": "MFC42（prefixに置く）"}
 # Why a registration is not requested (design 7.2's last paragraph), with what to do.
@@ -374,7 +374,7 @@ def outcome_text(result):
 
 def interactive_workflow(directory, renderer, config=None, *, input_stream=None, output_stream=None, environment=None,
                          steam=None, settings=None, home=None, runtime_root=Path("/"), entry="prepare", proc_root=None):
-    """Common entry of the four scripts: prepare, status, diagnose or recovery."""
+    """Common entry of the three scripts: prepare, status or recovery."""
     import preparation_selection as selection
     stream = sys.stdin if input_stream is None else input_stream
     output = sys.stdout if output_stream is None else output_stream
@@ -398,10 +398,6 @@ def interactive_entry(entry, directory, renderer, config, **options):
     if entry == "status":
         from preparation_status import interactive_status
         return interactive_status(directory, renderer, config, **options)
-    if entry == "diagnose":
-        from preparation_diagnose import interactive_diagnose
-        options.pop("proc_root", None)
-        return interactive_diagnose(directory, renderer, config, **options)
     from preparation_recovery import recovery
     return recovery(directory, renderer, config, **options)
 

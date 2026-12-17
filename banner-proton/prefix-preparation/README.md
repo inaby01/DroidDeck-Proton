@@ -27,7 +27,7 @@ as these are, are not affected).
 ## Contents
 
 - [How a new game is prepared](#how-a-new-game-is-prepared)
-- [The four scripts](#the-four-scripts)
+- [The three scripts](#the-three-scripts)
 - [Placing the preparation Proton](#placing-the-preparation-proton)
 - [Requests](#requests)
 - [status.sh](#statussh)
@@ -58,9 +58,9 @@ its own unfinished prefix). `status.sh` names the reason and the way out when it
 Updating to a new preparation Proton: `prepare.sh` places it, then each game is chosen again on the
 screen (and Steam started once); `recovery.sh` 3 removes an old one no game points to.
 
-## The four scripts
+## The three scripts
 
-A bundle produces four scripts. Each embeds the same sources and the bundle, and runs on its own
+A bundle produces three scripts. Each embeds the same sources and the bundle, and runs on its own
 (`bash prepare.sh`, no arguments). The payload archive and the asset files (`sdrt5090_x64.exe`,
 `mfc42.dll`) are read from the folder the script is in.
 
@@ -68,7 +68,6 @@ A bundle produces four scripts. Each embeds the same sources and the bundle, and
 | --- | --- | --- |
 | `prepare.sh` | Places the bundle's preparation Proton when it is not there, and requests the preparation of the games assigned to it; one confirmation. | the placement, request places, the tool's records |
 | `status.sh` | The preparation Protons and each game's state, what a launch would do now and the ways out. | result JSON only |
-| `diagnose.sh` | Measures DroidDeck's runtime and lists what differs from the bundle's `runtime_reference` (display only). | result JSON only |
 | `recovery.sh` | 1 read the dependencies again, 2 prepare again, 3 tidy up preparation Protons, 4 withdraw a request. | per operation |
 
 ## Placing the preparation Proton
@@ -244,7 +243,7 @@ longer write to that store.
   Proton's table.
 - `launch_preparation`: `recipe` must be the preparation Proton's table (`preparation_launch.RECIPE`);
   `after` is `game`, `exit` or `ask`.
-- `runtime_reference`: what `status.sh` and `diagnose.sh` compare with; nothing in it is required.
+- `runtime_reference`: what `status.sh` compares with (display only; `diagnose.sh`, which listed every item, was removed in 2.0.3); nothing in it is required.
 
 ## Building the scripts and measuring the runtime
 
@@ -254,7 +253,6 @@ build-time tool:
 ```bash
 bash prepare-game.sh --emit-selection-script --selection-config bundle.json --script-entry prepare > prepare.sh
 bash prepare-game.sh --emit-selection-script --selection-config bundle.json --script-entry status > status.sh
-bash prepare-game.sh --emit-selection-script --selection-config bundle.json --script-entry diagnose > diagnose.sh
 bash prepare-game.sh --emit-selection-script --selection-config bundle.json --script-entry recovery > recovery.sh
 bash prepare-game.sh --emit-runtime-audit
 bash prepare-game.sh --inspect-runtime --runtime-root /

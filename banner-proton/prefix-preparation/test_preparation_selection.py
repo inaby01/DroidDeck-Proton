@@ -104,7 +104,7 @@ class SelectionTests(unittest.TestCase):
                 selection.validate_selection_config(config)
 
     def test_scripts_embed_the_bundle_and_refuse_an_earlier_one(self):
-        for entry in ("prepare", "status", "diagnose", "recovery"):
+        for entry in ("prepare", "status", "recovery"):
             with self.subTest(entry=entry):
                 self.assertIn("DROIDDECK_SELECTION_", selection.selection_script(self.config, entry))
         earlier = {**copy.deepcopy(self.config), "schema_version": 1, "initialization_trial": True}

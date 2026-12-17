@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build-time tool: emits the four scripts of a bundle and measures DroidDeck's runtime.
+"""Build-time tool: emits the three scripts of a bundle and measures DroidDeck's runtime.
 
-The scripts themselves (prepare.sh, status.sh, diagnose.sh, recovery.sh) do the preparation.
+The scripts themselves (prepare.sh, status.sh, recovery.sh) do the preparation.
 """
 
 import argparse
@@ -39,7 +39,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=VERSION)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--emit-selection-script", action="store_true", help="emit one of the four scripts of a bundle")
+    mode.add_argument("--emit-selection-script", action="store_true", help="emit one of the three scripts of a bundle")
     mode.add_argument("--emit-runtime-audit", action="store_true", help="print a pasteable read-only runtime audit command")
     mode.add_argument("--inspect-runtime", action="store_true", help="read-only runtime source/library/socket inventory")
     parser.add_argument("--selection-config", type=Path, help="the bundle (bundle.json)")

@@ -1,7 +1,7 @@
 """DroidDeck's runtime against the bundle's reference: what differs, for display only (2.0.0).
 
 Since 2.0.0 the tool starts no Wine and reads no wrapper template, so nothing measured here is
-required by a write; differences are shown by status.sh and diagnose.sh (design 4.2, 12.2).
+required by a write; differences are shown by status.sh (design 4.2, 12.2).
 """
 
 import re
