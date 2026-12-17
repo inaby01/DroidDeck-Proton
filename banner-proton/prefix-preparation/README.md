@@ -14,7 +14,7 @@ launch of the game, in the dedicated preparation Proton (`SoftDenchi-Prep-Proton
 It never writes DroidDeck's settings (`config.vdf`, `games.json`, `state.json`): the assignment is
 made on DroidDeck's screen. Everything is read-only until the operator confirms what was listed. An
 interrupted run of this tool is continued, and a request place it made and left right away is
-removed, the next time `prepare.sh` or `recovery.sh` 2-4 opens.
+removed, the next time `prepare.sh` or `recovery.sh` 2 or 4 opens.
 
 Current version: 2.0.3 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
@@ -198,7 +198,7 @@ before anything outside the store changes: the request it will write, the confir
 the run made the place. Its steps: withdraw the old request, remove the unfinished (or, for a redo,
 the) prefix and retire the records, move the place's history, write the asset copies, record the
 request (`launch-requests/<ID>.json`), write `request.json`. A run that stopped part way is continued
-the next time `prepare.sh` or `recovery.sh` 2-4 opens; it is closed without a request when the state
+the next time `prepare.sh` or `recovery.sh` 2 or 4 opens; it is closed without a request when the state
 changed since the confirmation, a game runs or the assets no longer match. A 1.x redo record
 (schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed.
 
@@ -213,10 +213,11 @@ The private store is `~/.local/state/droiddeck-prefix-preparation/tool-store` (f
 0600). 2.0.0 writes `installations`, `slot-manifests`, `slot-removals`, `redos`, `retired` and
 `launch-requests`. The records 1.x wrote (`game-prefixes`, `bindings`, `binding-notes`,
 `dependency-installs`, `prefix-dlls`, `installer-logs`, `game-identities`, `batch-runs`, `assets`)
-are not read since 2.0.3 (they stay where they are; a game 1.x prepared is redone with 2.0.2 or by
-removing its prefix).
+are not read since 2.0.3 (they stay where they are). A game 1.x prepared with SoftDenchi in its prefix
+is then refused by `recovery.sh` 2: redo it with 2.0.2 before 2.0.3 first writes to the store (2.0.2
+cannot write to it afterwards), or remove its prefix by hand.
 2.0.0 writes its version into the store's marker before its first write; 1.4.3 and earlier then no
-longer write to that store. Since 2.0.3, opening `prepare.sh` or `recovery.sh` 2-4 removes
+longer write to that store. Since 2.0.3, opening `prepare.sh` or `recovery.sh` 2 or 4 removes
 `retired/<run ID>/` of every run whose record says it is over (nothing reads it then); a folder no
 readable record names, or of a run still going on, stays.
 

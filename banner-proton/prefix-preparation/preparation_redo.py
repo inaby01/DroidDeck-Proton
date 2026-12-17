@@ -27,8 +27,8 @@ MODE = "game-redo-result"
 REDOS = "redos"
 BINDINGS = "bindings"
 IDENTITIES = "game-identities"
-# In the order they move. The initialization record first: without it no step of this tool treats
-# the game as initialized.
+# What a redo's record may name to move, in the order they move: 1.x's records (2.0.2 still moved them, and
+# 2.0.3 goes on with such a run) and this version's request record.
 RETIRED = ("game-prefixes", "dependency-installs", "prefix-dlls", "installer-logs", "binding-notes", BINDINGS,
            IDENTITIES, "launch-requests")
 REMOVING = ".prefix-preparation-removing-"

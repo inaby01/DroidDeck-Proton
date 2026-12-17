@@ -480,6 +480,7 @@ class PreparedTests(LaunchFixture):
         _, report, output = self.script("recovery", "2\n1\n" + KEY + "\n")
         self.assertEqual(report["status"], "done", output)
         self.assertTrue(report["strong"])
+        self.assertIn("最初の起動: 準備が終わったら、続けてゲームを起動します。", output)
         self.assertFalse(self.compatdata().exists())
         self.assertNotEqual(self.request_id(), self.request)
         self.assertEqual(self.row()["state"], "will-prepare")

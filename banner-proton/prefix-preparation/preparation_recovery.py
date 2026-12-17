@@ -24,7 +24,7 @@ REDO_REFUSED_TEXT = {
     "records-unreadable": "読めない記録があり、このゲームのものか判断できません",
     "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
     "registered-game-inside": "消す場所の中に、登録されたゲームの実行ファイルがあります（消すとゲームも消えます）",
-    "softdenchi-in-unprepared-prefix": "ツールの記録も印もないprefixにソフト電池が入っています（手作業で準備した可能性があるため、やり直しません）",
+    "softdenchi-in-unprepared-prefix": "印のないprefixにソフト電池が入っています（手作業か、ツール 1.x で準備したもの。認証を消さないため、やり直しません）",
 }
 WITHDRAW_REFUSED_TEXT = {
     "partial": "作りかけのprefixがあります（prepare.sh の頼み直しか、やり直しで扱います）",
@@ -130,7 +130,7 @@ def redo_list(ctx, games):
 
 def _redo_confirmation(ctx, chosen):
     import preparation_selection as selection
-    from preparation_batch import CONSENT_TEXT, SKIP_TEXT, choose_after
+    from preparation_batch import AFTER_TEXT, CONSENT_TEXT, SKIP_TEXT, choose_after
     item = chosen["view"]
     output = ctx.output
     head = _text(chosen["title"]) + f" [ID {chosen['app_id']}]"
@@ -146,6 +146,7 @@ def _redo_confirmation(ctx, chosen):
         print("  消したあと: 続けて準備を頼みます（次の起動の中で準備されます）。", file=output)
         print("  " + CONSENT_TEXT, file=output)
         after = choose_after(ctx)
+        print("  最初の起動: " + AFTER_TEXT[after] + "。", file=output)
     else:
         why = "この束の準備用Protonが割り当てられていません（画面で選び、Steamを1回起動して閉じてから prepare.sh で頼めます）" \
             if chosen["why_not"] == "assignment" else SKIP_TEXT.get(chosen["why_not"], chosen["why_not"])

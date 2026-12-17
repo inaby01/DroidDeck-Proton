@@ -1,7 +1,7 @@
 """status.sh (2.0.0): the preparation Protons and each game's state, read-only (design 7.3).
 
 For every game that points to a preparation Proton, waits for its assignment, has a request place, a
-mark or this tool's 1.x records, one row of design 7.3's table: the state, a reason, what a launch
+mark or this tool's request record, one row of design 7.3's table: the state, a reason, what a launch
 would do now and the ways out (``EXITS``), in the order of the exit rules. Nothing is written but the
 result JSON, no lock is taken and Wine is not started. The dependencies of a prepared game are read
 only while its game and Wine are seen stopped.

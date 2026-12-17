@@ -1,4 +1,4 @@
-"""Bundle validation, guidance references, report saving and the four emitted scripts.
+"""Bundle validation, guidance references, report saving and the three emitted scripts.
 
 The emitted scripts (prepare.sh, status.sh, recovery.sh) embed trusted code and
 the bundle, and preserve input separately from their Python heredoc. The plan-only selection

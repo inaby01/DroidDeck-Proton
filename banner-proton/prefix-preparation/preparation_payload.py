@@ -328,7 +328,8 @@ def verify_published_tree(root, inventory, overlays=None, collect=False):
         _require_adopted_registration(safe_path(root), adopted)
         result["adopted"] = adopted
         return result
-    # A folder tool 1.x placed with its wrapper is no longer accepted (2.0.3): its rewritten files differ.
+    # A folder with tool 1.x's wrapper is judged strictly: its rewritten files differ (2.0.3; 2.0.x overlays
+    # never named them).
     return _verify_tree(root, inventory, overlays, hook=True, collect=collect)
 
 

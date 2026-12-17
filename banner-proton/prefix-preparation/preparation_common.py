@@ -177,7 +177,6 @@ def load_json(path):
 # DroidDeck's run without proot ("NativeGuest", design: app update 8). Its hook reports getuid() as 0
 # and stat owners as 0, while fstat (not hooked) reports the real owner. Every change below works only
 # when DDNATV_ROOT is set; under proot nothing changes.
-GUEST_LOADERS = ("/lib/ld-linux-aarch64.so.1", "/usr/lib/ld-linux-aarch64.so.1")
 NATIVE_HOOK = "/usr/lib/libddnatv-hook.so"
 # DroidDeck 0.8.0 puts this first in the libraries every program loads, on a CPU without the LSE atomics
 # (session/SessionFiles.kt LSE_EMU; 1.4.2).
@@ -238,39 +237,6 @@ def adjust_owner_view(environment=None):
 def proc_entry_owner(directory_fd):
     """The owner of an opened /proc entry as the kernel reports it."""
     return kernel_fstat(directory_fd).st_uid
-
-
-def loader_identities(environment=None):
-    """The guest loaders' stats when running without proot (every process stats as one of them), else None."""
-    environment = os.environ if environment is None else environment
-    if not without_proot(environment):
-        return None
-    found = []
-    for path in (*GUEST_LOADERS, environment.get("DDNATV_EXEC", "")):
-        if path:
-            try:
-                found.append(os.stat(path))
-            except OSError:
-                continue
-    return found
-
-
-def process_executable_id(directory_fd, loaders=None):
-    """``device:inode`` of a /proc entry's program, or None when it cannot be known. Without proot
-    (``loaders`` given) ``exe`` stats as the loader; the program is the path its readlink names, and a
-    path that is a loader itself is not known, nor is any program when no loader could be read."""
-    if loaders is not None and not loaders:
-        return None
-    try:
-        if loaders is None:
-            info = os.stat("exe", dir_fd=directory_fd)
-        else:
-            info = os.stat(os.readlink("exe", dir_fd=directory_fd))
-            if any(os.path.samestat(info, loader) for loader in loaders):
-                return None
-    except OSError:
-        return None
-    return f"{info.st_dev}:{info.st_ino}"
 
 
 def _glibc(name, argtypes):

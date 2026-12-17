@@ -11,19 +11,6 @@ from preparation_common import (
 )
 from preparation_runtime import ROLES, SOURCES
 
-
-def _mask(report):
-    basis = report["process_observation_basis"]
-    candidates = [basis.get("umask"),basis.get("shell_umask")]
-    for name in ("numeric_pid_fd_reader","proc_self_fd_reader"):
-        probe = basis.get(name,{})
-        if probe.get("status") == "read":
-            candidates.append(probe.get("umask"))
-    masks = {value for value in candidates if value is not None}
-    require(len(masks) == 1 and masks <= {"0022","0077"}, "matching supported runtime umask required")
-    return next(iter(masks))
-
-
 PRESENCE_NAMES = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "PROOT_FP_KEY")
 
 

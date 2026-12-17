@@ -1,8 +1,7 @@
 """Read-only Linux proc observations, scoped to the proc directory owner of self.
 
 Owners are compared by the kernel's fstat of the /proc entries (never the adjusted view, see
-preparation_common.adjust_owner_view). Without proot ``exe`` stats as the loader; the program is
-then the path its readlink names (preparation_common.process_executable_id).
+preparation_common.adjust_owner_view).
 
 Absence in this view is not proof about other UIDs/namespaces or Android/proot.
 No signals are sent. Only prefix-related environment values are interpreted.
