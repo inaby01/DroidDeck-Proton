@@ -206,16 +206,10 @@ def request_list(ctx, games):
     return requests, skipped
 
 
-def choose_after(ctx, question=True):
-    """The request's ``after`` from the bundle (launch_preparation.after); "ask" asks once (design 7.2, 11.6)."""
-    after = ctx.config["launch_preparation"]["after"]
-    if after != "ask":
-        return after
-    if not question:
-        return None
-    print("最初の起動で、準備のあと続けてゲームを起動しますか？（y: ゲームまで起動する / n: 準備だけで終える）: ",
-          end="", file=ctx.output, flush=True)
-    return "game" if ctx.stream.readline(32).strip() in ("y", "Y") else "exit"
+def choose_after(ctx):
+    """The request's ``after`` from the bundle (launch_preparation.after, design 7.2, 11.6). The question of
+    2.0.2 and earlier ("ask") went in 2.0.3: a first authentication can end in a black screen either way."""
+    return ctx.config["launch_preparation"]["after"]
 
 
 CONSENT_TEXT = ("頼むときに同意してもらうこと（3つ）: ソフト電池の使用許諾に同意して入れること、導入のあと準備用ProtonがSdProxyに"

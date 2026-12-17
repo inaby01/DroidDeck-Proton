@@ -124,7 +124,8 @@ name, is never requested and nothing in it is read.
   an EXE hash and every game-folder file that profile needs is in the game's folder as declared.
   The profile's dependencies give the request's `steps` (`softdenchi-runtime`, `mfc42-prefix`). A
   profile without dependencies needs no request.
-- `after` comes from the bundle's `launch_preparation.after` (`game`, `exit` or `ask`: one question).
+- `after` comes from the bundle's `launch_preparation.after` (`game` or `exit`; the question `ask` of 2.0.2
+  and earlier went in 2.0.3).
 - Before the list is shown, the asset files beside the scripts are checked against the preparation
   Proton's table (`preparation_launch.STEPS`) and the free space is checked.
 - Under the game's lock and the place's lock (the one the preparation Proton takes, never waited
@@ -228,7 +229,7 @@ longer write to that store.
               "root": "DroidDeck-Proton <upstream>-softdenchi-r<N>", "mode": "cleanup", "tool_slot": "preparation"},
   "placement_review": {"schema_version": 1, "basis": "github-artifact-zip-and-inner-sha512", "...": "..."},
   "game_preparation": {"default_profile": "<profile_id>", "profiles": [], "recipes": []},
-  "launch_preparation": {"recipe": "softdenchi-5090-v1", "after": "ask"},
+  "launch_preparation": {"recipe": "softdenchi-5090-v1", "after": "game"},
   "runtime_reference": {"...": "output of the runtime audit on the device"}
 }
 ```
@@ -241,7 +242,7 @@ longer write to that store.
   `prefix-dll` recipe must declare the same file, size, SHA-256 and architecture as the preparation
   Proton's table.
 - `launch_preparation`: `recipe` must be the preparation Proton's table (`preparation_launch.RECIPE`);
-  `after` is `game`, `exit` or `ask`.
+  `after` is `game` or `exit`.
 - `runtime_reference`: what `status.sh` compares with (display only; `diagnose.sh`, which listed every item, was removed in 2.0.3); nothing in it is required.
 
 ## Building the scripts and measuring the runtime

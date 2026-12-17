@@ -100,7 +100,7 @@ def _text(value):
                    for c in str(value)[:240])
 
 
-AFTER = ("game", "exit", "ask")
+AFTER = ("game", "exit")
 
 
 def validate_selection_config(config):

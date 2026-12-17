@@ -54,7 +54,7 @@ def asset_spec(data, filename, asset_id):
             "terms_status": "personal-use-reviewed"}
 
 
-def bundle(archive, sha512, after="ask", folder_exe=None):
+def bundle(archive, sha512, after="game", folder_exe=None):
     """A 2.0.0 bundle (schema 2) for a synthetic archive."""
     profiles = [{"profile_id": "softdenchi-mfc42", "revision": 1, "title": "common", "edition": "common",
                  "edition_status": "unconfirmed", "dependencies": ["softdenchi-runtime", "mfc42-prefix"], "exe_sha256": None},
@@ -89,7 +89,7 @@ def config_vdf(mapping):
 
 
 class LaunchFixture(unittest.TestCase):
-    after = "ask"
+    after = "game"
 
     def setUp(self):
         steps = patch.dict(launch.STEPS, STEPS, clear=True)
@@ -268,9 +268,11 @@ class RequestTests(LaunchFixture):
         self.assertNotIn("Unrelated", output)  # Not assigned to a preparation Proton: not listed.
         self.assertEqual(self.row()["state"], "will-prepare")
 
-    def test_after_from_the_bundle_and_the_question(self):
-        self.script("prepare", "n\ny\n")
+    def test_after_comes_from_the_bundle_without_a_question(self):
+        self.config["launch_preparation"]["after"] = "exit"
+        _, _, output = self.script("prepare", "y\n")
         self.assertEqual(json.loads((self.place() / "request.json").read_bytes())["after"], "exit")
+        self.assertNotIn("続けてゲームを起動しますか", output)
 
     def test_a_placed_folder_that_differs_is_shown_and_requests_go_on(self):
         (self.slot / "proton").write_bytes(b"#!/bin/sh\n# changed\n")
@@ -475,7 +477,7 @@ class PreparedTests(LaunchFixture):
         _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertIsNone(report)  # Cancelled: nothing to save.
         self.assertTrue(self.compatdata().exists())
-        _, report, output = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+        _, report, output = self.script("recovery", "2\n1\n" + KEY + "\n")
         self.assertEqual(report["status"], "done", output)
         self.assertTrue(report["strong"])
         self.assertFalse(self.compatdata().exists())
@@ -750,7 +752,8 @@ class BundleTests(unittest.TestCase):
     def test_a_2_0_0_bundle_is_accepted_and_others_are_refused(self):
         selection.validate_selection_config(copy.deepcopy(self.config))
         changes = [("schema_version", 1), ("launch_preparation", {"recipe": "other", "after": "ask"}),
-                   ("launch_preparation", {"recipe": launch.RECIPE, "after": "later"}), ("supersedes", [])]
+                   ("launch_preparation", {"recipe": launch.RECIPE, "after": "later"}),
+                   ("launch_preparation", {"recipe": launch.RECIPE, "after": "ask"}), ("supersedes", [])]
         for key, value in changes:
             with self.subTest(key=key, value=value), self.assertRaises((Invalid, KeyError, TypeError)):
                 selection.validate_selection_config({**copy.deepcopy(self.config), key: value})
