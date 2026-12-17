@@ -101,7 +101,8 @@ def save(ctx, report, protected):
 
 def earlier(ctx):
     """Before a list that may write: go on with interrupted runs, remove what earlier redos hid and could
-    not remove, and remove places a run made and left right away (design 7.2). Returns a report."""
+    not remove, what runs that are over moved aside (2.0.3), and places a run made and left right away
+    (design 7.2). Returns a report."""
     import preparation_launch_write as write
     import preparation_redo as redo
     from preparation_store import shut_out
@@ -128,6 +129,14 @@ def earlier(ctx):
         if remaining:
             found["leftovers_remaining"] = remaining
             print("前回消しきれなかったprefixが残っています: " + _text("、".join(remaining)), file=output)
+    try:
+        cleared = redo.remove_finished_retired(ctx)
+    except redo.FAILURES as error:
+        cleared = []
+        found["retired_error"] = type(error).__name__
+    if cleared:
+        found["retired_removed"] = cleared
+        print(f"終わった操作で脇へ移した記録とログを消しました（{len(cleared)}件）。", file=output)
     swept = write.sweep_places(ctx)
     if swept:
         found["places_removed"] = swept

@@ -2,7 +2,7 @@
 records of these runs (``redos``).
 
 A run renames the game's compatdata folder to a hidden name first, so DroidDeck no longer finds it,
-moves the tool's records of that ID to the private ``retired`` folder (never deleted) and then
+moves the tool's records of that ID to the private ``retired`` folder (removed once the run is over, 2.0.3) and then
 removes the hidden folder without following links. What a run is going to move is recorded before it
 moves anything (``targets``), so that an interrupted one goes on the next time the tool opens. The runs
 of this version (schema 2: requests, redos, withdrawals) are carried by preparation_launch_write. An
@@ -318,3 +318,46 @@ def remove_leftovers(ctx, confirmed=False):
     return removed, remaining
 
 
+
+
+# ---- what runs that are over moved aside (2.0.3) ---------------------------------------------------
+
+RETIRED_LOCK = hashlib.sha256(b"retired").hexdigest()
+
+
+def remove_finished_retired(ctx):
+    """Remove retired/<run ID>/ of every run whose record says it is over: a redo, request or withdrawal
+    (``redos``) that is not running, or a slot removal (``slot-removals``) that ended. Only a run that goes on
+    compares what it moved with retired/ (``_record_state``); nothing reads it afterwards. Kept: a folder no
+    readable record names, one of a run still going on, and anything that is not our own private folder.
+    Under the global lock, so no run starts meanwhile. The store's marker is left as it is: an older 2.0
+    tool reads nothing there either. Returns the removed names."""
+    from preparation_slot_removal import ENDED, records
+    from preparation_store import PrivateStore
+    removed = []
+    if not os.path.lexists(ctx.management):
+        return removed
+    with PrivateStore(ctx.management) as store:
+        try:
+            with store.directory(("retired",)) as fd:
+                names = sorted(store._names(fd))
+        except FileNotFoundError:
+            return removed
+        if not names:
+            return removed
+        with store.locked(RETIRED_LOCK):
+            over = {record["redo_id"] for _, record in _redo_records(store)
+                    if not _unfinished(record) and record.get("status") != "running"}
+            over |= {record["removal_id"] for _, record in records(store) if record["status"] in ENDED}
+            for name in names:
+                if name not in over:
+                    continue
+                try:
+                    with store.directory(("retired", name)):
+                        pass  # Our own private folder, reached without following a link.
+                    store._guard()
+                    if _remove_tree(safe_path(store.root / "retired" / name)):
+                        removed.append(name)
+                except FAILURES:
+                    continue
+    return removed

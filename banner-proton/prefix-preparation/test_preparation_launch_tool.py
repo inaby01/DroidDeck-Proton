@@ -487,6 +487,44 @@ class PreparedTests(LaunchFixture):
         self.assertEqual(hidden, [])
 
 
+class RetiredTests(LaunchFixture):
+    """2.0.3: what a run that is over moved to retired/ is removed the next time a script opens."""
+
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+        self.script("prepare", "y\n")
+        self.prepared()
+        _, self.report, output = self.script("recovery", "2\n1\n" + KEY + "\n")
+        self.assertEqual(self.report["status"], "done", output)
+        self.retired = self.home / ".local/state/droiddeck-prefix-preparation/tool-store/retired"
+
+    def test_a_finished_redo_leaves_nothing_aside_after_the_next_opening(self):
+        self.assertTrue((self.retired / self.report["redo"]["redo_id"]).is_dir())
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["retired_removed"], [self.report["redo"]["redo_id"]], output)
+        self.assertFalse((self.retired / self.report["redo"]["redo_id"]).exists())
+
+    def test_a_run_going_on_and_an_unknown_folder_are_kept(self):
+        (self.retired / ("redo-" + "9" * 32)).mkdir()
+        with patch.object(redo, "_unfinished", return_value=True):
+            _, report, _ = self.script("prepare", "n\n")
+        self.assertNotIn("retired_removed", (report or {}).get("earlier", {}))
+        self.assertTrue((self.retired / self.report["redo"]["redo_id"]).is_dir())
+        self.assertTrue((self.retired / ("redo-" + "9" * 32)).is_dir())
+
+    def test_a_link_in_its_place_is_not_followed(self):
+        name = self.report["redo"]["redo_id"]
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("x")
+        redo._remove_tree(self.retired / name)
+        (self.retired / name).symlink_to(outside)
+        self.script("prepare", "n\n")
+        self.assertTrue((outside / "keep").exists())
+        self.assertTrue((self.retired / name).is_symlink())
+
+
 class OldRecordsTests(LaunchFixture):
     """A game 1.x prepared under proot: a prefix with the SID value, the tool's old records, no mark, no place.
     Since 2.0.3 the old records are not read: the game is an unmarked prefix like any other."""

@@ -216,7 +216,9 @@ The private store is `~/.local/state/droiddeck-prefix-preparation/tool-store` (f
 are not read since 2.0.3 (they stay where they are; a game 1.x prepared is redone with 2.0.2 or by
 removing its prefix).
 2.0.0 writes its version into the store's marker before its first write; 1.4.3 and earlier then no
-longer write to that store.
+longer write to that store. Since 2.0.3, opening `prepare.sh` or `recovery.sh` 2-4 removes
+`retired/<run ID>/` of every run whose record says it is over (nothing reads it then); a folder no
+readable record names, or of a run still going on, stays.
 
 ## The bundle (bundle.json)
 

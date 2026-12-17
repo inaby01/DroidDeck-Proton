@@ -98,7 +98,8 @@ def encode(value):
 
 
 class PrivateStore:
-    """One explicit management root, anchored directory FDs, no automatic deletion."""
+    """One explicit management root, anchored directory FDs. It deletes nothing itself (retired/ of runs that
+    are over is removed by preparation_redo.remove_finished_retired, 2.0.3)."""
 
     def __init__(self, root, create=False):
         self.root = safe_path(root)

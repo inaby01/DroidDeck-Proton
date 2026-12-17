@@ -140,7 +140,7 @@ def _redo_confirmation(ctx, chosen):
               "戻せません。ゲームのフォルダーは消しません。", file=output)
     else:
         print(head + " にはprefixがありません。依頼の置き場所とツールの記録だけを片付けます。", file=output)
-    print("  ツールの記録と、依頼の置き場所の結果・ログは、私有の場所の retired に移します（消しません）。", file=output)
+    print("  ツールの記録と、依頼の置き場所の結果・ログは、私有の場所の retired に移します（終わったあと、次に開いたときに消します）。", file=output)
     after = None
     if chosen["ending"] == "request":
         print("  消したあと: 続けて準備を頼みます（次の起動の中で準備されます）。", file=output)
@@ -236,7 +236,7 @@ def withdraw(ctx, games, report):
         report["status"] = "nothing"
         print("取り下げられる依頼はありません。", file=ctx.output)
         return
-    print("依頼を取り下げるゲームを選んでください（依頼と資材の写しを消し、結果とログは retired に移します。prefixには触れません）。",
+    print("依頼を取り下げるゲームを選んでください（依頼と資材の写しを消し、結果とログは retired に移し、次に開いたときに消します。prefixには触れません）。",
           file=ctx.output)
     chosen = _choose(ctx, eligible)
     if chosen is None or not confirm(ctx.stream, ctx.output, "取り下げますか？"):
