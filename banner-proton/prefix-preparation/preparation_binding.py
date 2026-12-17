@@ -13,9 +13,6 @@ import os
 import stat
 
 from preparation_common import (
-    MAX_JSON,
-    SHA256,
-    VERSION,
     Invalid,
     app_id,
     bounded,
@@ -30,7 +27,6 @@ from preparation_common import (
 from preparation_vdf import TOOL_ID, Document
 
 STEAM_PATH = ("InstallConfigStore", "Software", "Valve", "Steam")
-STOCK_TOOL = "droiddeck-proton-arm64"
 FILES = ("games", "config", "state")
 
 
@@ -49,15 +45,6 @@ def _json(raw, default):
 def _raw(path):
     safe_path(path)
     return read_bytes(path) if path.exists() else None
-
-
-def _encoded(before, value, original):
-    if before is not None and value == original:
-        return before
-    bounded(value)
-    raw = (json.dumps(value, ensure_ascii=True, indent=2) + "\n").encode()
-    require(len(raw) <= MAX_JSON, "binding result too large")
-    return raw
 
 
 def _choice(value):
@@ -150,22 +137,3 @@ def droiddeck_lock(settings):
         yield check
     finally:
         os.close(descriptor)
-
-
-def validate_binding_record(record, any_version=False):
-    """Shape of a binding record. Writers require this version; history readers accept any version string."""
-    bounded(record)
-    fields(record, ("schema_version", "tool_version", "binding_id", "app_id", "input_digest", "status",
-                    "completed_files", "preparation_complete"))
-    require(type(record["schema_version"]) is int and record["schema_version"] == 1 and
-            (record["tool_version"] == VERSION if not any_version else
-             type(record["tool_version"]) is str and 0 < len(record["tool_version"]) <= 64), "unknown binding record version")
-    require(type(record["binding_id"]) is str and record["binding_id"].startswith("binding-") and
-            len(record["binding_id"]) == 40 and all(c in "0123456789abcdef" for c in record["binding_id"][8:]), "invalid binding ID")
-    require(app_id(record["app_id"]) == record["app_id"], "invalid binding app ID")
-    require(type(record["input_digest"]) is str and SHA256.fullmatch(record["input_digest"]), "invalid binding digest")
-    require(record["status"] in ("binding-running", "binding-failed", "binding-verified") and
-            record["preparation_complete"] is False, "invalid binding status")
-    completed = record["completed_files"]
-    require(type(completed) is list and len(completed) <= len(FILES) and
-            all(name in FILES for name in completed) and len(completed) == len(set(completed)), "invalid binding progress")

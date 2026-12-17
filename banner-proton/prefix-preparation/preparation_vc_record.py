@@ -732,15 +732,6 @@ def command(plan):
     return ("cmd.exe", "/d", "/c", *tail)
 
 
-def same_state(before, after):
-    """What the decision was made on is still there: values, kept data, links and duplicates (design 4)."""
-    def shape(found):
-        return (fingerprint(found), found["ancestor_links"], found["runtimes_present"], found.get("canonical", True),
-                {ident: (kept_hash(entry), entry["exists"], entry["link"], entry["duplicate"], entry["occurrences"])
-                 for ident, entry in found["keys"].items()})
-    return shape(before) == shape(after)
-
-
 def verify(plan, scan):
     """The re-read after the Wine run (design 4): returns None when it passed, else a retryable reason."""
     if not scan.get("canonical", True):
@@ -762,98 +753,6 @@ def verify(plan, scan):
         elif not entry["exists"] or kept_hash(entry) != item["kept"]:
             return "removed-too-much"
     return None
-
-
-def validate_initial(value):
-    """The init record's fingerprint (design 3, Codex M4): captured / none / unreadable."""
-    require(type(value) is dict and value.get("state") in ("captured", "none", "unreadable"), "invalid VC fingerprint")
-    allowed = {"captured": {"state", "keys", "template_tail_sha256"}, "none": {"state", "template_tail_sha256"},
-               "unreadable": {"state", "error_class"}}[value["state"]]
-    require(set(value) == allowed, "invalid VC fingerprint fields")
-    if value["state"] != "unreadable":
-        require(value["template_tail_sha256"] is None or (type(value["template_tail_sha256"]) is str and
-                re.fullmatch(r"[0-9a-f]{64}", value["template_tail_sha256"])), "invalid template hash")
-    else:
-        require(type(value["error_class"]) is str and len(value["error_class"]) <= 64, "invalid error class")
-    if value["state"] == "captured":
-        _validate_values(value["keys"])
-    return value
-
-
-def _validate_values(keys):
-    require(type(keys) is dict and keys and set(keys) <= set(KEYS), "invalid VC keys")
-    for values in keys.values():
-        require(type(values) is dict and values and set(values) <= set(VALUE_NAMES) and
-                all(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) for digest in values.values()),
-                "invalid VC values")
-
-
-def capture_initial(compatdata, tail_sha256):
-    """Right after a successful initialization: never raises (a failure is recorded as unreadable)."""
-    try:
-        scan = scan_file(safe_path(compatdata) / "pfx/system.reg")
-        keys = fingerprint(scan)
-        if not keys:
-            return {"state": "none", "template_tail_sha256": tail_sha256}
-        return validate_initial({"state": "captured", "keys": keys, "template_tail_sha256": tail_sha256})
-    except (OSError, Invalid, ValueError, UnicodeError) as error:
-        return {"state": "unreadable", "error_class": type(error).__name__}
-
-
-def validate_record(value):
-    """``inherited_vc_record`` of an installation record (optional field; strict when present)."""
-    require(type(value) is dict and value.get("state") in STATES, "invalid VC record state")
-    allowed = {"state", "reason", "retryable", "values", "version", "keys", "resumed_from", "exit_code",
-               "wineserver_observed", "wineserver_gone_before_read"}
-    require(set(value) <= allowed, "invalid VC record fields")
-    reason = value.get("reason")
-    require(reason is None or (type(reason) is str and REASON.fullmatch(reason)), "invalid VC record reason")
-    require((value["state"] == "failed") == (reason is not None), "reason only for a failed release")
-    # Per state (Codex final L1): a failed release says whether running again can clear it; a release in
-    # progress or done carries what a resume compares with; nothing else is set before an evaluation.
-    require((value["state"] == "failed") == (type(value.get("retryable")) is bool), "retryable only for a failed release")
-    if value["state"] == "failed":
-        head = reason.split(":", 1)[0]
-        require(head in FINAL_REASONS or head in RETRYABLE_REASONS, "unknown release reason")
-        require(value["retryable"] == (head in RETRYABLE_REASONS), "retryable flag differs from reason")
-    require(value["state"] not in ("releasing", "released") or value.get("keys"), "release without its keys")
-    require(value["state"] != "not-evaluated" or set(value) == {"state"}, "not-evaluated carries no data")
-    by_state = {"absent": {"state", "values", "resumed_from", "version"},
-                "absent-after-release": {"state", "values", "resumed_from", "version", "keys"},
-                "kept-vc-present": {"state", "values", "resumed_from", "version"},
-                "template-original": {"state", "values"},
-                "releasing": {"state", "values", "version", "keys", "resumed_from"},
-                "released": {"state", "values", "version", "keys", "resumed_from", "exit_code", "wineserver_observed",
-                             "wineserver_gone_before_read"}}
-    if value["state"] in by_state:
-        # No Wine ran in these states: no exit code or observation (Codex final recheck L1).
-        require(set(value) <= by_state[value["state"]], "fields do not fit the state")
-    if value["state"] == "released":
-        require(value.get("wineserver_gone_before_read") is True, "released without the re-read after Wine")
-    if value["state"] == "template-original":
-        # Only written with the values it found (Codex code review L).
-        require(type(value.get("values")) is int and 1 <= value["values"] <= 36, "template-original without its count")
-    require(value.get("values") is None or (type(value["values"]) is int and 0 <= value["values"] <= 36), "invalid count")
-    require(value.get("version") is None or (type(value["version"]) is str and len(value["version"]) <= 40), "invalid version")
-    if value.get("keys") is not None:
-        require(type(value["keys"]) is dict and set(value["keys"]) <= set(KEYS), "invalid VC record keys")
-        for item in value["keys"].values():
-            require(type(item) is dict and set(item) == {"values", "delete_key", "kept", "restore"} and
-                    type(item["restore"]) is dict and set(item["restore"]) <= set(item["values"]) and
-                    not (item["restore"] and item["delete_key"]) and
-                    all(type(value) is list and len(value) == 2 and restorable(tuple(value))
-                        for value in item["restore"].values()) and
-                    type(item["delete_key"]) is bool and type(item["kept"]) is str and
-                    re.fullmatch(r"[0-9a-f]{64}", item["kept"]) is not None, "invalid VC record key")
-            require(type(item["values"]) is dict and set(item["values"]) <= set(VALUE_NAMES) and
-                    all(type(d) is str and re.fullmatch(r"[0-9a-f]{64}", d) for d in item["values"].values()),
-                    "invalid VC record values")
-    resumed = value.get("resumed_from")
-    require(resumed is None or (type(resumed) is str and re.fullmatch(r"depinstall-[0-9a-f]{32}", resumed)), "invalid resume ID")
-    require(value.get("exit_code") is None or type(value["exit_code"]) is int, "invalid exit code")
-    for name in ("wineserver_observed", "wineserver_gone_before_read"):
-        require(value.get(name) is None or type(value[name]) is bool, "invalid observation flag")
-    return value
 
 
 def unfinished(history):
@@ -878,20 +777,6 @@ def _undecided(item):
         (item.get("reason") or "").split(":", 1)[0] in ("registry-unreadable", "template-unreadable")
 
 
-def completed(history):
-    """The newest evaluated release of one initialization when it finished with its plan kept, else None.
-
-    After a release the values are Wine's again, so a later run (an interruption before the installer)
-    must not judge them against DroidDeck's values (Codex final recheck M).
-    """
-    evaluated = [record for record in history if record.get("inherited_vc_record", {}).get("state") not in
-                 (None, "not-evaluated") and not _undecided(record["inherited_vc_record"])]
-    if evaluated and evaluated[-1]["inherited_vc_record"]["state"] in ("released", "absent-after-release") and \
-            evaluated[-1]["inherited_vc_record"].get("keys"):
-        return evaluated[-1]
-    return None
-
-
 def touched(history):
     """Whether any record of one initialization began or finished a release (Fable code review L3).
 
@@ -900,43 +785,3 @@ def touched(history):
     """
     return any((record.get("inherited_vc_record") or {}).get("state") in ("releasing", "released", "absent-after-release")
                or (record.get("inherited_vc_record") or {}).get("keys") for record in history)
-
-
-def final_stop(history):
-    """The reason of a stop that running again cannot clear (design: status display), or None."""
-    evaluated = [record for record in history if record.get("inherited_vc_record", {}).get("state") not in
-                 (None, "not-evaluated")]
-    if not evaluated:
-        return None
-    item = evaluated[-1]["inherited_vc_record"]
-    if item["state"] == "failed" and item.get("retryable") is False:
-        return item["reason"]
-    return None
-
-
-RELEASE_TEXT = ("導入の前に、ひな形から受け継いだ『VC++ 14.51導入済み』の記録（DroidDeckが書き足したもの）を、このprefixから外します"
-                "（Protonのひな形がもともと持っていた値はその値に戻します。VC++の実体がない場合だけ。ほかのゲーム・ひな形は変えません）。")
-
-
-def text_reason(reason):
-    head = (reason or "").split(":", 1)[0]
-    return {
-        "investigation-required": "前回途中まで外した記録と今の状態が合わないため、調査が必要です",
-        "no-initial-fingerprint": "このprefixは0.32.0より前に初期化されていて、受け継いだ記録かどうかを確かめられません",
-        "initial-fingerprint-unreadable": "初期化のときの記録を読めなかったため、受け継いだ記録かどうかを確かめられません",
-        "template-mismatch": "準備用Protonのひな形の書き足し部分を確かめられません",
-        "template-changed": "初期化のあとに準備用Protonのひな形が変わっています",
-        "registry-shape": "VC++の記録のキーの形が想定と違います（重複・リンクなど）",
-        "values-differ": "VC++の記録の値が、ひな形または初期化のときと違います",
-        "vc-registered-without-mfc140": "VC++の登録はありますが mfc140.dll がありません",
-        "uninstall-unreadable": "アンインストールの登録の表示名を読めません",
-        "wait-timeout": "Wineの終了を待ちきれませんでした",
-        "wine-start": "Wineを起動できませんでした",
-        "values-remain": "外したはずの値が残っています",
-        "keys-remain": "外したはずのキーが残っています",
-        "removed-too-much": "残すはずのキーや値が変わっています",
-        "persistence-unconfirmed": "Wineがレジストリを書き出したことを確かめられません",
-        "registry-unreadable": "prefixのレジストリを読めません",
-        "template-unreadable": "準備用Protonのひな形を読めませんでした",
-        "changed-before-release": "外す直前にVC++の記録が変わりました",
-    }.get(head, reason or "")

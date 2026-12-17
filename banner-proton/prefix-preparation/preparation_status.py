@@ -37,7 +37,6 @@ STATE_TEXT = {
     "done-without-prefix": "準備済みの印があるのにprefixがない",
     "untouched": "ツールの準備を通っていないprefix",
 }
-ASSIGNMENT_ROWS = ("pending", "assigned-unusable", "previous", "not-prep")
 EXIT_TEXT = {
     "nothing": "このまま使うなら、何もしなくてかまいません",
     "launch": "ゲームを起動してください",

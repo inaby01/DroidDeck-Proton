@@ -10,8 +10,7 @@ Only product-wide facts live here; registration IDs and device paths do not.
 import copy
 import re
 
-from preparation_assets import digest_json
-from preparation_common import SHA256, Invalid, fields, require
+from preparation_common import SHA256, fields, require
 
 HANDLER = "softdenchi-interactive"
 GUID = re.compile(r"\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}\Z", re.ASCII)
@@ -154,35 +153,3 @@ def validate_recipe(recipe):
 # recipe digest, so records of interactive installations stay comparable.
 SILENT_LAUNCH = {"bootstrap_sha256": _RECIPE["bootstrap"]["sha256"],
                  "arguments": ["/s", "/v/qn", "/vREBOOT=ReallySuppress"]}
-
-
-def silent_arguments(recipe, launch=None):
-    """The pinned silent arguments for this recipe's bootstrap, or refusal."""
-    validate_recipe(recipe)
-    launch = SILENT_LAUNCH if launch is None else launch
-    fields(launch, ("bootstrap_sha256", "arguments"))
-    arguments = launch["arguments"]
-    require(launch["bootstrap_sha256"] == recipe["bootstrap"]["sha256"], "silent launch not defined for this bootstrap")
-    require(type(arguments) is list and 0 < len(arguments) <= 8 and
-            all(type(a) is str and re.fullmatch(r"/[A-Za-z0-9/=_.-]{1,63}", a, re.ASCII) for a in arguments),
-            "invalid silent arguments")
-    return list(arguments)
-
-
-def recipe_digest(recipe):
-    return digest_json(validate_recipe(recipe))
-
-
-def bind_asset(recipe, spec, measured):
-    """A manifest entry runs under this handler only if it is the recipe's exact bootstrap."""
-    validate_recipe(recipe)
-    boot = recipe["bootstrap"]
-    try:
-        require(spec["filename"] == boot["filename"] and spec["expected_sha256"] == boot["sha256"] and
-                spec["expected_size"] == boot["size"] and spec["format"] == "pe" and spec["pe_machine"] == boot["pe_machine"],
-                "asset declaration differs from the trusted recipe bootstrap")
-        require(measured is not None and measured["sha256"] == boot["sha256"] and measured["size"] == boot["size"] and
-                measured["pe_machine"] == boot["pe_machine"], "measured asset differs from the trusted recipe bootstrap")
-    except KeyError as error:
-        raise Invalid("incomplete asset declaration") from error
-    return {"recipe_revision": recipe["revision"], "recipe_digest": recipe_digest(recipe), "bootstrap_sha256": boot["sha256"]}

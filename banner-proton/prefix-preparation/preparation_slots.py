@@ -15,7 +15,6 @@ from preparation_binding import (
 )
 from preparation_common import MAX_JSON, Invalid, safe_path
 from preparation_slot_manifest import SLOT_PREFIX
-from preparation_tool_writer import validate_installation_record
 from preparation_vdf import Document
 
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError, StopIteration)
@@ -32,37 +31,6 @@ def listed_folders(steam):
             return sorted(entry.name for entry in entries if entry.name.startswith(SLOT_PREFIX))
     except FileNotFoundError:
         return []
-
-
-def installation_states(store):
-    """({directory: "recorded" | "unfinished"}, unreadable count) from the installation records.
-
-    "recorded" is what makes a slot count as placed by this tool; "unfinished" is a record left
-    running or needing inspection. A folder in neither has no record of a placement.
-    """
-    states, verified = {}, set()
-    try:
-        with store.directory(("installations",)) as fd:
-            names = sorted(store._names(fd))
-    except FileNotFoundError:
-        return {}, 0
-    unreadable = 0
-    for name in names:
-        if name.startswith("tmp-"):
-            continue
-        try:
-            record, _ = store.read_record("installations", name)
-            validate_installation_record(record, any_version=True)
-        except FAILURES:
-            unreadable += 1
-            continue
-        if record["status"] in ("running", "needs-inspection"):
-            states[record["directory"]] = "unfinished"
-        elif record["status"] == "installed-tree-verified" and record["published"]:
-            verified.add(record["directory"])
-    for directory in verified:
-        states.setdefault(directory, "recorded")
-    return states, unreadable
 
 
 def _strings(value, depth=0):

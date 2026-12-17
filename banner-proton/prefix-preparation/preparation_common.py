@@ -177,10 +177,6 @@ def load_json(path):
 # DroidDeck's run without proot ("NativeGuest", design: app update 8). Its hook reports getuid() as 0
 # and stat owners as 0, while fstat (not hooked) reports the real owner. Every change below works only
 # when DDNATV_ROOT is set; under proot nothing changes.
-NATIVE_HOOK = "/usr/lib/libddnatv-hook.so"
-# DroidDeck 0.8.0 puts this first in the libraries every program loads, on a CPU without the LSE atomics
-# (session/SessionFiles.kt LSE_EMU; 1.4.2).
-NATIVE_LSE_EMULATOR = "/usr/local/lib/droiddeck-lse/liblse_emu.so"
 _KERNEL_FSTAT = os.fstat
 _KERNEL_STAT = os.stat
 _OWNER_VIEW = []

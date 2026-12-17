@@ -2,7 +2,6 @@
 """Reading a tool folder's registration and DroidDeck's settings, and DroidDeck's settings lock (2.0.0 writes
 none of DroidDeck's settings)."""
 
-import json
 import runpy
 import subprocess
 import sys
@@ -81,14 +80,6 @@ except Invalid:
         result = subprocess.run(command, capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), "acquired")
 
-    def test_old_binding_records_are_still_read(self):
-        record = {"schema_version": 1, "tool_version": "1.4.3", "binding_id": "binding-" + "a" * 32, "app_id": "42",
-                  "input_digest": "b" * 64, "status": "binding-verified", "completed_files": ["config"],
-                  "preparation_complete": False}
-        binding.validate_binding_record(record, any_version=True)
-        with self.assertRaises(Invalid):
-            binding.validate_binding_record(record)
-        self.assertEqual(json.loads(json.dumps(record)), record)
 
 
 if __name__ == "__main__":

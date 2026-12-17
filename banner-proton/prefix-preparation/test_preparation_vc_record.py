@@ -202,7 +202,6 @@ class TemplateOriginalTests(unittest.TestCase):
             with self.subTest(init=init if init in ("same", None) else init["state"]):
                 decision = self.decide(self.text(), init=init)
                 self.assertEqual(decision, {"state": "template-original", "values": 24})
-                vc.validate_record(decision)
         # A template with DroidDeck's tail but a prefix made before it (no tail in the prefix) is the same.
         self.assertEqual(self.decide(self.text(), tmpl=template(), tail="a" * 64)["state"], "template-original")
 
@@ -240,7 +239,6 @@ class TemplateOriginalTests(unittest.TestCase):
         # Fable code review L1: a read error may pass, a mismatch does not.
         found = self.decide(self.text(), original=PermissionError(13, "denied"))
         self.assertEqual((found["reason"], found["retryable"]), ("template-unreadable:PermissionError", True))
-        vc.validate_record(found)
         # DroidDeck appending to the slot template while it is read is a change during the read (Codex code review M).
         changing = Invalid("input changed during read (size,mtime_ns)")
         for name, decision in (("original", self.decide(self.text(), original=changing)),
@@ -276,8 +274,7 @@ class TemplateOriginalTests(unittest.TestCase):
         decision = self.decide(self.text())
         history = [{"install_id": "depinstall-" + "1" * 32, "inherited_vc_record": decision}]
         # Nothing was written: the next run is neither a resume nor a finished release, and decides again.
-        self.assertEqual((vc.unfinished(history), vc.completed(history), vc.touched(history), vc.final_stop(history)),
-                         (None, None, False, None))
+        self.assertEqual((vc.unfinished(history), vc.touched(history)), (None, False))
         self.assertEqual(self.decide(self.text()), decision)
         keys = {"native-x86": {"values": {"Bld": "a" * 64}, "delete_key": True, "kept": "b" * 64, "restore": {}}}
         for state in ("releasing", "released", "absent-after-release"):
@@ -287,14 +284,6 @@ class TemplateOriginalTests(unittest.TestCase):
                                                              "retryable": True, "keys": keys}}]))
         self.assertFalse(vc.touched([{}, {"inherited_vc_record": {"state": "not-evaluated"}}]))
 
-    def test_the_record_shape(self):
-        vc.validate_record({"state": "template-original", "values": 24})
-        for extra in ({"keys": {}}, {"version": "x"}, {"reason": "template-mismatch"}, {"exit_code": 0}):
-            with self.subTest(extra=extra), self.assertRaises(Invalid):
-                vc.validate_record({"state": "template-original", "values": 24, **extra})
-        for count in ({}, {"values": None}, {"values": 0}, {"values": 37}, {"values": True}):  # Codex code review L.
-            with self.subTest(count=count), self.assertRaises(Invalid):
-                vc.validate_record({"state": "template-original", **count})
 
 
 class DecisionTests(unittest.TestCase):
@@ -415,12 +404,6 @@ class GuardDetailTests(unittest.TestCase):
         self.assertEqual((found["reason"], found["retryable"]), ("template-unreadable:PermissionError", True))
         found = vc.evaluate(scan(block()), NO_MFC, Invalid("template tail changed"), initial(block()), "a" * 64)
         self.assertEqual((found["reason"], found["retryable"]), ("template-mismatch", False))
-
-    def test_same_state_notices_any_change_of_what_was_decided_on(self):
-        before = scan(block())
-        self.assertTrue(vc.same_state(before, scan(block())))
-        self.assertFalse(vc.same_state(before, scan(block(version="v14.24.28127.00"))))
-        self.assertFalse(vc.same_state(before, scan(block() + "[" + esc(vc.KEYS["native-x86"]) + "\\\\Child] 1\n")))
 
     def test_mfc140_duplicates_and_directories_count_as_present_without_leaking(self):
         with tempfile.TemporaryDirectory() as root:
@@ -545,7 +528,6 @@ class RestoreTests(unittest.TestCase):
                       [list(args[i:i + 11]) for i in range(len(args))])
         self.assertIn([vc.REG, "add", key, "/v", "Version", "/t", "REG_SZ", "/d", "14.42.34433.0", "/reg:64", "/f"],
                       [list(args[i:i + 11]) for i in range(len(args))])
-        vc.validate_record({"state": "releasing", "values": 36, "keys": plan})
 
     def restored(self):
         return "\n".join(wine_original(ident) for ident in ORIGINAL_KEYS) + \
@@ -621,21 +603,6 @@ class FifthReviewTests(unittest.TestCase):
             found = vc.read_template(path, len(archive), hashlib.sha256(tail).hexdigest())
             self.assertEqual(found["archive"], {"native-x86": {}})
 
-    def test_records_refuse_restore_with_key_deletion_and_unknown_reasons(self):
-        bad = {"native-x86": {"values": {"Bld": "a" * 64}, "delete_key": True, "kept": "b" * 64,
-                              "restore": {"Bld": ["dword", 1]}}}
-        for record in ({"state": "releasing", "keys": bad},
-                       {"state": "failed", "reason": "keys-in-archive", "retryable": False}):
-            with self.assertRaises(Invalid):
-                vc.validate_record(record)
-
-    def test_a_finished_release_is_recognised_as_done(self):
-        keys = {"native-x86": {"values": {"Version": "a" * 64}, "delete_key": True, "kept": "b" * 64, "restore": {}}}
-        done = {"install_id": "depinstall-" + "1" * 32, "inherited_vc_record": {"state": "released", "keys": keys,
-                                                                                 "wineserver_gone_before_read": True}}
-        winver_only = {"install_id": "depinstall-" + "2" * 32, "inherited_vc_record": {"state": "not-evaluated"}}
-        self.assertIs(vc.completed([done, winver_only]), done)
-        self.assertIsNone(vc.completed([done, {"inherited_vc_record": vc.failed("wait-timeout")}]))
 
 
 class RecordTests(unittest.TestCase):
@@ -646,43 +613,6 @@ class RecordTests(unittest.TestCase):
         done = {"install_id": "depinstall-" + "3" * 32, "inherited_vc_record": {"state": "released", "keys": keys}}
         self.assertIs(vc.unfinished([releasing, winver_only]), releasing)
         self.assertIsNone(vc.unfinished([releasing, done, winver_only]))
-        stopped = {"inherited_vc_record": vc.failed("no-initial-fingerprint")}
-        retry = {"inherited_vc_record": vc.failed("wait-timeout")}
-        self.assertEqual(vc.final_stop([retry, stopped, winver_only]), "no-initial-fingerprint")
-        self.assertIsNone(vc.final_stop([stopped, retry]))
-
-    def test_record_shapes(self):
-        vc.validate_record({"state": "not-evaluated"})
-        vc.validate_record({**vc.failed("registry-unreadable:OSError"), "values": 6})
-        vc.validate_record({"state": "released", "values": 36, "version": VERSION, "exit_code": 0, "resumed_from": None,
-                            "keys": {"wow-arm64": {"values": {"Bld": "a" * 64}, "delete_key": True, "kept": "b" * 64, "restore": {}}},
-                            "wineserver_observed": True, "wineserver_gone_before_read": True})
-        for bad in ({"state": "released", "reason": "x"}, {"state": "failed"}, {"state": "absent", "secret": 1},
-                    {"state": "released", "keys": {"elsewhere": {}}}, {"state": "releasing"}, {"state": "released"},
-                    {"state": "failed", "reason": "wait-timeout"}, {"state": "failed", "reason": "wait-timeout", "retryable": False},
-                    {"state": "absent", "retryable": True}, {"state": "not-evaluated", "values": 0},
-                    {"state": "absent", "wineserver_observed": 1}, {"state": "absent", "exit_code": True},
-                    {"state": "absent", "wineserver_observed": True}, {"state": "kept-vc-present", "exit_code": 0},
-                    {"state": "releasing", "keys": {"native-x86": {"values": {"Bld": "a" * 64}, "delete_key": True,
-                                                                  "kept": "b" * 64, "restore": {}}}, "exit_code": 0},
-                    {"state": "releasing", "keys": {"native-x86": {"values": {"Bld": "a" * 64}, "delete_key": False,
-                                                                  "kept": "b" * 64, "restore": {"Bld": ["sz", "a b"]}}}}):
-            with self.assertRaises(Invalid):
-                vc.validate_record(bad)
-        with self.assertRaises(Invalid):
-            vc.failed("not-a-known-reason")
-        vc.validate_initial({"state": "none", "template_tail_sha256": None})
-        with self.assertRaises(Invalid):
-            vc.validate_initial({"state": "captured", "keys": {}, "template_tail_sha256": None})
-
-    def test_capture_never_raises(self):
-        with tempfile.TemporaryDirectory() as root:
-            self.assertEqual(vc.capture_initial(Path(root) / "missing", None)["state"], "unreadable")
-            (Path(root) / "pfx").mkdir()
-            (Path(root) / "pfx/system.reg").write_text(HEADER + block(("native-x86",)))
-            found = vc.capture_initial(Path(root), "c" * 64)
-            self.assertEqual((found["state"], set(found["keys"]), found["template_tail_sha256"]),
-                             ("captured", {"native-x86"}, "c" * 64))
 
     def test_mfc140_kinds(self):
         with tempfile.TemporaryDirectory() as root:
