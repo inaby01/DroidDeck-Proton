@@ -81,6 +81,5 @@ except Invalid:
         self.assertEqual(result.stdout.strip(), "acquired")
 
 
-
 if __name__ == "__main__":
     unittest.main()

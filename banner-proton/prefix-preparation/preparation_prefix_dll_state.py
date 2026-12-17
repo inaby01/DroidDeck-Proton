@@ -125,18 +125,15 @@ def state_of(facts, spec):
     return {"state": "present-verified"}
 
 
-def place_new(fd, name, data, on_created=None):
+def place_new(fd, name, data):
     """Create ``name`` (lower case) in the opened directory with O_EXCL, write ``data``, sync, read it
-    back and sync the directory. ``on_created(identity)`` runs right after the creation, before any
-    byte is written. Returns the file's identity. Raises OSError or Invalid; nothing is removed."""
+    back and sync the directory. Returns the file's identity. Raises OSError or Invalid; nothing is removed."""
     require(NAME.fullmatch(name) is not None and name == name.lower(), "invalid DLL name")
     require(not _matches(fd, name), "destination appeared")
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT})
     try:
         created = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=fd)
         identity = _identity(os.fstat(created))
-        if on_created is not None:
-            on_created(identity)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     try:

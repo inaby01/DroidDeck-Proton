@@ -14,7 +14,6 @@ class Entry:
     value: object
     start: int
     end: int
-    value_start: int
     close: int = 0
 
 
@@ -51,7 +50,7 @@ class Document:
             self.position += 1
             if token == "}":
                 require(opening is not None, "unexpected VDF close")
-                return Entry(result, opening[1], self.tokens[self.position - 1][2], opening[1], start)
+                return Entry(result, opening[1], self.tokens[self.position - 1][2], start)
             key = self._quoted(token)
             require(key not in result and self.position < len(self.tokens), "duplicate or incomplete VDF entry")
             following = self.tokens[self.position]
@@ -60,10 +59,10 @@ class Document:
                 node = self._block(depth + 1, following)
                 node.start = start
             else:
-                node = Entry(self._quoted(following[0], self.value_limit), start, following[2], following[1])
+                node = Entry(self._quoted(following[0], self.value_limit), start, following[2])
             result[key] = node
         require(opening is None, "unclosed VDF block")
-        return Entry(result, 0, len(self.text), 0, len(self.text))
+        return Entry(result, 0, len(self.text), len(self.text))
 
     def node(self, path):
         node = self.root

@@ -27,7 +27,6 @@ from preparation_common import (
 from preparation_vdf import TOOL_ID, Document
 
 STEAM_PATH = ("InstallConfigStore", "Software", "Valve", "Steam")
-FILES = ("games", "config", "state")
 
 
 def _json(raw, default):

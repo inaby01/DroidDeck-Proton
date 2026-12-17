@@ -235,52 +235,6 @@ def proc_entry_owner(directory_fd):
     return kernel_fstat(directory_fd).st_uid
 
 
-def _glibc(name, argtypes):
-    import ctypes
-    try:
-        function = getattr(ctypes.CDLL(None, use_errno=True), name)
-    except (OSError, AttributeError):
-        return None, ctypes
-    function.argtypes = argtypes(ctypes)
-    function.restype = ctypes.c_int
-    return function, ctypes
-
-
-def _glibc_call(name, argtypes, arguments, error):
-    function, ctypes = _glibc(name, argtypes)
-    if function is None:
-        raise error
-    result = function(*arguments)
-    if result < 0:
-        number = ctypes.get_errno()
-        raise OSError(number, os.strerror(number))
-    return result
-
-
-def pidfd_open(pid):
-    """os.pidfd_open; glibc's only when Python's answers ENOSYS (without proot, the hook does)."""
-    import errno
-    try:
-        return os.pidfd_open(pid, 0)
-    except OSError as error:
-        if error.errno != errno.ENOSYS:
-            raise
-        return _glibc_call("pidfd_open", lambda c: (c.c_int, c.c_uint), (pid, 0), error)
-
-
-def pidfd_send_signal(descriptor, signum):
-    """signal.pidfd_send_signal; glibc's only when Python's answers ENOSYS."""
-    import errno
-    import signal
-    try:
-        signal.pidfd_send_signal(descriptor, signum, None, 0)
-    except OSError as error:
-        if error.errno != errno.ENOSYS:
-            raise
-        _glibc_call("pidfd_send_signal", lambda c: (c.c_int, c.c_int, c.c_void_p, c.c_uint),
-                    (descriptor, signum, None, 0), error)
-
-
 GUEST_PATH_MAX_DEPTH = 32  # Leading folders of a value tried as another spelling of the root.
 
 

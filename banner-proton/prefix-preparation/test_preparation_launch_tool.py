@@ -846,7 +846,7 @@ class BundleTests(unittest.TestCase):
                 script = selection.selection_script(self.config, entry)
                 self.assertTrue(script.startswith("#!/bin/bash\n"))
         embedded = set(selection.EMBEDDED)
-        present = {path.stem for path in HERE.glob("preparation_*.py")}
+        present = {path.stem for path in HERE.glob("preparation_*.py")} - {"preparation_vc_record"}  # the Proton's only
         self.assertEqual(embedded, present)
 
     def test_the_profile_of_a_game_with_its_folder_file(self):

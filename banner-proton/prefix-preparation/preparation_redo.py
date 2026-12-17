@@ -266,7 +266,7 @@ def _carry_out(ctx, store, record, digest, states):
     record["status"] = "done" if record["prefix"] in ("removed", "absent") and not skipped else "partial"
 
 
-def remove_leftovers(ctx, confirmed=False):
+def remove_leftovers(ctx):
     """Prefixes an earlier redo renamed out of view but did not remove (power loss, a failure, a game still
     running, an incomplete removal). Only the hidden folder named after a ``redos`` record's ID is removed,
     under that game's lock, when no game or Wine of that prefix runs and no registered game lies inside. A
@@ -297,7 +297,7 @@ def remove_leftovers(ctx, confirmed=False):
                     target = record.get("targets", {}).get("prefix")
                     _, _, games = selection.registration_catalog(ctx.environment)
                     # A game started from the old prefix right before the rename still runs under its old path.
-                    if (shut_out(ctx.management) is not None and not confirmed) or not _own_directory(path) or \
+                    if shut_out(ctx.management) is not None or not _own_directory(path) or \
                             (target is not None and not same_folder(target["folder"], path)) or \
                             registered_inside(games, [path, parent / prefix]) or \
                             not ProcessStopCheck(parent / prefix).check()["clear_in_view"]:

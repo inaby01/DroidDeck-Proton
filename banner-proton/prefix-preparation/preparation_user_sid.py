@@ -84,16 +84,8 @@ def current_sid(environment=None, machine_id=None):
     return sid_from(machine, os.getuid()), None
 
 
-def _open_directory(path, identity=None):
-    descriptor = os.open(safe_path(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        if identity is not None:
-            info = os.fstat(descriptor)
-            require((info.st_dev, info.st_ino) == (identity["device"], identity["inode"]), "prefix folder changed")
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
+def _open_directory(path):
+    return os.open(safe_path(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
 
 
 def _read_small(directory_fd, name, limit, owned):

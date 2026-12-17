@@ -15,7 +15,6 @@ from preparation_customization import plan_customizations
 from preparation_payload import (
     FEX_FOLDER,
     FEX_RUNTIME_CONTRACT,
-    PayloadInventory,
     inspect_archive,
     inspect_archive_from_folder,
     runtime_writes,
@@ -74,21 +73,15 @@ def verify_slot(directory, inventory, overlays, collect=False):
     return verify_published_tree(directory, inventory, overlays, collect=collect)
 
 
-def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, archive_from_folder=False, inventory=None,
+def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, archive_from_folder=False,
                       replacing=False):
-    """``inventory``: the payload already read once from the asset folder.
-
-    ``replacing`` (recovery.sh 3) plans a new tree for a destination that holds a slot which does not
+    """``replacing`` (recovery.sh 3) plans a new tree for a destination that holds a slot which does not
     match; nothing here compares or changes that slot."""
     require(mode == "cleanup", "unsupported installation mode")
     steam = safe_path(steam)
     require(steam.is_dir(), "existing Steam folder required")
-    if inventory is None:
-        read_archive = inspect_archive_from_folder if archive_from_folder else inspect_archive
-        inventory = checked("payload-archive", read_archive, archive, sha512, archive_root, capture=CAPTURE)
-    else:
-        require(isinstance(inventory, PayloadInventory) and archive_from_folder and inventory.archive_sha512 == sha512 and
-                inventory.root == archive_root, "payload inventory differs")
+    read_archive = inspect_archive_from_folder if archive_from_folder else inspect_archive
+    inventory = checked("payload-archive", read_archive, archive, sha512, archive_root, capture=CAPTURE)
     require(inventory.external_links == 0, "external payload links require separate policy")
     customization = checked("expected-customizations", plan_customizations, inventory, safe_path(archive).name, mode, renderer)
     destination = safe_path(steam / "compatibilitytools.d" / customization.directory, steam)

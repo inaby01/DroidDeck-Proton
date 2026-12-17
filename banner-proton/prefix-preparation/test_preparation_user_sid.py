@@ -44,10 +44,6 @@ class Fixture(unittest.TestCase):
             stack.enter_context(patch.object(os, "fstat", lambda fd: _adjusted(_KERNEL_FSTAT(fd), real, (10000, 10000))))
         return stack
 
-    def identity(self):
-        info = self.pfx.stat()
-        return {"device": info.st_dev, "inode": info.st_ino}
-
     def listing(self):
         return sorted(os.listdir(self.pfx))
 

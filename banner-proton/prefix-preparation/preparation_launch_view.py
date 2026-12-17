@@ -305,7 +305,7 @@ def asset_state(place_fd, spec):
         os.close(fd)
 
 
-def place_view(home, key, compatdata, steps=None, assets=True):
+def place_view(home, key, compatdata, assets=True):
     """The request place of ``key`` (launch/<ID>/), read-only and without its lock.
 
     kind: "absent", "dir", "unsafe" (not this user's private folder), "other" or "unknown". For a folder:
@@ -351,7 +351,7 @@ def place_view(home, key, compatdata, steps=None, assets=True):
                                    "at": stopped.get("at") if type(stopped.get("at")) in (int, float) else None}
         except (OSError, launch.Invalid):
             view["stopped"] = {"code": "unreadable", "reason": None, "at": None}
-        wanted = view["request"].get("steps") if view["request"]["state"] == "valid" else steps
+        wanted = view["request"].get("steps") if view["request"]["state"] == "valid" else None
         if assets:
             for name in wanted or ():
                 if name in launch.STEPS:
@@ -413,14 +413,14 @@ def store_view(management, key):
 
 # ---- one game --------------------------------------------------------------------------------------
 
-def observe(ctx, key, title, settings_view, bundle, stores=None):
+def observe(ctx, key, title, settings_view, bundle):
     """Everything the decisions below read about one game (read-only, without locks)."""
     compat = compat_view(ctx.steam, key)
     view = {"app_id": key, "title": title, "compat": compat,
             "assignment": assignment(settings_view, key, ctx.steam, bundle),
             "place": place_view(ctx.home, key, compat["path"]) if compat["folder"] != "two" else
             place_view(ctx.home, key, compat["path"], assets=False),
-            "store": stores if stores is not None else store_view(ctx.management, key),
+            "store": store_view(ctx.management, key),
             "work": os.path.lexists(ctx.home / WORK_ROOT / key)}
     mark = compat["mark"]
     result = view["place"]["result"]
@@ -522,7 +522,7 @@ def candidate(view, version):
     return found
 
 
-def redo_target(view, management_unreadable=False):
+def redo_target(view):
     """design 7.4 (recovery.sh's redo): {"eligible", "reason", "strong", "remove_prefix"}. The prefix folder is
     removed (renamed out of view first) together with the request place's contents and the tool's records."""
     compat, store = view["compat"], view["store"]
@@ -539,7 +539,7 @@ def redo_target(view, management_unreadable=False):
         return refused("prefix-unreadable")
     if store["unfinished"]:
         return refused("redo-unfinished")
-    if management_unreadable or (store["launch"] or {}).get("unreadable"):
+    if (store["launch"] or {}).get("unreadable"):
         return refused("records-unreadable")
     if view["place"]["kind"] in ("unsafe", "other", "unknown"):
         return refused("place-unsafe")

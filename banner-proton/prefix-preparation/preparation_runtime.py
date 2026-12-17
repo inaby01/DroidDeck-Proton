@@ -68,11 +68,9 @@ def helper_tree(raw):
         raise Invalid("unreadable runtime helper source") from error
 
 
-def helper_strings(tree, names, formatted=None):
+def helper_strings(tree, names):
     """{name: text} of module-level string constants, each bound exactly once in the whole module by a
-    plain assignment of a literal (design: app update 2.1). ``formatted`` maps a name whose value is
-    ``"literal" % OTHER`` to OTHER; its literal is returned unfilled."""
-    formatted = formatted or {}
+    plain assignment of a literal (design: app update 2.1)."""
     counts = binding_counts(tree, names)
     require(all(count == 1 for count in counts.values()), "runtime template not assigned exactly once")
     values = {}
@@ -81,10 +79,6 @@ def helper_strings(tree, names, formatted=None):
                 or node.targets[0].id not in counts:
             continue
         name, value = node.targets[0].id, node.value
-        if name in formatted:
-            require(isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mod) and
-                    isinstance(value.right, ast.Name) and value.right.id == formatted[name], "unsupported formatted template")
-            value = value.left
         require(isinstance(value, ast.Constant) and type(value.value) is str, "runtime template must be literal")
         values[name] = value.value
     require(values.keys() == set(names), "runtime templates missing")

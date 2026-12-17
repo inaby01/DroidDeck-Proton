@@ -291,7 +291,7 @@ class PrivateStore:
                 for descriptor in reversed(handles):
                     os.close(descriptor)  # Closing also releases flock, including after exceptions.
 
-    def write_record(self, directory, name, value, expected_hash=None, before_commit=None):
+    def write_record(self, directory, name, value, expected_hash=None):
         self._guard()
         require(COMPONENT.fullmatch(name), "invalid record filename")
         raw = encode(value)
@@ -313,8 +313,6 @@ class PrivateStore:
                     stream.write(raw)
                     stream.flush()
                     os.fsync(stream.fileno())
-                if before_commit is not None:
-                    before_commit()
                 self._guard()
                 require(self._read(fd, name, missing=True) == old, "record changed before atomic write")
                 os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)

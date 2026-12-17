@@ -149,7 +149,5 @@ def validate_recipe(recipe):
 # InstallShield Basic MSI setup.exe (Setup.ini ScriptDriven=0); "/s" with "/v<msiexec option>"
 # is its documented silent form, and /v may be repeated. REBOOT=ReallySuppress keeps the MSI
 # (ScheduleReboot under ISSCHEDULEREBOOT) from restarting. No argument contains a space, so
-# nothing depends on quoting through Wine. Bound to the exact bootstrap; not part of the
-# recipe digest, so records of interactive installations stay comparable.
-SILENT_LAUNCH = {"bootstrap_sha256": _RECIPE["bootstrap"]["sha256"],
-                 "arguments": ["/s", "/v/qn", "/vREBOOT=ReallySuppress"]}
+# nothing depends on quoting through Wine.
+SILENT_LAUNCH = {"arguments": ["/s", "/v/qn", "/vREBOOT=ReallySuppress"]}

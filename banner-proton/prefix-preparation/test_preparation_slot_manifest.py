@@ -72,7 +72,6 @@ class SlotManifestTests(unittest.TestCase):
         with self.store() as store:
             state, saved = manifest.state(store, SLOT)
         self.assertEqual(state, "same")
-        self.assertTrue(manifest.usable(saved))
         self.assertEqual(manifest.inventory_of(saved), inventory())
 
     def test_different_payload_or_overlay_is_mismatch_and_not_overwritten(self):
@@ -135,12 +134,6 @@ class SlotManifestTests(unittest.TestCase):
         for bad in ("SoftDenchi-Proton x", SLOT + "/x", "", "SoftDenchi-Prep-Proton " + "x" * 200):
             with self.assertRaises(Invalid):
                 manifest.record_name(bad)
-
-    def test_unusable_with_other_rule_versions(self):
-        record = manifest.build(SLOT, "t", inventory(), overlays(), "v")
-        record["contracts"] = dict(record["contracts"], pycache="other")
-        self.assertFalse(manifest.usable(record))
-        self.assertFalse(manifest.usable(None))
 
     def test_the_same_contents_under_other_rule_versions_are_not_a_different_slot(self):
         record = manifest.build(SLOT, "t", inventory(), overlays(), "v")

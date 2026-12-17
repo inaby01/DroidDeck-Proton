@@ -19,7 +19,6 @@ MAX_LOGICAL_LINE = 1024**2
 MAX_KEY_HEADERS = 4_000_000
 MAX_DIRECTORY_ENTRIES = 65536
 MAX_FILE = 64 * 1024**2
-STATES = ("uninspected", "absent", "partial", "incompatible", "present-unverified", "present-verified")
 GROUPS = ("product-registration-and-version", "installed-files-hashes-pe-versions",
           "ucmansvc-service-image-and-start-type", "x86-com-registration", "x64-com-registration")
 SERVICE_ROOTS = ("System\\ControlSet001\\Services\\", "System\\CurrentControlSet\\Services\\")

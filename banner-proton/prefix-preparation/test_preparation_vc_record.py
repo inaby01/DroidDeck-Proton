@@ -235,6 +235,12 @@ class TemplateOriginalTests(unittest.TestCase):
         self.assertEqual(vc.evaluate(found, {"syswow64": "native", "system32": "absent"}, Invalid("x"), None, None,
                                      original=self.ORIGINAL)["state"], "kept-vc-present")
 
+    def test_an_unknown_release_reason_is_refused(self):
+        # vc.failed only takes the reasons it knows (Fable review 6, L1).
+        with self.assertRaises(Invalid):
+            vc.failed("not-a-known-reason")
+        self.assertTrue(vc.failed("wait-timeout")["retryable"])
+
     def test_a_read_error_of_the_original_can_be_retried(self):
         # Fable code review L1: a read error may pass, a mismatch does not.
         found = self.decide(self.text(), original=PermissionError(13, "denied"))
@@ -272,18 +278,8 @@ class TemplateOriginalTests(unittest.TestCase):
 
     def test_a_rerun_after_the_original_evaluates_again_and_a_release_is_never_judged_so(self):
         decision = self.decide(self.text())
-        history = [{"install_id": "depinstall-" + "1" * 32, "inherited_vc_record": decision}]
-        # Nothing was written: the next run is neither a resume nor a finished release, and decides again.
-        self.assertEqual((vc.unfinished(history), vc.touched(history)), (None, False))
+        # Nothing was written: the next run decides again, the same way.
         self.assertEqual(self.decide(self.text()), decision)
-        keys = {"native-x86": {"values": {"Bld": "a" * 64}, "delete_key": True, "kept": "b" * 64, "restore": {}}}
-        for state in ("releasing", "released", "absent-after-release"):
-            with self.subTest(state):
-                self.assertTrue(vc.touched(history + [{"inherited_vc_record": {"state": state, "values": 1, "keys": keys}}]))
-        self.assertTrue(vc.touched([{"inherited_vc_record": {"state": "failed", "reason": "values-remain",
-                                                             "retryable": True, "keys": keys}}]))
-        self.assertFalse(vc.touched([{}, {"inherited_vc_record": {"state": "not-evaluated"}}]))
-
 
 
 class DecisionTests(unittest.TestCase):
@@ -349,25 +345,6 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(vc.verify(plan, scan(runtimes_only)), "removed-too-much")
         self.assertEqual(vc.verify(plan, scan(kept)), "removed-too-much")
 
-    def test_resume_continues_only_from_a_subset_of_the_original(self):
-        text = block()
-        original = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)["keys"]
-        partly = text.replace('"Installed"=dword:00000001\n', "", 1)
-        decision = vc.resume(scan(partly), NO_MFC, original)
-        self.assertEqual(decision["state"], "release")
-        self.assertNotIn("Installed", decision["keys"]["native-x86"]["values"])
-        runtimes_only = ("[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n"
-                         "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n")
-        self.assertEqual(vc.resume(scan(runtimes_only), NO_MFC, original)["state"], "absent-after-release")
-        # An empty key left behind is not finished (design 4 resume).
-        empty = runtimes_only + "[" + esc(vc.KEYS["native-x86"]) + "] 1\n"
-        self.assertEqual(vc.resume(scan(empty), NO_MFC, original)["keys"], {"native-x86": {
-            "values": {}, "delete_key": True, "kept": original["native-x86"]["kept"], "restore": {}}})
-        self.assertEqual(vc.resume(scan(block(version="v14.24.28127.00")), NO_MFC, original)["reason"],
-                         "investigation-required")
-        self.assertEqual(vc.resume(scan(text), {"syswow64": "native", "system32": "absent"}, original)["state"],
-                         "kept-vc-present")
-
 
 class GuardDetailTests(unittest.TestCase):
     """Each guard on its own (Fable code review M2: a removed check must fail a test)."""
@@ -415,20 +392,6 @@ class GuardDetailTests(unittest.TestCase):
                 self.assertEqual(len(os.listdir("/proc/self/fd")), before)
             (wow / "MFC140.DLL").write_bytes(b"MZ")
             self.assertEqual(vc.mfc140(Path(root))["syswow64"], "other")
-
-    def test_resume_refuses_when_more_than_planned_is_gone_or_changed(self):
-        text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n"Other"="x"\n', 1)
-        original = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)["keys"]
-        parents = ("[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n"
-                   "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n")
-        kept = "[" + esc(vc.KEYS["native-x86"]) + '] 1\n"Other"="x"\n'
-        self.assertEqual(vc.resume(scan(parents + kept), NO_MFC, original)["state"], "absent-after-release")
-        self.assertEqual(vc.resume(scan(parents), NO_MFC, original)["reason"], "investigation-required")  # Kept key gone.
-        self.assertEqual(vc.resume(scan(kept), NO_MFC, original)["reason"], "investigation-required")  # Parents gone.
-        changed = "[" + esc(vc.KEYS["native-x86"]) + '] 1\n"Other"="y"\n'
-        self.assertEqual(vc.resume(scan(parents + changed), NO_MFC, original)["reason"], "investigation-required")
-        linked = parents + kept.replace("] 1\n", "] 1\n#link\n", 1)
-        self.assertEqual(vc.resume(scan(linked), NO_MFC, original)["reason"], "investigation-required")
 
 
 class FinalReviewTests(unittest.TestCase):
@@ -489,25 +452,12 @@ class FinalReviewTests(unittest.TestCase):
         decision = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)
         self.assertEqual((decision["state"], decision["keys"]["native-x86"]["delete_key"]), ("release", False))
 
-    def test_resume_checks_vc_registrations_too(self):
-        original = vc.evaluate(scan(block()), NO_MFC, template(), initial(block()), "a" * 64)["keys"]
-        root = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\"
-        added = block() + f'[{root}{{A}}] 1\n"DisplayName"="Microsoft Visual C++ 2015-2019 Redistributable (x86) - 14.24"\n'
-        self.assertEqual(vc.resume(scan(added), NO_MFC, original)["reason"], "vc-registered-without-mfc140")
-
     def test_verify_looks_at_the_whole_original_plan(self):
         text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n"Other"="x"\n', 1)
         original = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)["keys"]
         parents = ("[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n"
                    "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n")
         self.assertEqual(vc.verify(original, scan(parents)), "removed-too-much")  # The kept key handled earlier is gone.
-
-    def test_a_read_error_before_any_decision_does_not_hide_an_unfinished_release(self):
-        keys = {"native-x86": {"values": {"Version": "a" * 64}, "delete_key": True, "kept": "b" * 64}}
-        releasing = {"install_id": "depinstall-" + "1" * 32, "inherited_vc_record": {"state": "releasing", "keys": keys}}
-        unreadable = {"install_id": "depinstall-" + "2" * 32,
-                      "inherited_vc_record": vc.failed("registry-unreadable:OSError")}
-        self.assertIs(vc.unfinished([releasing, unreadable]), releasing)
 
 
 class RestoreTests(unittest.TestCase):
@@ -542,16 +492,6 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(vc.verify(plan, scan(self.restored() + runtimes("native-x86"))), "values-remain")
         missing = self.restored().replace('"Minor"=dword:0000002a\n', "", 1)
         self.assertEqual(vc.verify(plan, scan(missing)), "values-remain")
-
-    def test_resume_tells_written_back_from_still_droiddecks(self):
-        plan = self.plan()
-        half = self.restored().replace(wine_original("wow-x86"), runtimes("wow-x86"))
-        decision = vc.resume(scan(half), NO_MFC, plan)
-        self.assertEqual((decision["state"], sorted(decision["keys"])), ("release", ["wow-x86"]))
-        self.assertEqual(decision["keys"]["wow-x86"]["restore"]["Version"], ["sz", "14.42.34433.0"])
-        self.assertEqual(vc.resume(scan(self.restored()), NO_MFC, plan)["state"], "absent-after-release")
-        other = self.restored().replace("14.42.34433.0", "14.40.1.0", 1)
-        self.assertEqual(vc.resume(scan(other), NO_MFC, plan)["reason"], "investigation-required")
 
 
 class FifthReviewTests(unittest.TestCase):
@@ -604,16 +544,7 @@ class FifthReviewTests(unittest.TestCase):
             self.assertEqual(found["archive"], {"native-x86": {}})
 
 
-
 class RecordTests(unittest.TestCase):
-    def test_unfinished_is_the_newest_evaluated_release_only(self):
-        keys = {"native-x86": {"values": {"Version": "a" * 64}, "delete_key": True, "kept": "b" * 64}}
-        releasing = {"install_id": "depinstall-" + "1" * 32, "inherited_vc_record": {"state": "releasing", "keys": keys}}
-        winver_only = {"install_id": "depinstall-" + "2" * 32, "inherited_vc_record": {"state": "not-evaluated"}}
-        done = {"install_id": "depinstall-" + "3" * 32, "inherited_vc_record": {"state": "released", "keys": keys}}
-        self.assertIs(vc.unfinished([releasing, winver_only]), releasing)
-        self.assertIsNone(vc.unfinished([releasing, done, winver_only]))
-
     def test_mfc140_kinds(self):
         with tempfile.TemporaryDirectory() as root:
             windows = Path(root) / "pfx/drive_c/windows"

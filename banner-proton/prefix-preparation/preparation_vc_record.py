@@ -58,9 +58,6 @@ UNINSTALL_ROOTS = ("software\\microsoft\\windows\\currentversion\\uninstall",
 # Real VC++ 14.x installations: the 2015-20xx redistributable bundle or its Minimum/Additional runtime MSIs.
 VC14_NAME = re.compile(r"microsoft visual c\+\+ 2015-20\d\d .*redistributable|"
                        r"microsoft visual c\+\+ 20\d\d .*(?:minimum|additional) runtime - 14\.")
-# "template-original": the prefix holds only the template's own values, nothing DroidDeck added (design 14).
-STATES = ("not-evaluated", "releasing", "absent", "absent-after-release", "released", "kept-vc-present",
-          "template-original", "failed")
 # Stops the operator cannot clear by running again (design 4, Fable L4): shown as "stops", skipped by the batch.
 FINAL_REASONS = ("investigation-required", "no-initial-fingerprint", "initial-fingerprint-unreadable", "template-mismatch",
                  "template-changed", "registry-shape", "values-differ", "vc-registered-without-mfc140",
@@ -652,54 +649,6 @@ def evaluate_fresh(scan, mfc, template, original):
     return {"state": "release", "values": count, "version": template["version"], "keys": plan}
 
 
-def resume(scan, mfc, previous):
-    """Continue a release a previous attempt began (design 4 resume). ``previous`` is its record's keys."""
-    if any(kind != "absent" for kind in mfc.values()):
-        return {"state": "kept-vc-present", "values": sum(len(entry["values"]) for entry in scan["keys"].values())}
-    if not scan.get("canonical", True):
-        return failed("investigation-required")
-    # Condition 2 holds for a resume as well (design 4, Codex final M1).
-    if scan["uninstall"]["unreadable"]:
-        return failed("uninstall-unreadable")
-    if scan["uninstall"]["vc14"]:
-        return failed("vc-registered-without-mfc140")
-    if scan["ancestor_links"] or any(entry["occurrences"] > 1 or entry["duplicate"] or entry["link"]
-                                     for entry in scan["keys"].values()):
-        return failed("investigation-required")
-    if not scan["runtimes_present"]["native"] or not scan["runtimes_present"]["wow"]:
-        return failed("investigation-required")  # Something beyond the plan is gone (Fable code review M1).
-    remaining = {}
-    for ident, entry in scan["keys"].items():
-        original = previous.get(ident)
-        if original is not None and not original["delete_key"] and not entry["exists"]:
-            return failed("investigation-required")  # A key that had to stay is gone.
-        if original is None:
-            if entry["values"]:
-                return failed("investigation-required")
-            continue
-        now = {name: value_hash(value) for name, value in entry["values"].items()}
-        restore = original.get("restore", {})
-        done = {name: value_hash(tuple(value)) for name, value in restore.items()}
-        pending = {}
-        for name in set(now) | set(original["values"]):
-            # Each name is either still DroidDeck's (to do) or done: written back, or gone when it is deleted.
-            if now.get(name) == done.get(name):
-                continue  # Written back (also when DroidDeck's value was the same), or deleted.
-            if now.get(name) is not None and now.get(name) == original["values"].get(name):
-                pending[name] = now[name]
-            else:
-                return failed("investigation-required")
-        if entry["exists"] and kept_hash(entry) != original["kept"]:
-            return failed("investigation-required")
-        if pending or (original["delete_key"] and entry["exists"]):
-            remaining[ident] = {"values": pending, "delete_key": original["delete_key"], "kept": original["kept"],
-                                "restore": {name: value for name, value in restore.items() if name in pending}}
-    count = sum(len(item["values"]) for item in remaining.values())
-    if not remaining:
-        return {"state": "absent-after-release", "values": 0}
-    return {"state": "release", "values": count, "keys": remaining}
-
-
 def command(plan):
     """cmd.exe arguments: per key '&&' (stop that key at the first failure), keys joined by '&'."""
     tail = []
@@ -753,35 +702,3 @@ def verify(plan, scan):
         elif not entry["exists"] or kept_hash(entry) != item["kept"]:
             return "removed-too-much"
     return None
-
-
-def unfinished(history):
-    """The newest evaluated release of one initialization when it is unfinished, else None (design 4, Fable M).
-
-    ``history``: the installation records of the same trial_id, oldest first.
-    """
-    evaluated = [record for record in history if record.get("inherited_vc_record", {}).get("state") not in
-                 (None, "not-evaluated") and not _undecided(record["inherited_vc_record"])]
-    if not evaluated:
-        return None
-    last = evaluated[-1]
-    item = last["inherited_vc_record"]
-    if item["state"] == "releasing" or (item["state"] == "failed" and item.get("keys")):
-        return last
-    return None
-
-
-def _undecided(item):
-    """A stop that read nothing reliable (a read error before any decision): it hides no earlier release (Codex final M2)."""
-    return item["state"] == "failed" and item.get("retryable") is True and not item.get("keys") and \
-        (item.get("reason") or "").split(":", 1)[0] in ("registry-unreadable", "template-unreadable")
-
-
-def touched(history):
-    """Whether any record of one initialization began or finished a release (Fable code review L3).
-
-    Such a prefix holds Wine's values because the tool wrote them back, so it is never judged as
-    "only the template's own values".
-    """
-    return any((record.get("inherited_vc_record") or {}).get("state") in ("releasing", "released", "absent-after-release")
-               or (record.get("inherited_vc_record") or {}).get("keys") for record in history)

@@ -297,11 +297,12 @@ def save_selection_result(directory, home, report, protected_roots):
 
 SCRIPT_ENTRIES = ("prepare", "status", "recovery")
 # Every module the scripts run (each one's imports at load time come earlier).
+# preparation_vc_record lives here too but only the preparation Proton uses it (softdenchi_prep.py): not embedded.
 EMBEDDED = ("preparation_common", "preparation_assets", "preparation_vdf", "preparation_softdenchi_recipe",
             "preparation_launch", "preparation_publication", "preparation_binding", "preparation_target",
             "preparation_payload", "preparation_customization", "preparation_installation", "preparation_tool_writer",
             "preparation_slot_manifest", "preparation_slot_removal", "preparation_store", "preparation_static_placement",
-            "preparation_processes", "preparation_dependency_state", "preparation_vc_record",
+            "preparation_processes", "preparation_dependency_state",
             "preparation_prefix_dll_state", "preparation_game_prefix", "preparation_user_sid", "preparation_runtime",
             "preparation_runtime_context", "preparation_slots", "preparation_redo", "preparation_launch_view",
             "preparation_launch_write", "preparation_status", "preparation_batch", "preparation_recovery",

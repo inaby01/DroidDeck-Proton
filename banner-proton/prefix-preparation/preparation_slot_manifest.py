@@ -118,11 +118,6 @@ def state(store, directory, expected=None):
     return "same", record
 
 
-def usable(record):
-    """Whether this tool can verify a slot with ``record`` (same rule versions)."""
-    return record is not None and record["contracts"] == CONTRACTS
-
-
 def save(store, directory, record):
     """Write ``record`` once under the held store lock. Returns the resulting state.
 
