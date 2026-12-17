@@ -115,6 +115,9 @@ def earlier(ctx):
             head = "前回の続き [ID " + item["app_id"] + "]: "
             if item.get("outcome") == "done":
                 print(head + "終わらせました。", file=output)
+            elif item.get("outcome") == "waiting" and item.get("reason") == write.NEEDS_2_0_2:
+                print(head + "ツール 2.0.2 で始めたやり直しです。この版では続けません。2.0.2 の prepare.sh を開くと続きを行います"
+                      "（この版が記録を書いたあとは、2.0.2 では続けられません）。", file=output)
             elif item.get("outcome") == "waiting":
                 print(head + "まだ続けられません（" + _text(str(item.get("reason"))) + "）。もう一度開くと続きを行います。",
                       file=output)
@@ -306,7 +309,7 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         question = "置いて、準備を頼みますか？" if placing and requests else "置きますか？" if placing else "同意して、準備を頼みますか？"
         if not confirm(ctx.stream, output, question):
             report["status"] = "cancelled"
-            print("取り消しました。何も変更していません。", file=output)
+            print("取り消しました。置くこと・頼むことはしていません。", file=output)
             return save(ctx, report, protected)
         selection._private_report_directory(ctx.home, protected)
         if placing:

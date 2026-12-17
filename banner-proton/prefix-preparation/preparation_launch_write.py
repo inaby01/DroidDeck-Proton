@@ -32,6 +32,8 @@ from preparation_common import VERSION, Invalid, folder_pin, require, safe_path
 JOURNAL_SCHEMA = 2
 REDOS = "redos"
 RETIRED_PLACE = "launch-place"
+# The reason a redo 2.0.2 began for a game 1.x prepared waits for 2.0.2 (2.0.3 does not read 1.x's records).
+NEEDS_2_0_2 = "needs-2.0.2"
 # What step 2 moves out of the place (the preparation Proton writes them; design 5.1).
 PLACE_HISTORY = (launch.RESULT, launch.ATTEMPTS, launch.STOPPED) + launch.LOGS
 RESERVE = 64 * 1024 * 1024
@@ -683,7 +685,12 @@ def _continue(ctx, store, name, games):
             if not record["stages"].get("old_request") and record["confirmed"]["old_request"] != now["old_request"]:
                 changed.append("old_request")
             operation = record["operation"]
-            eligible, _reason = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
+            eligible, reason = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
+            if operation == "redo" and reason == "softdenchi-in-unprepared-prefix":
+                # A redo 2.0.2 confirmed for a game 1.x prepared (its old records exempted it then), stopped before
+                # anything moved: 2.0.3 neither closes it nor writes, so the store stays 2.0.2's and 2.0.2 can go on
+                # with it (Codex review of 2.0.3, medium 1).
+                return {"outcome": "waiting", "reason": NEEDS_2_0_2}
             if operation == "redo" and record.get("strong") is not None and \
                     view_of.redo_target(again)["strong"] != record["strong"]:
                 changed.append("strong")

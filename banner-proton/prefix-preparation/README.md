@@ -12,9 +12,10 @@ launch of the game, in the dedicated preparation Proton (`SoftDenchi-Prep-Proton
 - removes a prefix to prepare it again, withdraws a request, and removes unused preparation Protons.
 
 It never writes DroidDeck's settings (`config.vdf`, `games.json`, `state.json`): the assignment is
-made on DroidDeck's screen. Everything is read-only until the operator confirms what was listed. An
-interrupted run of this tool is continued, and a request place it made and left right away is
-removed, the next time `prepare.sh` or `recovery.sh` 2 or 4 opens.
+made on DroidDeck's screen. Placing and requesting wait for the operator to confirm what was listed.
+Before the list, on opening `prepare.sh` or `recovery.sh` 2 or 4, an interrupted run of this tool is
+continued, a request place it made and left right away is removed, and what runs that are over moved to
+`retired/` is removed (2.0.3); these do not wait for a confirmation.
 
 Current version: 2.0.3 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its

@@ -602,6 +602,25 @@ class OldRecordsTests(LaunchFixture):
         self.assertTrue((self.place() / "request.json").exists())
         self.assertEqual(self.row()["state"], "will-prepare")
 
+    def test_a_redo_begun_before_softdenchi_was_seen_waits_without_writing(self):
+        # Codex review of 2.0.3, medium 1: a run 2.0.2 confirmed for a game 1.x prepared (now refused) is neither
+        # closed nor written; 2.0.2 goes on with it. Here 2.0.3 begins it and SoftDenchi appears before it goes on.
+        with patch.object(write, "_carry", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                       input_stream=io.StringIO("2\n1\ny\n"), output_stream=io.StringIO(),
+                                       environment=self.environment, steam=self.steam, settings=self.settings,
+                                       home=self.home, entry="recovery")
+        (self.compatdata() / "pfx/drive_c/Program Files (x86)/SoftDenchi").mkdir(parents=True)
+        journal = self.home / ".local/state/droiddeck-prefix-preparation/tool-store/redos"
+        before = {path.name: path.read_bytes() for path in journal.iterdir()}
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual((report["earlier"]["continued"][0]["outcome"], report["earlier"]["continued"][0]["reason"]),
+                         ("waiting", write.NEEDS_2_0_2), output)
+        self.assertIn("2.0.2 の prepare.sh を開くと続きを行います", output)
+        self.assertEqual(before, {path.name: path.read_bytes() for path in journal.iterdir()})
+        self.assertTrue(self.place().exists())
+        self.assertTrue(self.compatdata().exists())
+
     def test_a_redo_leaves_the_old_records(self):
         _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertEqual(report["status"], "done", report)

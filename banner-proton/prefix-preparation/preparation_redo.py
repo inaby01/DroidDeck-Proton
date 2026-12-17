@@ -23,7 +23,6 @@ from preparation_common import (
     same_folder,
 )
 
-MODE = "game-redo-result"
 REDOS = "redos"
 BINDINGS = "bindings"
 IDENTITIES = "game-identities"
