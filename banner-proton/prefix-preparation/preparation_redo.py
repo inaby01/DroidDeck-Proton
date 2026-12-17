@@ -270,8 +270,8 @@ def remove_leftovers(ctx):
     """Prefixes an earlier redo renamed out of view but did not remove (power loss, a failure, a game still
     running, an incomplete removal). Only the hidden folder named after a ``redos`` record's ID is removed,
     under that game's lock, when no game or Wine of that prefix runs and no registered game lies inside. A
-    store only an earlier version wrote needs ``confirmed`` (the operator's answer to the upgrade notice).
-    Returns (removed, remaining) names."""
+    store an earlier version wrote last is skipped (``shut_out``): removing would shut that version out without
+    a confirmation. Returns (removed, remaining) names."""
     import preparation_selection as selection
     from preparation_processes import ProcessStopCheck
     from preparation_store import PrivateStore, shut_out
