@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import runpy
-import stat
 import subprocess
 import sys
 import unittest
@@ -51,9 +50,6 @@ class StorageTests(unittest.TestCase):
     def store(self, create=True):
         return storage.PrivateStore(self.store_root, create=create)
 
-    def cache(self, store):
-        return store.cache_asset(self.spec, self.source_root)
-
     def test_missing_asset_and_unreviewed_origin_terms_hash_remain_blocked(self):
         self.source.unlink()
         spec = {**self.spec, "source_kind": "unknown", "provenance_status": "unconfirmed",
@@ -89,94 +85,6 @@ class StorageTests(unittest.TestCase):
             document = {"schema_version": 1, "assets": [{**self.spec, **changes}]}
             self.assertIn(expected, assets.inspect_assets(document, self.source_root)[0]["blockers"])
 
-    def test_created_cache_is_private_independent_and_revalidated_before_reuse(self):
-        with self.store() as store, store.locked(self.key):
-            self.assertEqual(self.cache(store)["action"], "created")
-            before = self.snapshot()
-            self.assertEqual(self.cache(store)["action"], "reused")
-            self.assertEqual(before, self.snapshot())
-            self.assertEqual(store.verify_asset(self.spec)["sha256"], self.spec["expected_sha256"])
-        payload = self.store_root / "assets/example-runtime-r1/payload.bin"
-        self.assertNotEqual(payload.stat().st_ino, self.source.stat().st_ino)
-        self.assertEqual(payload.stat().st_nlink, 1)
-        for path in (self.store_root, *self.store_root.rglob("*")):
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700 if path.is_dir() else 0o600)
-        self.source.write_bytes(b"source replaced after pinning")
-        with self.store(False) as store:
-            self.assertEqual(store.verify_asset(self.spec)["sha256"], self.spec["expected_sha256"])
-
-    def test_asset_folder_timestamps_alone_do_not_stop_caching_and_the_private_copy_stays_strict(self):
-        # The private copy keeps the strict read; only the prepare.sh folder is loose.
-        with self.store() as store, store.locked(self.key), \
-                patch.object(storage, "regular_open", side_effect=FOLDER["touching_open"](self.source)), \
-                self.assertRaisesRegex(storage.Invalid, r"input changed during read \(mtime_ns"):
-            self.cache(store)
-        for leftover in sorted((self.store_root / "assets").rglob("*"), reverse=True):
-            leftover.unlink() if leftover.is_file() else leftover.rmdir()
-        with self.store() as store, store.locked(self.key), \
-                patch.object(storage, "regular_open", side_effect=FOLDER["touching_open"](self.source)):
-            self.assertEqual(store.cache_asset(self.spec, self.source_root, timestamps=False)["action"], "created")
-        names = sorted(path.name for path in (self.store_root / "assets").rglob("*"))
-        self.assertEqual(names, ["example-runtime-r1", "payload.bin", "receipt.json"])
-        payload = self.store_root / "assets/example-runtime-r1/payload.bin"
-        real = storage.measure_stream
-        with self.store(False) as store, \
-                patch.object(storage, "measure_stream", lambda stream, *args, **kwargs: real(FOLDER["Touching"](stream, payload), *args, **kwargs)), \
-                self.assertRaisesRegex(storage.Invalid, r"input changed during read \(mtime_ns"):
-            store.verify_asset(self.spec)
-
-    def test_modified_cache_and_metadata_are_not_overwritten(self):
-        with self.store() as store, store.locked(self.key):
-            self.cache(store)
-            with self.assertRaises(Invalid):
-                store.cache_asset({**self.spec, "version": "changed-same-revision"}, self.source_root)
-            payload = self.store_root / "assets/example-runtime-r1/payload.bin"
-            payload.write_bytes(self.data + b"tampered")
-            before = payload.read_bytes()
-            with self.assertRaises(Invalid):
-                self.cache(store)
-            self.assertEqual(payload.read_bytes(), before)
-            with self.assertRaises(Invalid):
-                store.verify_asset(self.spec)
-
-    def test_copy_failure_remains_visible_and_cannot_be_reused(self):
-        with self.store() as store, store.locked(self.key):
-            with patch.object(storage, "measure_stream", side_effect=OSError("synthetic disk failure")), self.assertRaises(OSError):
-                self.cache(store)
-            folder = self.store_root / "assets/example-runtime-r1"
-            self.assertFalse((folder / "receipt.json").exists())
-            with self.assertRaises((Invalid, OSError)):
-                store.verify_asset(self.spec)
-            with self.assertRaises(Invalid):
-                self.cache(store)
-            self.assertTrue(folder.exists())
-
-    def test_midcopy_source_change_does_not_commit_a_receipt(self):
-        original = storage.measure_stream
-        test = self
-
-        class MutatingWriter:
-            def __init__(self, destination):
-                self.destination = destination
-                self.changed = False
-
-            def write(self, value):
-                self.destination.write(value)
-                if not self.changed:
-                    self.changed = True
-                    with test.source.open("ab") as stream:
-                        stream.write(b"changed-during-copy")
-
-        def changed(stream, limit, kind, destination=None, timestamps=True):
-            # A size change is detected even though the asset-folder read does not compare timestamps.
-            return original(stream, limit, kind, MutatingWriter(destination) if destination is not None else None,
-                            timestamps=timestamps)
-
-        with self.store() as store, store.locked(self.key), patch.object(storage, "measure_stream", side_effect=changed):
-            with self.assertRaises(Invalid):
-                self.cache(store)
-            self.assertFalse((self.store_root / "assets/example-runtime-r1/receipt.json").exists())
-
     def test_continuously_growing_source_is_rejected_at_initial_length(self):
         writes = []
         original = assets.measure_stream
@@ -194,18 +102,6 @@ class StorageTests(unittest.TestCase):
         with assets.regular_open(self.source, assets.INPUT_LIMITS["pe"]) as source, self.assertRaises(Invalid):
             original(source, assets.INPUT_LIMITS["pe"], "pe", GrowingWriter())
         self.assertEqual(len(writes), 1)
-
-    def test_opaque_input_is_only_hashed_not_extracted(self):
-        data = b"not an executable or archive"
-        self.source.write_bytes(data)
-        spec = {**self.spec, "format": "opaque", "pe_machine": None, "expected_size": len(data),
-                "expected_sha256": hashlib.sha256(data).hexdigest()}
-        with self.store() as store, store.locked(self.key):
-            store.cache_asset(spec, self.source_root)
-            self.assertIsNone(store.verify_asset(spec)["pe_machine"])
-            self.assertEqual(sorted((self.store_root / "assets/example-runtime-r1").iterdir()),
-                             [self.store_root / "assets/example-runtime-r1/payload.bin",
-                              self.store_root / "assets/example-runtime-r1/receipt.json"])
 
     def test_untrusted_external_limit_cannot_raise_trusted_ceiling(self):
         with patch.dict(assets.INPUT_LIMITS, {"pe": 128}), self.assertRaises(Invalid):
@@ -239,30 +135,10 @@ class StorageTests(unittest.TestCase):
         outside = self.root / "outside"
         outside.mkdir()
         with self.store() as store, store.locked(self.key):
-            (self.store_root / "assets").symlink_to(outside, target_is_directory=True)
-            with self.assertRaises(OSError):
-                self.cache(store)
+            (self.store_root / "runs").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises((OSError, Invalid)):
+                store.write_record("runs", "a.json", {"value": 1})
         self.assertEqual(list(outside.iterdir()), [])
-
-    def test_managed_payload_permissions_links_and_receipt_schema_are_checked(self):
-        with self.store() as store, store.locked(self.key):
-            self.cache(store)
-            payload = self.store_root / "assets/example-runtime-r1/payload.bin"
-            payload.chmod(0o644)
-            with self.assertRaises(Invalid):
-                store.verify_asset(self.spec)
-            payload.chmod(0o600)
-            link = self.root / "extra-link"
-            os.link(payload, link)
-            with self.assertRaises(Invalid):
-                store.verify_asset(self.spec)
-            link.unlink()
-            receipt = payload.with_name("receipt.json")
-            value = json.loads(receipt.read_text())
-            value["schema_version"] = 99
-            receipt.write_text(json.dumps(value))
-            with self.assertRaises(Invalid):
-                store.verify_asset(self.spec)
 
     def test_lock_order_contention_and_release_across_processes(self):
         script_dir = str(Path(__file__).resolve().parent)
@@ -295,13 +171,13 @@ except Invalid:
     def test_mutations_require_locks_and_root_identity(self):
         with self.store() as store:
             with self.assertRaises(Invalid):
-                self.cache(store)
+                store.write_record("runs", "a.json", {"value": 1})
             with store.locked(self.key):
                 renamed = self.store_root.with_name("old-store")
                 self.store_root.rename(renamed)
                 self.store_root.mkdir(mode=0o700)
                 with self.assertRaises(Invalid):
-                    self.cache(store)
+                    store.write_record("runs", "a.json", {"value": 1})
                 self.assertEqual(list(self.store_root.iterdir()), [])
 
     def test_replaced_lock_file_stops_all_mutations(self):
@@ -310,8 +186,8 @@ except Invalid:
             path.unlink()
             path.touch(mode=0o600)
             with self.assertRaises(Invalid):
-                self.cache(store)
-            self.assertFalse((self.store_root / "assets").exists())
+                store.write_record("runs", "a.json", {"value": 1})
+            self.assertFalse((self.store_root / "runs").exists())
 
     def test_global_lock_blocks_other_target_too(self):
         with self.store() as first, self.store(False) as second, first.locked(self.key), self.assertRaises(Invalid), second.locked("0" * 64):
@@ -321,11 +197,11 @@ except Invalid:
         with self.store() as store, store.locked(self.key):
             with self.assertRaises(Invalid):
                 store.write_record("runs", "large.json", {"data": ["x" * 4096] * 300})
-            with store.directory(("assets",), create=True) as fd:
+            with store.directory(("runs",), create=True) as fd:
                 for name in ("slot-a", "slot-b", "slot-c"):
                     os.mkdir(name, mode=0o700, dir_fd=fd)
             with patch.object(storage, "MAX_OBJECTS", 2), self.assertRaises(Invalid):
-                self.cache(store)
+                store.write_record("runs", "a.json", {"value": 1})
 
 class MarkerTests(unittest.TestCase):
     """The writer marker (design: lifecycle 9): 1.0.x requires the old marker exactly."""
@@ -335,7 +211,6 @@ class MarkerTests(unittest.TestCase):
 
     write_json = StorageTests.write_json
     store = StorageTests.store
-    cache = StorageTests.cache
 
     def marker(self):
         return json.loads((self.store_root / "store.json").read_bytes())
@@ -371,7 +246,6 @@ class MarkerTests(unittest.TestCase):
             "record": lambda store: store.write_record("runs", "a.json", {"value": 1}),
             "large": lambda store: store.write_new_large("runs", "b.json", {"value": 1}, 4096),
             "retire": lambda store: store.retire_record("runs", "old.json", "redo-1"),
-            "asset": lambda store: store.cache_asset(self.spec, self.source_root),
         }
         for label, operation in operations.items():
             with self.subTest(label=label):
@@ -389,7 +263,6 @@ class MarkerTests(unittest.TestCase):
             store.write_record("runs", "gone.json", {"value": 2})
             store.retire_record("runs", "gone.json", "redo-1")
             store.write_record("runs", "gone.json", {"value": 3})
-            self.cache(store)
         marker = self.store_root / "store.json"
         marker.write_text(json.dumps(storage.MARKER))
         before = marker.read_bytes()
@@ -400,23 +273,12 @@ class MarkerTests(unittest.TestCase):
             "existing large": (FileExistsError, lambda store: store.write_new_large("runs", "a.json", {"value": 9}, 4096)),
             "retire missing": (Invalid, lambda store: store.retire_record("runs", "none.json", "redo-1")),
             "retire twice": (Invalid, lambda store: store.retire_record("runs", "gone.json", "redo-1")),
-            "asset without source": (OSError, lambda store: store.cache_asset(
-                {**self.spec, "revision": 2}, self.root / "no-sources")),
         }
         for label, (error, operation) in refused.items():
             with self.subTest(label=label):
                 with self.store() as store, store.locked(self.key), self.assertRaises((error, Invalid, OSError)):
                     operation(store)
                 self.assertEqual(marker.read_bytes(), before)
-        with self.store() as store, store.locked(self.key):
-            self.assertEqual(self.cache(store)["action"], "reused")
-        self.assertEqual(marker.read_bytes(), before)
-        # The source is opened before the first write.
-        with self.store() as store, store.locked(self.key), \
-                patch.object(storage, "regular_open", side_effect=OSError(5, "unreadable source")), \
-                self.assertRaisesRegex(OSError, "unreadable source"):
-            store.cache_asset({**self.spec, "revision": 3}, self.source_root)
-        self.assertEqual(marker.read_bytes(), before)
         self.assertFalse((self.store_root / "other").exists())
 
     def test_a_newer_store_gets_no_lock_files(self):

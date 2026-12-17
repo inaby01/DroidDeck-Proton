@@ -1,4 +1,4 @@
-"""Private, bounded cache and journal primitives. Never writes a game or prefix."""
+"""Private, bounded record and journal primitives. Never writes a game or prefix."""
 
 import contextlib
 import errno
@@ -12,23 +12,14 @@ import secrets
 import stat
 
 from preparation_assets import (
-    INPUT_LIMITS,
-    asset_blockers,
-    digest_json,
-    measure_stream,
     sha256,
-    source_path,
-    validate_manifest,
 )
 from preparation_common import (
     MAX_JSON,
     VERSION,
     Invalid,
     bounded,
-    fields,
-    identifier,
     pairs,
-    regular_open,
     require,
     safe_path,
 )
@@ -452,68 +443,3 @@ class PrivateStore:
         with self.directory((directory,)) as fd:
             raw = self._read(fd, name)
         return decode(raw), hashlib.sha256(raw).hexdigest()
-
-    @staticmethod
-    def cache_name(spec):
-        return identifier(spec["asset_id"]) + "-r" + str(spec["revision"])
-
-    def verify_asset(self, spec):
-        validate_manifest({"schema_version": 1, "assets": [spec]})
-        with self.directory(("assets", self.cache_name(spec))) as fd:
-            receipt = decode(self._read(fd, "receipt.json"))
-            fields(receipt, ("schema_version", "tool_version", "spec", "spec_digest", "measured"))
-            require(type(receipt["schema_version"]) is int and receipt["schema_version"] == 1, "unknown cache schema")
-            validate_manifest({"schema_version": 1, "assets": [receipt["spec"]]})
-            require(receipt["spec"] == spec and receipt["spec_digest"] == digest_json(spec), "same asset revision has different metadata")
-            with self._existing(fd, "payload.bin", INPUT_LIMITS[spec["format"]]) as stream:
-                measured = measure_stream(stream, INPUT_LIMITS[spec["format"]], spec["format"])
-            require(measured == receipt["measured"] and not asset_blockers(spec, measured), "cached asset modified or blocked")
-        return measured
-
-    def cache_asset(self, spec, source_root, timestamps=True):
-        """Copy a declared asset into the private cache. ``timestamps=False`` is only for the
-        operator's asset folder (the folder of prepare.sh); other callers keep the strict read."""
-        self._guard()
-        validate_manifest({"schema_version": 1, "assets": [spec]})
-        require(not asset_blockers(spec, {"sha256": spec["expected_sha256"], "size": spec["expected_size"],
-                                          "pe_machine": spec["pe_machine"]}), "asset evidence incomplete")
-        path = source_path(source_root, spec)
-        name = self.cache_name(spec)
-        try:
-            with self.directory(("assets",)) as parent:
-                cached = name in self._names(parent)
-        except FileNotFoundError:
-            cached = False
-        if cached:
-            # Missing receipt, incompatible metadata or modified bytes fail; never overwrite. Nothing is written.
-            return {"action": "reused", "measured": self.verify_asset(spec)}
-        # Open and validate the source before the first write and a new incomplete cache slot.
-        with regular_open(path, INPUT_LIMITS[spec["format"]]) as source:
-            self._claim()
-            with self.directory(("assets",), create=True) as parent:
-                self._capacity(parent)
-                os.mkdir(name, mode=0o700, dir_fd=parent)
-                os.fsync(parent)
-                with self.directory(("assets", name)) as fd:
-                    with self._new(fd, "payload.bin") as destination:
-                        # From the operator's asset folder its timestamps are not compared; the copy is
-                        # hashed here and the private copy is measured again strictly below.
-                        measured = measure_stream(source, INPUT_LIMITS[spec["format"]], spec["format"], destination,
-                                                  timestamps=timestamps)
-                        destination.flush()
-                        os.fsync(destination.fileno())
-                    require(not asset_blockers(spec, measured), "copied bytes do not match expected asset")
-                    with self._existing(fd, "payload.bin", INPUT_LIMITS[spec["format"]]) as stream:
-                        require(measure_stream(stream, INPUT_LIMITS[spec["format"]], spec["format"]) == measured,
-                                "cached copy changed")
-                    receipt = {"schema_version": 1, "tool_version": VERSION, "spec": spec,
-                               "spec_digest": digest_json(spec), "measured": measured}
-                    # A receipt is the commit marker; failures before it remain explicitly incomplete.
-                    self._guard()
-                    with self._new(fd, "receipt.json") as stream:
-                        stream.write(encode(receipt))
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.fsync(fd)
-        self.verify_asset(spec)
-        return {"action": "created", "measured": measured}
