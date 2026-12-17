@@ -21,9 +21,7 @@ FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 SLOT_PREFIX = "SoftDenchi-Prep-Proton "
 TOOL_PREFIX = "SoftDenchi-Prep-Proton-"
 PAYLOAD_PREFIX = "DroidDeck-Proton "
-# The tool's records about a game (design 7.5): written by 1.x (read only now) and by this version.
-LEGACY = ("game-prefixes", "dependency-installs", "prefix-dlls", "installer-logs", "binding-notes", "bindings",
-          "game-identities")
+# The tool's record about a game (design 7.5). 1.x's records are no longer read (2.0.3).
 LAUNCH_REQUESTS = "launch-requests"
 # The private work folder of 1.x (one per game ID), kept by a redo under another name.
 WORK_ROOT = ".local/share/droiddeck-preparation-work"
@@ -388,32 +386,6 @@ def _request(place_fd, compatdata):
 
 # ---- the tool's records ----------------------------------------------------------------------------
 
-def records_of(store, directory, key):
-    """Names of the records of ``key`` in one private directory, and the unreadable count. Acceptance records
-    (game-identities) are chosen by their file name and never read."""
-    try:
-        with store.directory((directory,)) as fd:
-            listing = sorted(store._names(fd))
-    except FileNotFoundError:
-        return [], 0
-    names, unreadable = [], 0
-    for name in listing:
-        if name.startswith("tmp-") or not name.endswith(".json"):
-            continue
-        if directory == "game-identities":
-            if name.startswith(key + "-"):
-                names.append(name)
-            continue
-        try:
-            record, _ = store.read_record(directory, name)
-        except FAILURES:
-            unreadable += 1
-            continue
-        if type(record) is dict and record.get("app_id") == key:
-            names.append(name)
-    return names, unreadable
-
-
 def launch_record(store, key):
     """This version's record of what was requested for ``key`` (launch-requests/<ID>.json), or None."""
     try:
@@ -425,36 +397,15 @@ def launch_record(store, key):
     return record if type(record) is dict and record.get("app_id") == key else {"unreadable": True}
 
 
-def legacy_profile(store, key):
-    """The profile ID the tool's 1.x initialization record of ``key`` names (the six games), or None."""
-    names, _ = records_of(store, "game-prefixes", key)
-    found = set()
-    for name in names:
-        try:
-            record, _ = store.read_record("game-prefixes", name)
-            profile = record.get("profile") if type(record) is dict else None
-            if type(profile) is dict and type(profile.get("profile_id")) is str:
-                found.add(profile["profile_id"])
-        except FAILURES:
-            continue
-    return next(iter(found)) if len(found) == 1 else None
-
-
 def store_view(management, key):
-    """{"legacy": {directory: count}, "unreadable": n, "launch": record | None, "legacy_profile": id | None,
-    "unfinished": bool (a journal of this ID is still running)}; all empty without a store."""
+    """{"launch": record | None, "unfinished": bool (a journal of this ID is still running)}; empty without a
+    store."""
     from preparation_store import PrivateStore
-    view = {"legacy": {}, "unreadable": 0, "launch": None, "legacy_profile": None, "unfinished": False}
+    view = {"launch": None, "unfinished": False}
     if not os.path.lexists(management):
         return view
     with PrivateStore(management) as store:
-        for directory in LEGACY:
-            names, unreadable = records_of(store, directory, key)
-            view["unreadable"] += unreadable
-            if names:
-                view["legacy"][directory] = len(names)
         view["launch"] = launch_record(store, key)
-        view["legacy_profile"] = legacy_profile(store, key)
         from preparation_redo import unfinished_redo
         view["unfinished"] = unfinished_redo(store, key)
     return view
@@ -480,10 +431,6 @@ def observe(ctx, key, title, settings_view, bundle, stores=None):
         launch.result_of(result["data"], view["mark_id"]) == "done")
     view["traces"] = runtime_traces(compat, result) if view["mark_state"] == "preparing" else []
     return view
-
-
-def has_legacy(view):
-    return bool(view["store"]["legacy"])
 
 
 def result_state(view, request_id):
@@ -592,23 +539,22 @@ def redo_target(view, management_unreadable=False):
         return refused("prefix-unreadable")
     if store["unfinished"]:
         return refused("redo-unfinished")
-    if store["unreadable"] or management_unreadable or (store["launch"] or {}).get("unreadable"):
+    if management_unreadable or (store["launch"] or {}).get("unreadable"):
         return refused("records-unreadable")
     if view["place"]["kind"] in ("unsafe", "other", "unknown"):
         return refused("place-unsafe")
     if view.get("inside"):
         return refused("registered-game-inside")
     mark = view["mark_state"]
-    legacy = has_legacy(view)
-    if compat["folder"] == "dir" and mark == "absent" and not legacy:
+    if compat["folder"] == "dir" and mark == "absent":
         found["softdenchi"] = softdenchi_found(compat["path"])
         if found["softdenchi"] is None:
             return refused("prefix-unreadable")
         if found["softdenchi"]:
             return refused("softdenchi-in-unprepared-prefix")
-    found["strong"] = (mark in ("done", "unreadable") or view["prepared"] or legacy or
+    found["strong"] = (mark in ("done", "unreadable") or view["prepared"] or
                        (mark == "preparing" and bool(view["traces"])) or
-                       ((mark != "absent" or legacy) and pfx_abnormal(view)))
+                       (mark != "absent" and pfx_abnormal(view)))
     found["eligible"] = True
     return found
 

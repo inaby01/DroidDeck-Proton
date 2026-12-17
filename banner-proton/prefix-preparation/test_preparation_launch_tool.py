@@ -485,8 +485,9 @@ class PreparedTests(LaunchFixture):
         self.assertEqual(hidden, [])
 
 
-class SixGamesTests(LaunchFixture):
-    """A game 1.x prepared under proot: a prefix with the SID value, the tool's old records, no mark, no place."""
+class OldRecordsTests(LaunchFixture):
+    """A game 1.x prepared under proot: a prefix with the SID value, the tool's old records, no mark, no place.
+    Since 2.0.3 the old records are not read: the game is an unmarked prefix like any other."""
 
     def setUp(self):
         super().setUp()
@@ -513,19 +514,24 @@ class SixGamesTests(LaunchFixture):
     def test_a_prefix_the_sid_step_would_stop_says_so_in_its_state(self):
         (self.compatdata() / "pfx/.softdenchi-user-sid").unlink()
         _, report, output = self.script("status")
-        self.assertIn("状態: 依存が検証済みでない（SIDの段で止まる見込み）", output)
+        self.assertIn("状態: ツールの準備を通っていないprefix（SIDの段で止まる見込み）", output)
         self.assertTrue(report["games"][0]["sid_stop_expected"])
 
-    def test_its_row_reads_the_old_profile(self):
+    def test_its_old_records_are_not_read(self):
         row = self.row()
-        self.assertEqual(row["state"], "not-verified")
+        self.assertEqual(row["state"], "untouched")
         found = self.view()
-        self.assertEqual(found["store"]["legacy_profile"], "softdenchi-mfc42")
-        self.assertTrue(view_of.redo_target(found)["strong"])
+        self.assertEqual(sorted(found["store"]), ["launch", "unfinished"])
+        self.assertFalse(view_of.redo_target(found)["strong"])
+
+    def test_with_softdenchi_in_its_prefix_it_is_not_redone(self):
+        (self.compatdata() / "pfx/drive_c/Program Files (x86)/SoftDenchi").mkdir(parents=True)
+        found = self.view()
+        self.assertEqual(view_of.redo_target(found)["reason"], "softdenchi-in-unprepared-prefix")
 
     def test_a_redo_stopped_before_the_prefix_moved_leaves_no_place(self):
         with patch.object(write, "_stopped_view", side_effect=[True, False]):
-            _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+            _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertEqual(report["redo"]["reason"], "game-or-wine-running")
         self.assertTrue(report["redo"]["place_removed"])
         self.assertFalse(self.place().exists())
@@ -538,7 +544,7 @@ class SixGamesTests(LaunchFixture):
             self.map({KEY: "proton_experimental"})
             return original(*args)
         with patch.object(write, "_again", changed):
-            _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+            _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertEqual((report["redo"]["reason"], report["redo"]["changed"]), ("changed-since-confirmation", ["assignment"]))
         self.assertEqual(self.before, self.tree(self.compatdata()))
         self.assertFalse(self.place().exists())
@@ -546,7 +552,7 @@ class SixGamesTests(LaunchFixture):
     def test_a_redo_stopped_right_after_the_rename_goes_on(self):
         with patch.object(redo, "_fsync_directory", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
-                                       input_stream=io.StringIO("2\n1\ny\n" + KEY + "\n"), output_stream=io.StringIO(),
+                                       input_stream=io.StringIO("2\n1\ny\ny\n"), output_stream=io.StringIO(),
                                        environment=self.environment, steam=self.steam, settings=self.settings,
                                        home=self.home, entry="recovery")
         self.assertFalse(self.compatdata().exists())
@@ -555,14 +561,13 @@ class SixGamesTests(LaunchFixture):
         self.assertTrue((self.place() / "request.json").exists())
         self.assertEqual(self.row()["state"], "will-prepare")
 
-    def test_a_redo_retires_the_old_records(self):
-        _, report, _ = self.script("recovery", "2\n1\ny\n" + KEY + "\n")
+    def test_a_redo_leaves_the_old_records(self):
+        _, report, _ = self.script("recovery", "2\n1\ny\ny\n")
         self.assertEqual(report["status"], "done", report)
         self.assertFalse(self.compatdata().exists())
         store_root = self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
-        self.assertEqual(sorted(path.name for path in (store_root / "retired").iterdir() if path.is_dir())[:1],
-                         [report["redo"]["redo_id"]])
-        self.assertFalse(list((store_root / "game-prefixes").glob("*.json")))
+        self.assertFalse((store_root / "retired" / report["redo"]["redo_id"] / "game-prefixes").exists())
+        self.assertTrue(list((store_root / "game-prefixes").glob("*.json")))
         self.assertTrue((self.place() / "request.json").exists())
 
 

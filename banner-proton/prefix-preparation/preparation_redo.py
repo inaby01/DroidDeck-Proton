@@ -5,8 +5,8 @@ A run renames the game's compatdata folder to a hidden name first, so DroidDeck 
 moves the tool's records of that ID to the private ``retired`` folder (never deleted) and then
 removes the hidden folder without following links. What a run is going to move is recorded before it
 moves anything (``targets``), so that an interrupted one goes on the next time the tool opens. The runs
-of this version (schema 2: requests, redos, withdrawals) are carried by preparation_launch_write; the
-schema 1 records of 1.x are still continued here.
+of this version (schema 2: requests, redos, withdrawals) are carried by preparation_launch_write. An
+unfinished schema 1 record of 1.x is no longer continued (2.0.3); it still makes its game wait.
 """
 
 import hashlib
@@ -39,34 +39,6 @@ FINISHED_PREFIX = ("removed", "absent", "kept")
 
 def _compatdata(ctx):
     return safe_path(ctx.steam / "steamapps/compatdata", ctx.steam)
-
-
-def _records_of(store, directory, key):
-    """Names of the records of ``key`` in one private directory, and the unreadable count.
-
-    Acceptance records of a game are chosen by their file name and never interpreted, so a
-    broken one is retired with the game and one of another game does not matter (7.2)."""
-    try:
-        with store.directory((directory,)) as fd:
-            listing = sorted(store._names(fd))
-    except FileNotFoundError:
-        return [], 0
-    names, unreadable = [], 0
-    for name in listing:
-        if name.startswith("tmp-") or not name.endswith(".json"):
-            continue
-        if directory == IDENTITIES:
-            if name.startswith(key + "-"):
-                names.append(name)
-            continue
-        try:
-            record, _ = store.read_record(directory, name)
-        except FAILURES:
-            unreadable += 1
-            continue
-        if type(record) is dict and record.get("app_id") == key:
-            names.append(name)
-    return names, unreadable
 
 
 def _redo_records(store):
@@ -103,16 +75,6 @@ def _leftover_pending(record, parent):
     """A finished (or earlier version's) redo whose hidden prefix folder is still to be removed."""
     return not _unfinished(record) and record.get("status") != "stopped" and \
         record.get("prefix") not in FINISHED_PREFIX and os.path.lexists(parent / _moving_name(record["redo_id"]))
-
-
-def _prefix_gone(record, parent):
-    """Whether a redo whose records moved left nothing of the old prefix: recorded as such, or the
-    hidden folder is no longer there (removed right before the record could be saved)."""
-    if record.get("records") != "retired":
-        return False
-    return record.get("prefix") in FINISHED_PREFIX or \
-        (record.get("prefix") in ("moved", "in-use", "removal-incomplete") and
-         not os.path.lexists(parent / _moving_name(record["redo_id"])))
 
 
 def unfinished_redo(store, key):
@@ -303,61 +265,6 @@ def _carry_out(ctx, store, record, digest, states):
     digest[0] = store.write_record(REDOS, name, record, digest[0])
     _remove_prefix(ctx, record)
     record["status"] = "done" if record["prefix"] in ("removed", "absent") and not skipped else "partial"
-
-
-def continue_redo(ctx, store, name):
-    """Continue one unfinished redo under its game's lock (design 7.5). Returns
-    {"app_id", "redo_id", "outcome": "aborted" | "done" | "partial" | "waiting", ...}."""
-    import preparation_selection as selection
-    from preparation_target import registered_inside
-    record, found = store.read_record(REDOS, name)
-    key, redo_id = record["app_id"], record["redo_id"]
-    result = {"app_id": key, "redo_id": redo_id}
-    require(_unfinished(record), "redo record changed")
-    if not _stopped_view(ctx, prefix_names(key)):
-        return {**result, "outcome": "waiting", "reason": "game-or-wine-running"}
-    states = _states(ctx, store, record)
-    reached = [state for _, state in states["records"]] + [states["prefix"], states["work"]]
-    base, root = _compatdata(ctx), safe_path(ctx.home / WORK_ROOT, ctx.home)
-    hidden = base / _moving_name(redo_id)
-    if "moved" not in reached and not os.path.lexists(hidden):
-        # Nothing reached its destination: stop here and leave everything, so the game is judged as
-        # it is now and can be chosen again.
-        record.update(status="stopped", reason="nothing-moved")
-        store.write_record(REDOS, name, record, found)
-        return {**result, "outcome": "aborted"}
-    _, _, games = selection.registration_catalog(ctx.environment)
-    folders = [base / prefix for prefix in prefix_names(key)] + [hidden, root / key, root / _kept_work_name(redo_id)]
-    inside = registered_inside(games, folders)
-    if inside:
-        return {**result, "outcome": "waiting", "reason": "registered-game-inside", "inside": inside}
-    store.claim()  # Before the first change outside the store.
-    digest = [found]
-    _carry_out(ctx, store, record, digest, states)
-    store.write_record(REDOS, name, record, digest[0])
-    return {**result, "outcome": record["status"], "skipped": record.get("skipped", []), "prefix": record["prefix"],
-            **({"leftover": str(hidden)} if record.get("leftover") else {})}
-
-
-def finish_redos(ctx):
-    """Continue every unfinished 1.x redo (not the removal of leftovers). Failures are reported."""
-    from preparation_store import PrivateStore
-    found = []
-    if not os.path.lexists(ctx.management):
-        return found
-    parent = _compatdata(ctx)
-    with PrivateStore(ctx.management) as store:
-        for name, record in _redo_records(store):
-            if not _unfinished(record) or record.get("schema_version") == 2:
-                continue  # This version's runs go on in preparation_launch_write.continue_runs.
-            key = record["app_id"]
-            try:
-                with store.locked(hashlib.sha256(str(parent / key).encode()).hexdigest()):
-                    found.append(continue_redo(ctx, store, name))
-            except FAILURES as error:
-                found.append({"app_id": key, "redo_id": record["redo_id"], "outcome": "waiting",
-                              "reason": type(error).__name__})
-    return found
 
 
 def remove_leftovers(ctx, confirmed=False):

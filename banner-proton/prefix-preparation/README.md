@@ -140,8 +140,8 @@ name, is never requested and nothing in it is read.
 No locks, no store creation, no Wine. It shows DroidDeck's runtime differences (display only), the
 bundle's payload check, every `SoftDenchi-Prep-Proton ` folder (placed by this tool or not, placed or
 usable, the bundle's contents, the registrations pointing to it) and one row for every game that
-points to or waits for a preparation Proton, or has a request place, a mark or this tool's 1.x
-records. Other registrations are only counted.
+points to or waits for a preparation Proton, or has a request place, a mark or this tool's request
+record. Other registrations are only counted.
 
 A row has the state, a reason (the preparation Proton's stop code from `stopped.json`, the failed
 result, or why a request has to be written again), what a launch would do now and the exits in the
@@ -160,29 +160,27 @@ last; an exit is shown only when its operation would accept the game). The state
 | Can be requested / Stopped (request again) | a request candidate without / with a place or a mark. |
 | Starts preparing at launch | a valid request with its assets, no mark, a takeable prefix. |
 | Stopped (game in the prefix) / (redo) / (prepared again at launch) | an unfinished prefix by the case. |
-| Ready / Dependencies not verified | prepared (or one of the games 1.x prepared) and its dependencies read while stopped. |
+| Ready / Dependencies not verified | prepared and its dependencies read while stopped. |
 | Prepared but no prefix | the mark says prepared, `pfx/system.reg` is gone. |
-| A prefix the tool did not prepare | no mark, no place, no records, a prefix. |
+| A prefix the tool did not prepare | no mark, no place, a prefix (since 2.0.3 also a game 1.x prepared). |
 
 A stop because the registration ID of the launch did not match (`launch-id`) hides "start the game"
 and names the withdrawal or the redo. A prefix the preparation Proton's SID step would stop (no valid
 SID value and no marker of the current machine-id) says so, in the state too, and offers the redo. The dependencies are
-read with the profile of this tool's request record, or of the 1.x initialization record, or the
-default profile (said so).
+read with the profile of this tool's request record, or the default profile (said so).
 
 ## recovery.sh
 
 1. Read the dependencies of a prepared game again (read-only; only while the game and Wine are seen
    stopped).
 2. Prepare a game again: its compatdata folder is renamed to a hidden name and removed (links are
-   never followed); the tool's records of the game (1.x's included) and the place's history move to
+   never followed); the tool's request record of the game and the place's history move to
    the private `retired` folder; the old request is withdrawn first. When the game is assigned to this
    bundle's usable preparation Proton and a request can be written (checked before anything is
    removed), the run continues with a new request; otherwise it stops after the removal and says why.
    The confirmation is strong (the registration ID is typed: the authentication is lost) when the mark
-   says prepared or cannot be read, another runtime used an unfinished prefix, `pfx` is not a folder,
-   or the tool's 1.x records exist; else one yes/no. A prefix without mark and records that holds
-   SoftDenchi is refused (it may have been prepared by hand), as is one with a registered EXE inside.
+   says prepared or cannot be read, another runtime used an unfinished prefix or `pfx` is not a folder; else one yes/no. A prefix
+   without mark that holds SoftDenchi is refused (since 2.0.3 also one 1.x prepared) (it may have been prepared by hand), as is one with a registered EXE inside.
 3. Tidy up preparation Protons: delete one this tool placed that no setting names, no process uses and
    no prefix links into; replace the bundle's when it does not match the payload (the new tree is
    staged and exchanged in one rename; DroidDeck adopts it again on its next Steam start); remove the
@@ -201,7 +199,7 @@ the) prefix and retire the records, move the place's history, write the asset co
 request (`launch-requests/<ID>.json`), write `request.json`. A run that stopped part way is continued
 the next time `prepare.sh` or `recovery.sh` 2-4 opens; it is closed without a request when the state
 changed since the confirmation, a game runs or the assets no longer match. A 1.x redo record
-(schema 1) is still continued, and hidden prefixes an earlier run could not remove are removed.
+(schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed.
 
 Opening also removes a request place that a run made and left right away: no journal of its ID runs,
 it holds nothing but `lock` and `stopped.json`, the compatdata folder is one folder that is not a link,
@@ -214,7 +212,8 @@ The private store is `~/.local/state/droiddeck-prefix-preparation/tool-store` (f
 0600). 2.0.0 writes `installations`, `slot-manifests`, `slot-removals`, `redos`, `retired` and
 `launch-requests`. The records 1.x wrote (`game-prefixes`, `bindings`, `binding-notes`,
 `dependency-installs`, `prefix-dlls`, `installer-logs`, `game-identities`, `batch-runs`, `assets`)
-are only read: the profile of the games 1.x prepared, and whether the redo's confirmation is strong.
+are not read since 2.0.3 (they stay where they are; a game 1.x prepared is redone with 2.0.2 or by
+removing its prefix).
 2.0.0 writes its version into the store's marker before its first write; 1.4.3 and earlier then no
 longer write to that store.
 

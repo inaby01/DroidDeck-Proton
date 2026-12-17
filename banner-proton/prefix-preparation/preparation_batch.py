@@ -121,10 +121,6 @@ def earlier(ctx):
                 print(head + "依頼を書かずに閉じました（" + _text(str(item.get("reason"))) + "）。status.sh で状態を見てください。",
                       file=output)
     if shut_out(ctx.management) is None:
-        legacy = redo.finish_redos(ctx)
-        if legacy:
-            found["legacy_redos"] = legacy
-            print(f"1.x のやり直しの続きを行いました（{len(legacy)}件）。", file=output)
         removed, remaining = redo.remove_leftovers(ctx)
         if removed:
             found["leftovers_removed"] = removed

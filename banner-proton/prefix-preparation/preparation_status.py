@@ -162,15 +162,13 @@ def _prefix_dll(compatdata, recipe):
 
 
 def requested_profile(config, view):
-    """The profile whose dependencies are read: from this tool's request record, the 1.x initialization
-    record (the six games), or the bundle's default (design 7.3). Returns (profile, basis)."""
+    """The profile whose dependencies are read: from this tool's request record or the bundle's default
+    (design 7.3; 1.x's initialization record is no longer read, 2.0.3). Returns (profile, basis)."""
     from preparation_game_prefix import validate_game_config
     profiles, _ = validate_game_config(config["game_preparation"])
     record = view["store"]["launch"]
     if type(record) is dict and record.get("profile_id") in profiles:
         return profiles[record["profile_id"]], "request-record"
-    if view["store"]["legacy_profile"] in profiles:
-        return profiles[view["store"]["legacy_profile"]], "legacy-record"
     return profiles[config["game_preparation"]["default_profile"]], "default"
 
 
@@ -349,8 +347,7 @@ def _state_row(ctx, view, game, judged, version, finish):
     if mark == "absent" and compat["prefix"] == "unknown":
         return unknown("prefix-unreadable", place["kind"] != "absent")
     takeable = compat["prefix"] in ("absent", "takeable")
-    legacy = view_of.has_legacy(view)
-    if prepared or (mark == "absent" and legacy and place["kind"] == "absent" and registry == "present"):
+    if prepared:
         if registry != "present":
             return finish("done-without-prefix", LAUNCH_TEXT["stops"], ["redo"])
         deps = read_dependencies(ctx, view, game)
@@ -390,15 +387,13 @@ def _state_row(ctx, view, game, judged, version, finish):
             if judged["launch_id"]:
                 return finish("relaunch", LAUNCH_TEXT["launch-id"], ["redo"])
             return finish("relaunch", LAUNCH_TEXT["relaunch"], ["launch", "redo"])
-    if mark == "absent" and not legacy and place["kind"] == "absent" and not takeable:
+    if mark == "absent" and place["kind"] == "absent" and not takeable:
         exits = ["nothing", "redo"]
         text = LAUNCH_TEXT["untouched"]
         if _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
             exits = ["other-proton", "redo"]
         return finish("untouched", text, exits)
-    if mark == "absent" and legacy and not takeable:
-        return finish("untouched", LAUNCH_TEXT["untouched"], ["nothing", "redo"])
     if candidate["reason"] == "journal-unfinished":
         return finish("unknown", None, ["fix-unreadable"], "journal-unfinished")
     return finish("unknown", None, ["fix-unreadable"], candidate["reason"] or "unclassified")
@@ -406,10 +401,10 @@ def _state_row(ctx, view, game, judged, version, finish):
 
 def listed(view):
     """Whether a game gets its own row (design 7.3): it points to or waits for a preparation Proton, or it
-    has a request place, a mark or this tool's 1.x records."""
+    has a request place, a mark or this tool's request record."""
     assigned = view["assignment"]
     return (assigned["kind"] in ("this", "this-unusable", "other", "other-unusable") or assigned["pending"] or
-            view["place"]["kind"] != "absent" or view["mark_state"] != "absent" or view_of.has_legacy(view) or
+            view["place"]["kind"] != "absent" or view["mark_state"] != "absent" or
             view["store"]["launch"] is not None or view["store"]["unfinished"])
 
 
@@ -591,7 +586,7 @@ def print_game(ctx, output, found, game, version, report_games):
         print("  起動で起きること: " + entry["launch"], file=output)
     deps = found.get("dependencies")
     if deps and deps["state"] in ("verified", "not-verified"):
-        basis = {"request-record": "頼んだ記録", "legacy-record": "1.x の初期化の記録", "default": "既定のプロファイル（頼んだ記録がありません）"}
+        basis = {"request-record": "頼んだ記録", "default": "既定のプロファイル（頼んだ記録がありません）"}
         print("  依存（" + basis[deps["basis"]] + "の " + _note(deps["profile_id"]) + "）: " +
               ("、".join(_note(item["dependency_id"]) + " " + _note(item["state"]) for item in deps["items"]) or "なし"),
               file=output)

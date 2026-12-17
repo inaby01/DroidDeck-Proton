@@ -69,9 +69,9 @@ def _views(ctx, games):
 def reread(ctx, games, report):
     from preparation_status import read_dependencies
     items = [item for item in _views(ctx, games) if view_of.registry(item["compat"]) == "present" and
-             item["compat"]["folder"] == "dir" and (item["prepared"] or view_of.has_legacy(item))]
+             item["compat"]["folder"] == "dir" and item["prepared"]]
     if not items:
-        print("依存を読み直せるゲーム（準備済みか、1.x で準備したゲーム）はありません。", file=ctx.output)
+        print("依存を読み直せるゲーム（準備済みのゲーム）はありません。", file=ctx.output)
         report["status"] = "nothing"
         return
     print("依存を読み直すゲームを選んでください（読むだけで、何も変更しません）。", file=ctx.output)
@@ -101,7 +101,7 @@ def redo_list(ctx, games):
     eligible, refused = [], []
     for item in _views(ctx, games):
         compat = item["compat"]
-        if not (compat["folder"] != "absent" or item["place"]["kind"] != "absent" or view_of.has_legacy(item) or
+        if not (compat["folder"] != "absent" or item["place"]["kind"] != "absent" or
                 item["store"]["launch"] is not None or item["work"] or item["store"]["unfinished"]):
             continue
         target = view_of.redo_target(item)

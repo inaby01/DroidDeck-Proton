@@ -353,17 +353,10 @@ def _pins(ctx, view, operation, records):
 
 
 def _records(store, key):
-    """The tool's records of ``key`` a redo retires (1.x's and this version's request record)."""
-    found = []
-    for directory in view_of.LEGACY + (view_of.LAUNCH_REQUESTS,):
-        if directory == view_of.LAUNCH_REQUESTS:
-            names = [key + ".json"] if store.record_hash((directory,), key + ".json") is not None else []
-        else:
-            names, unreadable = view_of.records_of(store, directory, key)
-            require(not unreadable, "records unreadable")
-        found += [{"directory": directory, "name": name, "sha256": store.record_hash((directory,), name)}
-                  for name in names]
-    return found
+    """The tool's record of ``key`` a redo retires (this version's request record; 1.x's are left, 2.0.3)."""
+    name = key + ".json"
+    found = store.record_hash((view_of.LAUNCH_REQUESTS,), name)
+    return [] if found is None else [{"directory": view_of.LAUNCH_REQUESTS, "name": name, "sha256": found}]
 
 
 # ---- one run ---------------------------------------------------------------------------------------
