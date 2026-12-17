@@ -46,13 +46,13 @@ class StorageTests(unittest.TestCase):
     def store(self, create=True):
         return storage.PrivateStore(self.store_root, create=create)
 
-    def test_missing_asset_and_unreviewed_origin_terms_hash_remain_blocked(self):
+    def test_unreviewed_origin_terms_and_hash_remain_blocked(self):
         spec = {**self.spec, "source_kind": "unknown", "provenance_status": "unconfirmed",
                 "terms_status": "unconfirmed", "expected_sha256": None, "expected_size": None,
                 "hash_kind": "local-measurement", "hash_reference": None}
         (checked,) = assets.validate_manifest({"schema_version": 1, "assets": [spec]}).values()
-        blockers = assets.asset_blockers(checked, None)
-        for expected in ("asset-missing", "provenance-unconfirmed", "terms-unconfirmed", "expected-hash-unknown",
+        blockers = assets.asset_blockers(checked)
+        for expected in ("provenance-unconfirmed", "terms-unconfirmed", "expected-hash-unknown",
                          "expected-size-unknown", "independent-hash-reference-unavailable"):
             self.assertIn(expected, blockers)
 
@@ -72,15 +72,6 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             assets.validate_manifest({"schema_version": 1, "assets": [self.spec, self.spec]})
 
-    def test_size_hash_and_pe_mismatch_are_distinct(self):
-        for changes, expected in (({"expected_size": len(self.data) + 1}, "size-mismatch"),
-                                  ({"expected_sha256": "0" * 64}, "hash-mismatch"),
-                                  ({"pe_machine": "arm64"}, "pe-machine-mismatch")):
-            (checked,) = assets.validate_manifest({"schema_version": 1, "assets": [{**self.spec, **changes}]}).values()
-            with assets.regular_open(self.source, assets.INPUT_LIMITS["pe"]) as stream:
-                measured = assets.measure_stream(stream, assets.INPUT_LIMITS["pe"], "pe")
-            self.assertIn(expected, assets.asset_blockers(checked, measured))
-
     def test_continuously_growing_source_is_rejected_at_initial_length(self):
         writes = []
         original = assets.measure_stream
@@ -96,7 +87,7 @@ class StorageTests(unittest.TestCase):
                     stream.write(b"more")
 
         with assets.regular_open(self.source, assets.INPUT_LIMITS["pe"]) as source, self.assertRaises(Invalid):
-            original(source, assets.INPUT_LIMITS["pe"], "pe", GrowingWriter())
+            original(source, assets.INPUT_LIMITS["pe"], GrowingWriter())
         self.assertEqual(len(writes), 1)
 
     def test_untrusted_external_limit_cannot_raise_trusted_ceiling(self):

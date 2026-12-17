@@ -50,8 +50,7 @@ def validate_prefix_dll_recipe(item):
     require(spec["expected_size"] is None or spec["expected_size"] <= LIMIT, "prefix DLL larger than the copy limit")
     if item["status"] == "ready":
         # Static declaration blockers (provenance, terms, unknown hash or size) keep a recipe from being ready.
-        declared = {"sha256": spec["expected_sha256"], "size": spec["expected_size"], "pe_machine": spec["pe_machine"]}
-        require(not asset_blockers(spec, declared), "prefix DLL asset is not reviewed for use")
+        require(not asset_blockers(spec), "prefix DLL asset is not reviewed for use")
     return item
 
 
@@ -143,7 +142,7 @@ def inspect_game_folder_file(exe, spec):
         if matches[0].is_symlink():
             return {"state": "incompatible", "reason": "symbolic link"}
         with regular_open(folder / matches[0].name, GAME_FOLDER_FILE_LIMIT) as stream:
-            measured = measure_stream(stream, GAME_FOLDER_FILE_LIMIT, "pe")
+            measured = measure_stream(stream, GAME_FOLDER_FILE_LIMIT)
         with regular_open(exe, MAX_EXE) as stream:
             exe_machine = pe_machine(stream, os.fstat(stream.fileno()).st_size)
     except OSError as error:

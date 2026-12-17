@@ -166,10 +166,6 @@ def _history(place_fd):
     return names
 
 
-def _asset_names(steps):
-    return [launch.STEPS[name]["filename"] for name in launch.ordered_steps(steps)]
-
-
 def _remove_assets(place_fd):
     for spec in launch.STEPS.values():
         try:
@@ -191,7 +187,7 @@ def source_assets(directory, steps):
         try:
             path = safe_path(safe_path(directory) / spec["filename"], safe_path(directory))
             with regular_open(path, view_of.ASSET_LIMIT) as stream:
-                measured = measure_stream(stream, view_of.ASSET_LIMIT, "pe", timestamps=False)
+                measured = measure_stream(stream, view_of.ASSET_LIMIT, timestamps=False)
             found[name] = "ok" if (measured["size"], measured["sha256"], measured["pe_machine"]) == \
                 (spec["size"], spec["sha256"], spec["pe_machine"]) else "differs"
         except FileNotFoundError:
@@ -225,7 +221,7 @@ def _copy_assets(directory, place_fd, steps):
                      dir_fd=place_fd)
         try:
             with os.fdopen(fd, "wb") as output, regular_open(source, view_of.ASSET_LIMIT) as stream:
-                measured = measure_stream(stream, view_of.ASSET_LIMIT, "pe", destination=output, timestamps=False)
+                measured = measure_stream(stream, view_of.ASSET_LIMIT, destination=output, timestamps=False)
                 output.flush()
                 os.fsync(output.fileno())
             require((measured["size"], measured["sha256"], measured["pe_machine"]) ==
@@ -262,9 +258,6 @@ def _write_request(place_fd, request):
 
 
 # ---- what is requested -----------------------------------------------------------------------------
-
-STEP_OF = {"softdenchi-interactive": "softdenchi-runtime", "prefix-dll": None}
-
 
 def plan_request(config, game):
     """The profile and steps a request for ``game`` (its registration) would carry (design 7.2):

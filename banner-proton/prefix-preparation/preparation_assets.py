@@ -23,7 +23,7 @@ from preparation_common import (
 )
 
 # Trusted input ceilings; external declarations cannot raise them. No extraction policy exists yet.
-INPUT_LIMITS = {"pe": 512 * 1024**2, "opaque": 2 * 1024**3}
+INPUT_LIMITS = {"pe": 512 * 1024**2}  # the one asset format the tool reads (2.0.4: "opaque" went)
 MACHINES = {0x14C: "x86", 0x8664: "x86_64", 0xAA64: "arm64"}
 
 
@@ -63,14 +63,14 @@ def _pe_head_needed(head):
     return min(max(64, struct.unpack_from("<I", head, 60)[0] + 26), PE_HEAD_LIMIT)
 
 
-def measure_stream(stream, limit, kind, destination=None, timestamps=True):
-    """Size, SHA-256 and PE machine of a regular file stream.
+def measure_stream(stream, limit, destination=None, timestamps=True):
+    """Size, SHA-256 and PE machine of a regular PE file stream.
 
     ``timestamps=False`` (operator asset-folder reads only) does not compare timestamps and takes
     the PE machine from the same bytes that are hashed, never from a separate read.
     """
     before = os.fstat(stream.fileno())
-    machine = pe_machine(stream, before.st_size) if kind == "pe" and timestamps else None
+    machine = pe_machine(stream, before.st_size) if timestamps else None
     stream.seek(0)
     digest = hashlib.sha256()
     length, head = 0, bytearray()
@@ -80,7 +80,7 @@ def measure_stream(stream, limit, kind, destination=None, timestamps=True):
         require(length <= limit, "asset exceeds trusted input ceiling")
         digest.update(chunk)
         rest = chunk
-        while not timestamps and kind == "pe" and rest and len(head) < _pe_head_needed(head):
+        while not timestamps and rest and len(head) < _pe_head_needed(head):
             take = _pe_head_needed(head) - len(head)
             head += rest[:take]
             rest = rest[take:]
@@ -88,14 +88,14 @@ def measure_stream(stream, limit, kind, destination=None, timestamps=True):
             destination.write(chunk)
     unchanged(before, os.fstat(stream.fileno()), timestamps)
     require(length == before.st_size, "asset size changed during read")
-    if kind == "pe" and not timestamps:
+    if not timestamps:
         machine = pe_machine(io.BytesIO(bytes(head)), length)
     return {"sha256": digest.hexdigest(), "size": length, "pe_machine": machine}
 
 
 def exe_identity(path):
     with regular_open(path, MAX_EXE) as stream:
-        measured = measure_stream(stream, MAX_EXE, "pe")
+        measured = measure_stream(stream, MAX_EXE)
     return {**measured, "provenance": "local-measurement-only"}
 
 
@@ -119,7 +119,6 @@ def validate_manifest(document):
         require(not name.is_absolute() and ".." not in name.parts and str(name) != ".", "invalid asset filename")
         require(item["format"] in INPUT_LIMITS, "unsupported asset format")
         require(item["pe_machine"] in (None, "x86", "x86_64", "arm64"), "invalid expected PE machine")
-        require(item["format"] == "pe" or item["pe_machine"] is None, "PE machine supplied for opaque input")
         length = item["expected_size"]
         require(length is None or type(length) is int and 0 < length <= INPUT_LIMITS[item["format"]], "invalid expected length")
         if item["expected_sha256"] is not None:
@@ -139,7 +138,10 @@ def validate_manifest(document):
     return result
 
 
-def asset_blockers(spec, measured):
+def asset_blockers(spec):
+    """What keeps a declaration from being reviewed for use (provenance, terms, unknown hash or size). The files
+    themselves are compared with the preparation Proton's table when a request is written (2.0.4: the checks of a
+    measured file, which no caller reached, went)."""
     blockers = []
     if spec["source_kind"] == "unknown" or spec["provenance_status"] != "operator-reviewed":
         blockers.append("provenance-unconfirmed")
@@ -151,15 +153,4 @@ def asset_blockers(spec, measured):
         blockers.append("independent-hash-reference-unavailable")
     if spec["expected_size"] is None:
         blockers.append("expected-size-unknown")
-    if spec["format"] == "pe" and spec["pe_machine"] is None:
-        blockers.append("expected-pe-machine-unknown")
-    if measured is None:
-        blockers.append("asset-missing")
-    else:
-        if spec["expected_sha256"] is not None and spec["expected_sha256"] != measured["sha256"]:
-            blockers.append("hash-mismatch")
-        if spec["expected_size"] is not None and spec["expected_size"] != measured["size"]:
-            blockers.append("size-mismatch")
-        if spec["pe_machine"] is not None and spec["pe_machine"] != measured["pe_machine"]:
-            blockers.append("pe-machine-mismatch")
     return blockers

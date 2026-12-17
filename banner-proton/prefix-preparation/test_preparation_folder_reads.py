@@ -106,7 +106,7 @@ class MeasureTests(unittest.TestCase):
 
     def measure(self, timestamps, grow=False):
         with common.regular_open(self.path, 64 * 1024 * 1024) as stream:
-            return assets.measure_stream(Touching(stream, self.path, grow), 64 * 1024 * 1024, 'pe', timestamps=timestamps)
+            return assets.measure_stream(Touching(stream, self.path, grow), 64 * 1024 * 1024, timestamps=timestamps)
 
     def test_loose_read_ignores_timestamps_and_hashes_the_bytes(self):
         measured = self.measure(timestamps=False)
@@ -121,10 +121,10 @@ class MeasureTests(unittest.TestCase):
     def test_loose_read_takes_the_pe_machine_from_the_hashed_bytes(self):
         self.path.write_bytes(synthetic_pe(0x8664, b'x' * 100))
         with common.regular_open(self.path, 1024 * 1024) as stream:
-            self.assertEqual(assets.measure_stream(stream, 1024 * 1024, 'pe', timestamps=False)['pe_machine'], 'x86_64')
+            self.assertEqual(assets.measure_stream(stream, 1024 * 1024, timestamps=False)['pe_machine'], 'x86_64')
         self.path.write_bytes(b'not a PE')
         with common.regular_open(self.path, 1024 * 1024) as stream, self.assertRaises(Invalid):
-            assets.measure_stream(stream, 1024 * 1024, 'pe', timestamps=False)
+            assets.measure_stream(stream, 1024 * 1024, timestamps=False)
 
     def test_loose_read_finds_a_pe_header_far_into_the_file(self):
         data = bytearray(synthetic_pe(extra=b'\0' * (200 * 1024)))
@@ -136,11 +136,11 @@ class MeasureTests(unittest.TestCase):
         self.path.write_bytes(bytes(data))
         for timestamps in (True, False):
             with common.regular_open(self.path, 1 << 20) as stream:
-                self.assertEqual(assets.measure_stream(stream, 1 << 20, 'pe', timestamps=timestamps)['pe_machine'], 'x86')
+                self.assertEqual(assets.measure_stream(stream, 1 << 20, timestamps=timestamps)['pe_machine'], 'x86')
         struct.pack_into('<I', data, 0x3C, len(data) - 10)
         self.path.write_bytes(bytes(data))
         with common.regular_open(self.path, 1 << 20) as stream, self.assertRaises(Invalid):
-            assets.measure_stream(stream, 1 << 20, 'pe', timestamps=False)
+            assets.measure_stream(stream, 1 << 20, timestamps=False)
 
     def test_the_asset_folder_read_of_a_request_is_loose(self):
         # The request's own reads (source_assets and _copy_assets) ignore timestamps on shared storage
@@ -176,7 +176,7 @@ class StrictSideTests(unittest.TestCase):
             assets.exe_identity(exe)
         with common.regular_open(exe, 1 << 20) as stream, \
                 self.assertRaisesRegex(Invalid, r'input changed during read \(mtime_ns'):
-            assets.measure_stream(Touching(stream, exe), 1 << 20, 'pe')
+            assets.measure_stream(Touching(stream, exe), 1 << 20)
         settings = self.root / 'games.json'
         settings.write_text('{"version": 1, "games": {}}')
         with patch.object(common, 'regular_open', side_effect=touching_open(settings)), \

@@ -75,7 +75,7 @@ def examine(fd, name):
         require((opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino), "destination changed during inspection")
         head = stream.read(0x80)
         try:
-            measured = measure_stream(stream, LIMIT, "pe")
+            measured = measure_stream(stream, LIMIT)
         except Invalid:
             measured = None
     marker = any(mark in head[0x40:0x80] for mark in WINE_MARKERS)
