@@ -73,6 +73,10 @@ def verify_slot(directory, inventory, overlays, collect=False):
     return verify_published_tree(directory, inventory, overlays, collect=collect)
 
 
+# TO REMOVE (decided 2026-12-17, prefix preparation 2.0.4 left it for lack of review budget): the only caller
+# (preparation_batch.plan_placement) passes archive_from_folder=True; the strict read (False, timestamps
+# compared) is reached by tests only. Fix it to the asset-folder read here and in InstallationPlan, let
+# preparation_tool_writer stream without timestamps, and drop the tests of the strict read.
 def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, archive_from_folder=False,
                       replacing=False):
     """``replacing`` (recovery.sh 3) plans a new tree for a destination that holds a slot which does not

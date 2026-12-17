@@ -535,6 +535,11 @@ def failed(reason, **extra):
     return {"state": "failed", "reason": reason, "retryable": head in RETRYABLE_REASONS, **extra}
 
 
+# TO REMOVE (decided 2026-12-17, prefix preparation 2.0.4 left it for lack of review budget): the only caller,
+# evaluate_fresh, passes a template that is None or an error and initial = current_tail_sha256 = None, so
+# everything after the "template-mismatch" return (the init fingerprint check and the release plan) is reached
+# by tests only, which use it to build plans for command() and verify(). Drop that part and both arguments,
+# and build those tests' plans through evaluate_fresh instead (test_preparation_vc_record.py).
 def evaluate(scan, mfc, template, initial, current_tail_sha256, original=None):
     """Decide before the installer (design 3). Returns a decision dict.
 
