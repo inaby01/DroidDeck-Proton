@@ -239,7 +239,7 @@ ADOPTION_REWRITES = ("compatibilitytool.vdf", "toolmanifest.vdf")
 # (path, the archive's sha256), is exactly that result, computed from the archive's file with the
 # hook's rules (prefix preparation 1.4.3).
 HOOK_REWRITES = {
-    # 11-14.8-softdenchi-r4, r5 and r6 (2.0.0 to 2.0.2; the hook's rules are the same in DroidDeck 0.8.0085).
+    # 11-14.8-softdenchi-r4, r5 and r6 (2.0.0 to 2.0.3; the hook's rules are the same in DroidDeck 0.8.0085).
     ("protonfixes/files/bin/zenity", "bcb842a9ecdd0c105e9a5629477a620ac5391099e26a764ea7682d6285b9fc6a"):
         "61bf6241478baeab7712554865d177f7649047f81149453dad8d58ef8b183667",
 }

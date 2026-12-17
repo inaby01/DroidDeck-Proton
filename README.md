@@ -541,7 +541,7 @@ Builds are named `<upstream version>-softdenchi-r<N>`. `N` counts on across upst
 preparation tool (`render_installation`); it installs nothing itself. The earlier manual installer
 and selection helpers were removed in prefix preparation 1.0.0.
 
-The separate [prefix preparation tool](banner-proton/prefix-preparation/README.md) (2.0.2) places
+The separate [prefix preparation tool](banner-proton/prefix-preparation/README.md) (2.0.3) places
 this Proton as a preparation Proton (without DroidDeck's wrapper; DroidDeck adopts it on its next
 Steam start), writes the launch preparation requests described above for games assigned to it on
 DroidDeck's screen, shows each game's state and removes a prefix to prepare it again. It starts no

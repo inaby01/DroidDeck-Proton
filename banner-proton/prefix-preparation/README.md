@@ -16,7 +16,7 @@ made on DroidDeck's screen. Everything is read-only until the operator confirms 
 interrupted run of this tool is continued, and a request place it made and left right away is
 removed, the next time `prepare.sh` or `recovery.sh` 2-4 opens.
 
-Current version: 2.0.2 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 2.0.3 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
