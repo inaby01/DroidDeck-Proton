@@ -645,11 +645,9 @@ class PayloadTests(unittest.TestCase):
             payload.verify_published_tree(self.installed, inventory)
 
     def test_the_known_rewrite_is_zenitys(self):
-        # protonfixes' static zenity of 11-12.8-softdenchi-r2 and its rewrite by the hook of DroidDeck
-        # 0.7.11 and 0.8.0 (static_programs.c, computed from the file; four svc words change).
+        # protonfixes' static zenity of 11-14.8-softdenchi-r4 to r6 and its rewrite by the hook of DroidDeck
+        # 0.8.0085 (static_programs.c, computed from the file). r2 and r3's entry went in 2.0.3.
         self.assertEqual(payload.HOOK_REWRITES, {
-            ("protonfixes/files/bin/zenity", "a75c846e9461aef13120686cdf62750025e8fa2f234d71cd6b9846cace50c561"):
-                "ec98ca5b1fd60e8f9b1b73ed05a91b2729f6d9c9b9d81953fd315ceef817aba1",
         ("protonfixes/files/bin/zenity", "bcb842a9ecdd0c105e9a5629477a620ac5391099e26a764ea7682d6285b9fc6a"):
             "61bf6241478baeab7712554865d177f7649047f81149453dad8d58ef8b183667"})
 

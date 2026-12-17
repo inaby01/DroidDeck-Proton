@@ -239,9 +239,6 @@ ADOPTION_REWRITES = ("compatibilitytool.vdf", "toolmanifest.vdf")
 # (path, the archive's sha256), is exactly that result, computed from the archive's file with the
 # hook's rules (prefix preparation 1.4.3).
 HOOK_REWRITES = {
-    # 11-12.8-softdenchi-r2 and r3.
-    ("protonfixes/files/bin/zenity", "a75c846e9461aef13120686cdf62750025e8fa2f234d71cd6b9846cace50c561"):
-        "ec98ca5b1fd60e8f9b1b73ed05a91b2729f6d9c9b9d81953fd315ceef817aba1",
     # 11-14.8-softdenchi-r4, r5 and r6 (2.0.0 to 2.0.2; the hook's rules are the same in DroidDeck 0.8.0085).
     ("protonfixes/files/bin/zenity", "bcb842a9ecdd0c105e9a5629477a620ac5391099e26a764ea7682d6285b9fc6a"):
         "61bf6241478baeab7712554865d177f7649047f81149453dad8d58ef8b183667",
@@ -255,10 +252,6 @@ def _hook_rewrite(name, entry, want):
     return (entry.get("kind") == "file" and want.get("kind") == "file"
             and entry["mode"] == want["mode"] and entry["size"] == want["size"]
             and HOOK_REWRITES.get((name, want.get("sha256"))) == entry["sha256"])
-
-
-def _rewritable(overlays):
-    return overlays is not None and set(REWRITTEN) <= set(overlays)
 
 
 def _adoptable(overlays):
@@ -335,13 +328,8 @@ def verify_published_tree(root, inventory, overlays=None, collect=False):
         _require_adopted_registration(safe_path(root), adopted)
         result["adopted"] = adopted
         return result
-    if not _rewritable(overlays):
-        return _verify_tree(root, inventory, overlays, hook=True, collect=collect)
-    rewritten = {}
-    result = _verify_tree(root, inventory, overlays, rewritten=rewritten, hook=True, collect=collect)
-    _require_registration(safe_path(root))
-    result["rewritten"] = rewritten
-    return result
+    # A folder tool 1.x placed with its wrapper is no longer accepted (2.0.3): its rewritten files differ.
+    return _verify_tree(root, inventory, overlays, hook=True, collect=collect)
 
 
 DROIDDECK_REDIST_CONTRACT = "droiddeck-redist-markers-v1"
@@ -420,7 +408,7 @@ def check_overlay(entry):
             and all(c in "0123456789abcdef" for c in entry["sha256"]), "invalid generated overlay")
 
 
-def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None, rewritten=None, hook=False,
+def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None, hook=False,
                  collect=False, adopted=None, caches=True):
     """Compare every installed object, including extras and hardlink topology.
 
@@ -507,14 +495,6 @@ def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None
                                 raise TreeMismatch("rewritten-file", name, ("mode", "size"), actual_mode=entry["mode"])
                             adopted["rewritten"][name] = {"sha256": entry["sha256"], "size": entry["size"],
                                                           "mode": format(entry["mode"], "04o")}
-                            entry = {key: expected[name][key] for key in ("kind", "mode", "size", "sha256")}
-                        if rewritten is not None and name in REWRITTEN:
-                            # Any bytes DroidDeck wrote, in our own single-link file others cannot write.
-                            if not (info.st_uid == os.getuid() and info.st_nlink == 1 and info.st_size <= CHUNK and
-                                    not entry["mode"] & 0o022):
-                                raise TreeMismatch("rewritten-file", name, ("mode", "size"), actual_mode=entry["mode"])
-                            rewritten[name] = {"sha256": entry["sha256"], "size": entry["size"],
-                                               "mode": format(entry["mode"], "04o")}
                             entry = {key: expected[name][key] for key in ("kind", "mode", "size", "sha256")}
                 elif stat.S_ISLNK(info.st_mode):
                     entry.update(kind="symlink", target=os.readlink(child.name, dir_fd=directory_fd))
@@ -738,16 +718,12 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
 
     before = observe()
     redist = {"markers": {}}
-    rewritten = {} if _rewritable(overlays) else None
     adopted = {"wrapper": False, "original": False, "rewritten": {}} if _adoptable(overlays) else None
     result = _verify_tree(root, inventory, overlays, None if before is None else {"kind": "directory", "mode": 0o700}, redist,
-                          rewritten, hook=True, collect=collect, adopted=adopted, caches=before is not None)
+                          hook=True, collect=collect, adopted=adopted, caches=before is not None)
     if adopted is not None:
         _require_adopted_registration(root, adopted)
         result["adopted"] = adopted
-    if rewritten is not None:
-        _require_registration(root)
-        result["rewritten"] = rewritten
     require(observe() == before, "FEX runtime directory changed during verification")
     caches = redist.pop("python_caches", None)
     result.update(runtime_contract=FEX_RUNTIME_CONTRACT, runtime_directory_present=before is not None,
@@ -760,6 +736,6 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
 
 def runtime_writes(result):
     """What the runtime contract accepted beyond the archive (None when nothing), for plans and records."""
-    writes = {key: result.get(key) for key in ("droiddeck_redist", "python_caches", "rewritten", "adopted")
+    writes = {key: result.get(key) for key in ("droiddeck_redist", "python_caches", "adopted")
               if result.get(key) is not None}
     return writes or None

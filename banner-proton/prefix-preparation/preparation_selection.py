@@ -30,9 +30,8 @@ from preparation_common import (
 from preparation_store import shut_out
 from preparation_target import registrations
 
-# 1.0.x cannot open a store a later tool wrote; 1.1.0 and later only read it, and cannot read every
-# record a newer one writes.
-UPGRADE_NOTE = "このあと1.0の版は使えなくなり、1.1・1.2の版は書き込めなくなります。状態の表示も正しくないことがあります。"
+# An older tool only reads a store a later one wrote, and cannot read every record it writes. 1.0's note
+# went in 2.0.3 ("1.0" also stands for no store yet: nothing to say then).
 OLDER_NOTE = "このあと{0}の版は書き込めなくなり、状態の表示も正しくないことがあります。"
 _IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4.3), added to each result.
 
@@ -40,8 +39,8 @@ _IDENTITY = []  # The bundle identity of the running script (design: lifecycle 4
 def print_upgrade_note(management, output):
     """Before a confirmation that may be the first write of this version (design: lifecycle 9, 13.5)."""
     older = shut_out(management)
-    if older is not None:
-        print(UPGRADE_NOTE if older == "1.0" else OLDER_NOTE.format(older), file=output)
+    if older not in (None, "1.0"):
+        print(OLDER_NOTE.format(older), file=output)
 
 
 def drift_text(item):
