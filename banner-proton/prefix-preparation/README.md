@@ -17,7 +17,7 @@ Before the list, on opening `prepare.sh` or `recovery.sh` 2 or 4, an interrupted
 continued, a request place it made and left right away is removed, and what runs that are over moved to
 `retired/` is removed (2.0.3); these do not wait for a confirmation.
 
-Current version: 2.0.3 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 2.0.4 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
