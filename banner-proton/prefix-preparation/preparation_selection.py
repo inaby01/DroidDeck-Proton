@@ -89,10 +89,9 @@ def describe_error(error, stage):
 def read_payload_inventory(config, directory):
     """The verified payload inventory from the asset folder (every member hashed)."""
     from preparation_installation import CAPTURE
-    from preparation_payload import inspect_archive_from_folder
+    from preparation_payload import inspect_archive
     payload = config["payload"]
-    return inspect_archive_from_folder(_archive(safe_path(directory), payload), payload["sha512"], payload["root"],
-                                       capture=CAPTURE)
+    return inspect_archive(_archive(safe_path(directory), payload), payload["sha512"], payload["root"], capture=CAPTURE)
 
 
 def _text(value):

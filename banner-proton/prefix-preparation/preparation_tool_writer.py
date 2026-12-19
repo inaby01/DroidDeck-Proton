@@ -77,8 +77,9 @@ class _PrivateXaliaModes:
                 "payload mode is outside reviewed private Xalia files")
 
 
-def _stream_tree(archive, inventory, root_fd, guard, private_xalia=None, timestamps=True):
-    """Materialize only pinned entries through directory FDs, never extractall."""
+def _stream_tree(archive, inventory, root_fd, guard, private_xalia=None):
+    """Materialize only pinned entries through directory FDs, never extractall. The archive is in the operator's
+    asset folder: its bytes are hashed, its timestamps are not compared."""
     entries = inventory.entries
     require(not inventory.root_mode & 0o022 and inventory.root_mode & 0o500 == 0o500,
             "unsupported payload root permissions")
@@ -148,7 +149,7 @@ def _stream_tree(archive, inventory, root_fd, guard, private_xalia=None, timesta
                 pass
         while compressed.read(CHUNK):
             pass
-        unchanged(before, os.fstat(source.fileno()), timestamps)
+        unchanged(before, os.fstat(source.fileno()), timestamps=False)
         require(root_seen and seen == entries.keys() and compressed.count == before.st_size and
                 digest.hexdigest() == inventory.archive_sha512, "archive changed during staging")
     # Defer all links until every regular member is present. Payload parents are
@@ -317,9 +318,7 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
                 save()
                 # Refresh source archive path is caller-bound by the same inventory.
                 # The plan carries the exact original path privately.
-                # An archive read from the operator's asset folder: member bytes are hashed, timestamps are not compared.
-                timestamps = not getattr(current, "archive_from_folder", False)
-                directories = _stream_tree(current.archive, current.inventory, tree_fd, guard, private_xalia, timestamps)
+                directories = _stream_tree(current.archive, current.inventory, tree_fd, guard, private_xalia)
                 _customize(tree_fd, current, directories)
                 stage = tools / record["staging_name"]
                 verify_tree(stage / "tree", current.inventory, current.customization.overlays)

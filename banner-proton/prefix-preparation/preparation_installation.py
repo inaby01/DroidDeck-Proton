@@ -16,7 +16,6 @@ from preparation_payload import (
     FEX_FOLDER,
     FEX_RUNTIME_CONTRACT,
     inspect_archive,
-    inspect_archive_from_folder,
     runtime_writes,
     verify_fex_runtime_tree,
     verify_published_tree,
@@ -54,8 +53,6 @@ class InstallationPlan:
     customization: object = field(repr=False)
     steam: object = field(repr=False)
     archive: object = field(repr=False)
-    # True when the archive is read from the operator's asset folder (timestamps not compared).
-    archive_from_folder: bool = False
 
     def summary(self):
         import copy
@@ -73,19 +70,13 @@ def verify_slot(directory, inventory, overlays, collect=False):
     return verify_published_tree(directory, inventory, overlays, collect=collect)
 
 
-# TO REMOVE (decided 2026-12-17, prefix preparation 2.0.4 left it for lack of review budget): the only caller
-# (preparation_batch.plan_placement) passes archive_from_folder=True; the strict read (False, timestamps
-# compared) is reached by tests only. Fix it to the asset-folder read here and in InstallationPlan, let
-# preparation_tool_writer stream without timestamps, and drop the tests of the strict read.
-def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, archive_from_folder=False,
-                      replacing=False):
+def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, replacing=False):
     """``replacing`` (recovery.sh 3) plans a new tree for a destination that holds a slot which does not
     match; nothing here compares or changes that slot."""
     require(mode == "cleanup", "unsupported installation mode")
     steam = safe_path(steam)
     require(steam.is_dir(), "existing Steam folder required")
-    read_archive = inspect_archive_from_folder if archive_from_folder else inspect_archive
-    inventory = checked("payload-archive", read_archive, archive, sha512, archive_root, capture=CAPTURE)
+    inventory = checked("payload-archive", inspect_archive, archive, sha512, archive_root, capture=CAPTURE)
     require(inventory.external_links == 0, "external payload links require separate policy")
     customization = checked("expected-customizations", plan_customizations, inventory, safe_path(archive).name, mode, renderer)
     destination = safe_path(steam / "compatibilitytools.d" / customization.directory, steam)
@@ -114,4 +105,4 @@ def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, a
                   {"path": str(destination.parent / ".prefix-preparation-staging-<random>"), "action": "create-private-staged-tree"},
                   {"path": str(destination), "action": "publish-new-tree-without-replacement"}],
               "wrapper_written": False, "preparation_complete": False, "writes": []}
-    return InstallationPlan(digest, report, inventory, customization, steam, safe_path(archive), archive_from_folder)
+    return InstallationPlan(digest, report, inventory, customization, steam, safe_path(archive))

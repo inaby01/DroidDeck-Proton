@@ -59,11 +59,9 @@ UNINSTALL_ROOTS = ("software\\microsoft\\windows\\currentversion\\uninstall",
 VC14_NAME = re.compile(r"microsoft visual c\+\+ 2015-20\d\d .*redistributable|"
                        r"microsoft visual c\+\+ 20\d\d .*(?:minimum|additional) runtime - 14\.")
 # Stops the operator cannot clear by running again (design 4, Fable L4): shown as "stops", skipped by the batch.
-FINAL_REASONS = ("investigation-required", "no-initial-fingerprint", "initial-fingerprint-unreadable", "template-mismatch",
-                 "template-changed", "registry-shape", "values-differ", "vc-registered-without-mfc140",
+FINAL_REASONS = ("template-mismatch", "registry-shape", "values-differ", "vc-registered-without-mfc140",
                  "uninstall-unreadable")
-RETRYABLE_REASONS = ("wait-timeout", "wine-start", "values-remain", "keys-remain", "removed-too-much",
-                     "persistence-unconfirmed", "registry-unreadable", "template-unreadable", "changed-before-release")
+RETRYABLE_REASONS = ("template-unreadable",)
 REG = "C:\\windows\\system32\\reg.exe"
 REASON = re.compile(r"[a-z0-9-]{1,64}(?::[A-Za-z0-9_]{1,64})?")
 
@@ -351,17 +349,11 @@ def kept_hash(entry):
     return hashlib.sha256(json.dumps([entry["others"], entry["subkeys"]], ensure_ascii=True).encode()).hexdigest()
 
 
-def fingerprint(scan):
-    """Per key, per released value name: hash of type and data (the init record and resume use the same form)."""
-    return {ident: {name: value_hash(value) for name, value in sorted(entry["values"].items())}
-            for ident, entry in scan["keys"].items() if entry["values"]}
-
-
 def read_template(registry, archive_size, expected_tail_sha256):
     """DroidDeck's appended Runtimes values, read from the same bytes whose hash the tool verified.
 
-    Returns {"keys": {ident: {name: (type, data)}}, "version": str, "archive": {ident: {name: (type, data)}},
-    "tail_sha256": str}. ``archive`` holds the values the template had before DroidDeck appended
+    Returns {"keys": {ident: {name: (type, data)}}, "version": str,
+    "archive": {ident: {name: (type, data)}}}. ``archive`` holds the values the template had before DroidDeck appended
     (Wine's own, design 12): they are written back. Raises Invalid when the template cannot be interpreted.
     """
     require(type(archive_size) is int and archive_size > 0 and type(expected_tail_sha256) is str, "template contract missing")
@@ -371,8 +363,7 @@ def read_template(registry, archive_size, expected_tail_sha256):
         unchanged(before, os.fstat(stream.fileno()))
     require(len(data) > archive_size, "template has no appended tail")
     tail = data[archive_size:]
-    digest = hashlib.sha256(tail).hexdigest()
-    require(digest == expected_tail_sha256, "template tail changed")
+    require(hashlib.sha256(tail).hexdigest() == expected_tail_sha256, "template tail changed")
     archive = data[:archive_size]
     original = _archive_keys(archive)
     tail_scan = scan_lines(wine_lines(io.BytesIO(tail)), physical_links(io.BytesIO(tail)))
@@ -386,7 +377,7 @@ def read_template(registry, archive_size, expected_tail_sha256):
         versions.add(entry["values"]["Version"][1])
         keys[ident] = dict(entry["values"])
     require(keys and len(versions) == 1, "template versions differ")
-    return {"keys": keys, "version": versions.pop(), "tail_sha256": digest, "archive": original}
+    return {"keys": keys, "version": versions.pop(), "archive": original}
 
 
 def _archive_entries(archive):
@@ -535,19 +526,16 @@ def failed(reason, **extra):
     return {"state": "failed", "reason": reason, "retryable": head in RETRYABLE_REASONS, **extra}
 
 
-# TO REMOVE (decided 2026-12-17, prefix preparation 2.0.4 left it for lack of review budget): the only caller,
-# evaluate_fresh, passes a template that is None or an error and initial = current_tail_sha256 = None, so
-# everything after the "template-mismatch" return (the init fingerprint check and the release plan) is reached
-# by tests only, which use it to build plans for command() and verify(). Drop that part and both arguments,
-# and build those tests' plans through evaluate_fresh instead (test_preparation_vc_record.py).
-def evaluate(scan, mfc, template, initial, current_tail_sha256, original=None):
-    """Decide before the installer (design 3). Returns a decision dict.
+def evaluate_fresh(scan, mfc, template, original):
+    """Decide for a prefix the preparation Proton copied from its template in this launch (approach (a),
+    design 6.5), before any Wine wrote the registry back. Returns a decision dict.
 
-    ``initial`` is the init record's fingerprint entry (None for records written before 0.32.0).
-    ``template`` is read_template()'s result or an Invalid instance when it could not be read.
-    ``original`` is read_template_original()'s result, the error it raised, or None (not to be used:
-    the prefix was released before, Fable code review L3).
-    """
+    The copy holds, for a key the template had as built, its own block, and for a key DroidDeck appended,
+    the appended block after it (Wine and scan_lines take each value's last occurrence). No Wine has
+    written it back (Proton only rewrote its MachineGuid line), so the prefix's values are compared with
+    the template's (values, not bytes). ``template`` is
+    read_template()'s result (None when nothing is appended, or the error it raised); ``original`` is
+    read_template_original()'s result or the error it raised."""
     targets = {ident: entry for ident, entry in scan["keys"].items() if entry["values"]}
     count = sum(len(entry["values"]) for entry in targets.values())
     if not targets:
@@ -560,71 +548,20 @@ def evaluate(scan, mfc, template, initial, current_tail_sha256, original=None):
         return failed("uninstall-unreadable", values=count)
     if scan["uninstall"]["vc14"]:
         return failed("vc-registered-without-mfc140", values=count)
-    shape_ok = not scan["ancestor_links"] and not any(entry["occurrences"] > 1 or entry["duplicate"] or entry["link"]
-                                                      for entry in scan["keys"].values())
-    if isinstance(original, dict) and shape_ok and template_original(scan, original):
-        # Nothing inherited: the template had no DroidDeck tail when the prefix was made. Also without
-        # (or against) the init fingerprint, as nothing is written (design 14, Fable L3).
-        return {"state": "template-original", "values": count}
-    if shape_ok and read_error(original):
-        # The template-original check could not run: a read error may pass (Fable code review L1, Codex M).
-        return failed("template-unreadable:" + read_error(original), values=count)
-    if read_error(template):
-        # A read error may pass; a mismatch does not (Fable code review L6).
-        return failed("template-unreadable:" + read_error(template), values=count)
-    if isinstance(template, Exception) or template is None:
-        return failed("template-mismatch", values=count)
-    if initial is None:
-        return failed("no-initial-fingerprint", values=count)
-    if initial.get("state") != "captured":
-        return failed("initial-fingerprint-unreadable" if initial.get("state") == "unreadable" else "values-differ",
-                      values=count)
-    if initial.get("template_tail_sha256") != current_tail_sha256 or template["tail_sha256"] != current_tail_sha256:
-        return failed("template-changed", values=count)
-    if not shape_ok:
-        return failed("registry-shape", values=count)
-    current = fingerprint(scan)
-    expected = {ident: {name: value_hash(value) for name, value in values.items()}
-                for ident, values in template["keys"].items()}
-    if any(expected.get(ident) != values for ident, values in current.items()) or current != initial.get("keys"):
-        return failed("values-differ", values=count)
-    plan = {}
-    for ident, entry in targets.items():
-        archived = template["archive"].get(ident, {})
-        # Names the template had before DroidDeck are written back; the rest are deleted (design 12).
-        plan[ident] = {"values": current[ident], "kept": kept_hash(entry),
-                       "restore": {name: list(archived[name]) for name in current[ident] if name in archived},
-                       "delete_key": ident not in template["archive"] and not entry["others"] and not entry["subkeys"]}
-    return {"state": "release", "values": count, "version": template["version"], "keys": plan}
-
-
-def evaluate_fresh(scan, mfc, template, original):
-    """Decide for a prefix the preparation Proton copied from its template in this launch (approach (a),
-    design 6.5), before any Wine wrote the registry back. Returns a decision dict as evaluate() does.
-
-    The copy holds, for a key the template had as built, its own block, and for a key DroidDeck appended,
-    the appended block after it (Wine and scan_lines take each value's last occurrence). No Wine has
-    written it back (Proton only rewrote its MachineGuid line), so no init fingerprint is needed: the
-    prefix's values are compared with the template's (values, not bytes). ``template`` is
-    read_template()'s result (None when nothing is appended, or the error it raised); ``original`` is
-    read_template_original()'s result or the error it raised."""
-    targets = {ident: entry for ident, entry in scan["keys"].items() if entry["values"]}
-    count = sum(len(entry["values"]) for entry in targets.values())
-    if not targets:
-        return {"state": "absent", "values": 0}
-    if any(kind != "absent" for kind in mfc.values()):
-        return {"state": "kept-vc-present", "values": count}
     if not isinstance(template, dict):
         # Nothing appended, or an appended part without these keys (read_template() refuses it): the prefix
-        # can only hold the template's own values, which stay (design 14); anything else stops as evaluate()
-        # stops it.
-        return evaluate(scan, mfc, template, None, None, original)
-    if not scan.get("canonical", True):
-        return failed("registry-shape", values=count)
-    if scan["uninstall"]["unreadable"]:
-        return failed("uninstall-unreadable", values=count)
-    if scan["uninstall"]["vc14"]:
-        return failed("vc-registered-without-mfc140", values=count)
+        # can only hold the template's own values, which stay (design 14); anything else stops.
+        if not scan["ancestor_links"] and not any(entry["occurrences"] > 1 or entry["duplicate"] or entry["link"]
+                                                  for entry in scan["keys"].values()):
+            if isinstance(original, dict) and template_original(scan, original):
+                return {"state": "template-original", "values": count}
+            if read_error(original):
+                # The check could not run: a read error may pass (Fable code review L1, Codex M).
+                return failed("template-unreadable:" + read_error(original), values=count)
+        if read_error(template):
+            # A read error may pass; a mismatch does not (Fable code review L6).
+            return failed("template-unreadable:" + read_error(template), values=count)
+        return failed("template-mismatch", values=count)
     if read_error(original):
         return failed("template-unreadable:" + read_error(original), values=count)
     if not isinstance(original, dict):
@@ -687,7 +624,7 @@ def command(plan):
 
 
 def verify(plan, scan):
-    """The re-read after the Wine run (design 4): returns None when it passed, else a retryable reason."""
+    """The re-read after the Wine run (design 4): returns None when it passed, else the reason."""
     if not scan.get("canonical", True):
         return "registry-shape"
     if not scan["runtimes_present"]["native"] or not scan["runtimes_present"]["wow"]:

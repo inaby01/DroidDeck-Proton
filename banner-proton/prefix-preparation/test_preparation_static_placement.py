@@ -61,7 +61,7 @@ class StaticFixture(unittest.TestCase):
         f.lock_key = placement.slot_lock_key(f.destination())
 
     def plan(self):
-        return placement.plan_placement(self.f.fixture.plan(archive_from_folder=True), self.review,
+        return placement.plan_placement(self.f.fixture.plan(), self.review,
                                         self.f.store_root, self.f.settings)
 
     def apply(self, plan=None, refresh=None):
@@ -97,7 +97,7 @@ class StaticPlanTests(StaticFixture):
     def test_store_inside_steam_or_settings_is_refused(self):
         for outside in (self.f.steam / 'management', self.f.settings / 'management'):
             with self.subTest(outside=outside), self.assertRaises(Invalid):
-                placement.plan_placement(self.f.fixture.plan(archive_from_folder=True), self.review, outside, self.f.settings)
+                placement.plan_placement(self.f.fixture.plan(), self.review, outside, self.f.settings)
 
 @unittest.skipUnless(sys.platform == 'linux', 'native static placement requires Linux renameat2')
 class StaticNativeTests(StaticFixture):

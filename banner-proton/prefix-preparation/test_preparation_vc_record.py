@@ -42,7 +42,7 @@ def scan(text):
 def template(**changes):
     keys = {ident: {"Bld": ("dword", 0x8d8f), "Installed": ("dword", 1), "Major": ("dword", 14), "Minor": ("dword", 51),
                     "Rbld": ("dword", 0), "Version": ("sz", VERSION)} for ident in vc.KEYS}
-    return {"keys": keys, "version": VERSION, "tail_sha256": "a" * 64, "archive": {}, **changes}
+    return {"keys": keys, "version": VERSION, "archive": {}, **changes}
 
 
 WINE_ORIGINAL = {"Bld": ("dword", 34433), "Installed": ("dword", 1), "Major": ("dword", 14), "Minor": ("dword", 42),
@@ -64,8 +64,10 @@ def original_of(idents=ORIGINAL_KEYS):
             for ident in idents}
 
 
-def initial(text):
-    return {"state": "captured", "keys": vc.fingerprint(scan(text)), "template_tail_sha256": "a" * 64}
+def decide(text, *, mfc=None, tmpl=None, original=None):
+    """The decision for a prefix copied from a template whose archive has none of the keys (by default)."""
+    return vc.evaluate_fresh(scan(text), NO_MFC if mfc is None else mfc, template() if tmpl is None else tmpl,
+                             {} if original is None else original)
 
 
 NO_MFC = {"syswow64": "absent", "system32": "absent"}
@@ -75,7 +77,7 @@ TEMPLATE_MISSING = Invalid("template contract missing")  # Default of TemplateOr
 class ScanTests(unittest.TestCase):
     def test_reads_the_six_keys_and_keeps_other_values_as_hashes(self):
         found = scan(block() + '[Software\\\\Other] 1\n"Password"="DUMMY_SECRET_VALUE"\n')
-        self.assertEqual(set(vc.fingerprint(found)), set(vc.KEYS))
+        self.assertEqual({ident for ident, entry in found["keys"].items() if entry["values"]}, set(vc.KEYS))
         self.assertEqual(found["keys"]["native-x86"]["values"]["Version"], ("sz", VERSION))
         self.assertNotIn("DUMMY_SECRET_VALUE", repr(found))
         self.assertTrue(found["runtimes_present"]["native"] and found["runtimes_present"]["wow"])
@@ -153,10 +155,8 @@ class TemplateOriginalTests(unittest.TestCase):
     def text(self):
         return "\n".join(wine_original(ident) for ident in ORIGINAL_KEYS)
 
-    def decide(self, text, *, original=None, init="same", tmpl=TEMPLATE_MISSING, tail=None):
-        found = scan(text)
-        start = initial(text) if init == "same" else init
-        return vc.evaluate(found, NO_MFC, tmpl, start, tail, original=self.ORIGINAL if original is None else original)
+    def decide(self, text, *, original=None, tmpl=TEMPLATE_MISSING):
+        return vc.evaluate_fresh(scan(text), NO_MFC, tmpl, self.ORIGINAL if original is None else original)
 
     def write(self, archive, tail=""):
         root = tempfile.TemporaryDirectory()
@@ -197,15 +197,15 @@ class TemplateOriginalTests(unittest.TestCase):
             with self.subTest(size=size_value, digest=digest_value), self.assertRaisesRegex(Invalid, "contract missing"):
                 vc.read_template_original(path, size_value, digest_value)
 
-    def test_only_the_original_values_are_kept_without_a_fingerprint_too(self):
-        for init in ("same", None, {"state": "unreadable", "error_class": "OSError"}, initial(block())):
-            with self.subTest(init=init if init in ("same", None) else init["state"]):
-                decision = self.decide(self.text(), init=init)
-                self.assertEqual(decision, {"state": "template-original", "values": 24})
-        # A template with DroidDeck's tail but a prefix made before it (no tail in the prefix) is the same.
-        self.assertEqual(self.decide(self.text(), tmpl=template(), tail="a" * 64)["state"], "template-original")
+    def test_only_the_original_values_are_kept(self):
+        for tmpl in (None, TEMPLATE_MISSING):  # Nothing appended, or an appended part without these keys.
+            with self.subTest(tmpl=tmpl):
+                self.assertEqual(vc.evaluate_fresh(scan(self.text()), NO_MFC, tmpl, self.ORIGINAL),
+                                 {"state": "template-original", "values": 24})
+        # A prefix without the part the template has now is not this launch's copy.
+        self.assertEqual(self.decide(self.text(), tmpl=template())["reason"], "values-differ")
 
-    def test_anything_else_takes_the_earlier_path(self):
+    def test_anything_else_stops(self):
         changed = self.text().replace('"Minor"=dword:0000002a', '"Minor"=dword:00000033', 1)
         empty_extra = self.text() + "[" + esc(vc.KEYS["native-x86"]) + "] 1\n"
         extra_value = self.text().replace('"Rbld"=dword:00000000', '"Rbld"=dword:00000000\n"Other"=dword:00000001', 1)
@@ -224,22 +224,17 @@ class TemplateOriginalTests(unittest.TestCase):
         with_other = original_of()
         with_other["native-arm64"]["kept"] = vc.kept_hash(scan(extra_value)["keys"]["native-arm64"])  # Shipped with it.
         self.assertEqual(self.decide(extra_value, original=with_other)["state"], "template-original")
-        # Without the original (it could not be confirmed) the earlier result stays.
-        self.assertEqual(vc.evaluate(scan(self.text()), NO_MFC, Invalid("x"), initial(self.text()), None)["reason"],
-                         "template-mismatch")
-        # DroidDeck's values in the prefix are still released, even when the original is known.
-        tmpl = template(archive={ident: dict(WINE_ORIGINAL) for ident in ORIGINAL_KEYS})
-        self.assertEqual(self.decide(block(), tmpl=tmpl, tail="a" * 64)["state"], "release")
-        # A present MFC140 or a VC++ registration is decided first, as before.
-        found = scan(self.text())
-        self.assertEqual(vc.evaluate(found, {"syswow64": "native", "system32": "absent"}, Invalid("x"), None, None,
-                                     original=self.ORIGINAL)["state"], "kept-vc-present")
+        # The original could not be confirmed.
+        self.assertEqual(self.decide(self.text(), original=Invalid("x"))["reason"], "template-mismatch")
+        # A present MFC140 is decided first.
+        self.assertEqual(vc.evaluate_fresh(scan(self.text()), {"syswow64": "native", "system32": "absent"}, Invalid("x"),
+                                           self.ORIGINAL)["state"], "kept-vc-present")
 
     def test_an_unknown_release_reason_is_refused(self):
         # vc.failed only takes the reasons it knows (Fable review 6, L1).
         with self.assertRaises(Invalid):
             vc.failed("not-a-known-reason")
-        self.assertTrue(vc.failed("wait-timeout")["retryable"])
+        self.assertTrue(vc.failed("template-unreadable:OSError")["retryable"])
 
     def test_a_read_error_of_the_original_can_be_retried(self):
         # Fable code review L1: a read error may pass, a mismatch does not.
@@ -254,12 +249,11 @@ class TemplateOriginalTests(unittest.TestCase):
         # A stable mismatch keeps the final stop.
         self.assertEqual(self.decide(self.text(), original=Invalid("template original changed"))["reason"],
                          "template-mismatch")
-        # With a broken shape the original does not matter: the earlier final stop stays.
+        # With a broken shape the original does not matter: the stop stays final.
         linked = self.text() + "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio] 1\n#link\n"
         self.assertEqual(self.decide(linked, original=OSError(5, "io"))["reason"], "template-mismatch")
-        # Also with a readable template with DroidDeck's tail: the original decides a prefix made before the
-        # tail, so its read error stops (retryable) instead of the release (Fable re-review N1, kept on purpose).
-        self.assertEqual(self.decide(block(), original=OSError(5, "io"), tmpl=template(), tail="a" * 64)["reason"],
+        # Also with a readable appended part: the original is needed to write its values back.
+        self.assertEqual(self.decide(block(), original=OSError(5, "io"), tmpl=template())["reason"],
                          "template-unreadable:OSError")
 
     def test_links_duplicates_and_odd_lines_are_never_the_original(self):
@@ -276,50 +270,34 @@ class TemplateOriginalTests(unittest.TestCase):
         odd = self.text().replace('"Rbld"=dword:00000000', '"Rbld"=dword:0', 1)  # Not as Wine writes it.
         self.assertEqual(self.decide(odd)["reason"], "registry-shape")
 
-    def test_a_rerun_after_the_original_evaluates_again_and_a_release_is_never_judged_so(self):
-        decision = self.decide(self.text())
-        # Nothing was written: the next run decides again, the same way.
-        self.assertEqual(self.decide(self.text()), decision)
-
 
 class DecisionTests(unittest.TestCase):
-    def decide(self, text, *, mfc=NO_MFC, tmpl=None, init="same", tail="a" * 64):
-        found = scan(text)
-        start = initial(text) if init == "same" else init
-        return vc.evaluate(found, mfc, template() if tmpl is None else tmpl, start, tail)
-
     def test_inherited_values_are_released_with_empty_keys(self):
-        decision = self.decide(block())
+        decision = decide(block())
         self.assertEqual((decision["state"], decision["values"], decision["version"]), ("release", 36, VERSION))
         self.assertTrue(all(item["delete_key"] for item in decision["keys"].values()))
 
     def test_a_key_with_other_data_keeps_the_key(self):
         text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n"Other"="x"\n', 1)
-        decision = self.decide(text)
+        decision = decide(text)
         self.assertFalse(decision["keys"]["native-x86"]["delete_key"])
         self.assertTrue(decision["keys"]["wow-x64"]["delete_key"])
 
     def test_every_guard(self):
         root = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\"
         cases = {
-            "absent": self.decide("")["state"],
-            "kept": self.decide(block(), mfc={"syswow64": "native", "system32": "absent"})["state"],
-            "registered": self.decide(block() + f'[{root}{{A}}] 1\n"DisplayName"="Microsoft Visual C++ 2015-2019 '
+            "absent": decide("")["state"],
+            "kept": decide(block(), mfc={"syswow64": "native", "system32": "absent"})["state"],
+            "registered": decide(block() + f'[{root}{{A}}] 1\n"DisplayName"="Microsoft Visual C++ 2015-2019 '
                                       'Redistributable (x86) - 14.24.28127"\n')["reason"],
-            "template": self.decide(block(), tmpl=Invalid("x"))["reason"],
-            "legacy": self.decide(block(), init=None)["reason"],
-            "unreadable": self.decide(block(), init={"state": "unreadable", "error_class": "OSError"})["reason"],
-            "changed": self.decide(block(), tail="b" * 64)["reason"],
-            "shape": self.decide(block() + "[" + esc(vc.KEYS["native-x86"]) + "] 2\n")["reason"],
-            "values": self.decide(block(version="v14.40.1.00"))["reason"],
-            "since-init": self.decide(block(), init=initial(block(("native-x86",))))["reason"],
+            "template": decide(block(), tmpl=Invalid("x"))["reason"],
+            "shape": decide(block() + "[" + esc(vc.KEYS["native-x86"]) + "] 2\n")["reason"],
+            "values": decide(block(version="v14.40.1.00"))["reason"],
+            "missing": decide(block(("native-x86",)))["reason"],
         }
         self.assertEqual(cases, {"absent": "absent", "kept": "kept-vc-present", "registered": "vc-registered-without-mfc140",
                                  "template": "template-mismatch",
-                                 "legacy": "no-initial-fingerprint", "unreadable": "initial-fingerprint-unreadable",
-                                 "changed": "template-changed", "shape": "registry-shape", "values": "values-differ",
-                                 "since-init": "values-differ"})
-        self.assertFalse(self.decide(block(), init=None)["retryable"])
+                                 "missing": "values-differ", "shape": "registry-shape", "values": "values-differ"})
 
 
 class ReleaseTests(unittest.TestCase):
@@ -335,7 +313,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_verify_requires_deleted_keys_gone_and_kept_data_unchanged(self):
         text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n"Other"="x"\n', 1)
-        plan = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)["keys"]
+        plan = decide(text)["keys"]
         runtimes_only = "[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n" \
                         "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n"
         kept = "[" + esc(vc.KEYS["native-x86"]) + '] 1\n"Other"="x"\n'
@@ -349,25 +327,15 @@ class ReleaseTests(unittest.TestCase):
 class GuardDetailTests(unittest.TestCase):
     """Each guard on its own (Fable code review M2: a removed check must fail a test)."""
 
-    def evaluate(self, text, init=None, tail="a" * 64):
-        found = scan(text)
-        return vc.evaluate(found, NO_MFC, template(), initial(block()) if init is None else init, tail)
-
-    def test_link_and_value_duplicates_and_unreadable_names_stop(self):
+    def test_links_and_unreadable_names_stop(self):
         linked = block().replace(f"[{esc(vc.KEYS['wow-x64'])}] 1795176401\n", f"[{esc(vc.KEYS['wow-x64'])}] 1795176401\n#link\n")
-        self.assertEqual(self.evaluate(linked)["reason"], "registry-shape")
+        self.assertEqual(decide(linked)["reason"], "registry-shape")
         ancestor = block() + "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio] 1\n#link\n"
-        self.assertEqual(self.evaluate(ancestor)["reason"], "registry-shape")
-        twice = block().replace('"Bld"=dword:00008d8f\n', '"Bld"=dword:00008d8f\n"bld"=dword:00008d8f\n', 1)
-        self.assertEqual(self.evaluate(twice)["reason"], "registry-shape")
+        self.assertEqual(decide(ancestor)["reason"], "registry-shape")
         root = "Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\"
-        self.assertEqual(self.evaluate(block() + f'[{root}{{A}}] 1\n"DisplayName"=hex:00\n')["reason"], "uninstall-unreadable")
-        self.assertEqual(self.evaluate(block() + f'[{root}{{A}}] 1\n"DisplayName"="Microsoft Visual C++ 2015-2019 '
+        self.assertEqual(decide(block() + f'[{root}{{A}}] 1\n"DisplayName"=hex:00\n')["reason"], "uninstall-unreadable")
+        self.assertEqual(decide(block() + f'[{root}{{A}}] 1\n"DisplayName"="Microsoft Visual C++ 2015-2019 '
                                        'Redistributable (x86) - 14.24.28127"\n')["reason"], "vc-registered-without-mfc140")
-
-    def test_the_initial_template_hash_must_match(self):
-        start = {**initial(block()), "template_tail_sha256": "b" * 64}
-        self.assertEqual(self.evaluate(block(), init=start)["reason"], "template-changed")
 
     def test_mfc140_as_a_link_or_directory_counts_as_present(self):
         with tempfile.TemporaryDirectory() as root:
@@ -377,9 +345,9 @@ class GuardDetailTests(unittest.TestCase):
             self.assertEqual(vc.mfc140(Path(root))["syswow64"], "other")
 
     def test_a_template_read_error_can_be_retried_but_a_mismatch_cannot(self):
-        found = vc.evaluate(scan(block()), NO_MFC, PermissionError(13, "denied"), initial(block()), "a" * 64)
+        found = decide(block(), tmpl=PermissionError(13, "denied"))
         self.assertEqual((found["reason"], found["retryable"]), ("template-unreadable:PermissionError", True))
-        found = vc.evaluate(scan(block()), NO_MFC, Invalid("template tail changed"), initial(block()), "a" * 64)
+        found = decide(block(), tmpl=Invalid("template tail changed"))
         self.assertEqual((found["reason"], found["retryable"]), ("template-mismatch", False))
 
     def test_mfc140_duplicates_and_directories_count_as_present_without_leaking(self):
@@ -401,11 +369,11 @@ class FinalReviewTests(unittest.TestCase):
         noted = block() + "[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC] 1\n#link to elsewhere\n"
         found = scan(noted)
         self.assertEqual(found["ancestor_links"], ["software\\microsoft\\visualstudio\\14.0\\vc"])
-        self.assertEqual(vc.evaluate(found, NO_MFC, template(), initial(block()), "a" * 64)["reason"], "registry-shape")
+        self.assertEqual(vc.evaluate_fresh(found, NO_MFC, template(), {})["reason"], "registry-shape")
         child = block() + "[" + esc(vc.KEYS["wow-x86"]) + "\\\\Child] 1\n#link\n"
         found = scan(child)
         self.assertTrue(found["keys"]["wow-x86"]["link"])
-        self.assertEqual(vc.evaluate(found, NO_MFC, template(), initial(block()), "a" * 64)["reason"], "registry-shape")
+        self.assertEqual(vc.evaluate_fresh(found, NO_MFC, template(), {})["reason"], "registry-shape")
 
     def test_only_hex_data_continues_a_line_like_wine(self):
         ancestor = block() + "[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC] 1\n;note\\\n#link\n"
@@ -429,7 +397,7 @@ class FinalReviewTests(unittest.TestCase):
         text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n' + bad_hex, 1)
         found = scan(text)
         self.assertTrue(found["keys"]["native-x86"]["link"])
-        self.assertEqual(vc.evaluate(found, NO_MFC, template(), initial(block()), "a" * 64)["reason"], "registry-shape")
+        self.assertEqual(vc.evaluate_fresh(found, NO_MFC, template(), {})["reason"], "registry-shape")
 
     def test_binary_values_are_compared_by_their_bytes_and_written_forms_by_value(self):
         def kept(extra):
@@ -446,15 +414,14 @@ class FinalReviewTests(unittest.TestCase):
 
     def test_a_qword_beside_the_inherited_values_is_kept(self):
         qword = '"Other"=hex(b):01,00,00,00,00,00,00,00\n'
-        self.assertEqual(vc.evaluate(scan(f"[{esc(vc.KEYS['native-x86'])}] 1\n" + qword), NO_MFC, Invalid("x"), None,
-                                     None)["state"], "absent")
+        self.assertEqual(decide(f"[{esc(vc.KEYS['native-x86'])}] 1\n" + qword, tmpl=Invalid("x"))["state"], "absent")
         text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n' + qword, 1)
-        decision = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)
+        decision = decide(text)
         self.assertEqual((decision["state"], decision["keys"]["native-x86"]["delete_key"]), ("release", False))
 
     def test_verify_looks_at_the_whole_original_plan(self):
         text = block().replace('"Rbld"=dword:00000000\n', '"Rbld"=dword:00000000\n"Other"="x"\n', 1)
-        original = vc.evaluate(scan(text), NO_MFC, template(), initial(text), "a" * 64)["keys"]
+        original = decide(text)["keys"]
         parents = ("[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n"
                    "[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes] 1\n")
         self.assertEqual(vc.verify(original, scan(parents)), "removed-too-much")  # The kept key handled earlier is gone.
@@ -465,7 +432,8 @@ class RestoreTests(unittest.TestCase):
 
     def plan(self):
         tmpl = template(archive={ident: dict(WINE_ORIGINAL) for ident in ORIGINAL_KEYS})
-        return vc.evaluate(scan(block()), NO_MFC, tmpl, initial(block()), "a" * 64)["keys"]
+        text = "\n".join(wine_original(ident) for ident in ORIGINAL_KEYS) + "\n" + block()
+        return decide(text, tmpl=tmpl, original=original_of())["keys"]
 
     def test_original_keys_are_written_back_and_droiddecks_own_keys_deleted(self):
         plan = self.plan()
@@ -500,7 +468,7 @@ class FifthReviewTests(unittest.TestCase):
     def test_escaped_or_non_ascii_key_names_are_not_in_wines_form(self):
         octal = block() + "[Software\\\\Microsoft\\\\VisualStudio\\\\14\\0560\\\\VC] 1\n#link\n"
         self.assertFalse(scan(octal)["canonical"])
-        self.assertEqual(vc.evaluate(scan(octal), NO_MFC, template(), initial(block()), "a" * 64)["reason"], "registry-shape")
+        self.assertEqual(decide(octal)["reason"], "registry-shape")
         folded = block().replace("VisualStudio\\\\14.0\\\\VC\\\\Runtimes\\\\x64", "Visual\\x17ftudio\\\\14.0\\\\VC\\\\Runtimes\\\\x64", 1)
         self.assertFalse(scan(folded)["canonical"])
         self.assertTrue(scan(block())["canonical"])
@@ -523,17 +491,18 @@ class FifthReviewTests(unittest.TestCase):
                                 '"Version"=hex(1):' + ",".join(f"{b:02x}" for b in VERSION.encode("utf-16-le")), 1)
         found = scan(hexed)
         self.assertEqual(found["keys"]["native-x86"]["values"]["Version"][0], "raw")
-        self.assertEqual(vc.evaluate(found, NO_MFC, template(), initial(hexed), "a" * 64)["reason"], "values-differ")
+        self.assertEqual(vc.evaluate_fresh(found, NO_MFC, template(), {})["reason"], "values-differ")
 
     def test_an_escape_the_parser_does_not_read_in_a_target_value_is_not_unreadable(self):
         text = block().replace('"Version"="' + VERSION + '"', '"Version"="v14\\a"', 1)
         found = scan(text)
         self.assertEqual(found["keys"]["native-x86"]["values"]["Version"][0], "raw")
-        self.assertEqual(vc.evaluate(found, NO_MFC, template(), initial(text), "a" * 64)["reason"], "values-differ")
+        self.assertEqual(vc.evaluate_fresh(found, NO_MFC, template(), {})["reason"], "values-differ")
 
     def test_an_empty_key_of_the_template_is_kept(self):
         tmpl = template(archive={"native-x86": {}})
-        plan = vc.evaluate(scan(block()), NO_MFC, tmpl, initial(block()), "a" * 64)["keys"]
+        original = {"native-x86": {"values": {}, "kept": vc.kept_hash({"others": [], "subkeys": []})}}
+        plan = decide("[" + esc(vc.KEYS["native-x86"]) + "] 1\n" + block(), tmpl=tmpl, original=original)["keys"]
         self.assertEqual((plan["native-x86"]["restore"], plan["native-x86"]["delete_key"]), ({}, False))
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "system.reg"

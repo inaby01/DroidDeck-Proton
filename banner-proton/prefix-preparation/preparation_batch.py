@@ -157,8 +157,7 @@ def plan_placement(ctx, replacing=False):
     payload = ctx.config["payload"]
     archive = selection._archive(ctx.directory, payload)
     installation = plan_installation(archive=archive, sha512=payload["sha512"], archive_root=payload["root"],
-                                     mode=payload["mode"], steam=ctx.steam, renderer=ctx.renderer,
-                                     archive_from_folder=True, replacing=replacing)
+                                     mode=payload["mode"], steam=ctx.steam, renderer=ctx.renderer, replacing=replacing)
     return plan_static(installation, ctx.config["placement_review"], ctx.management, ctx.settings)
 
 

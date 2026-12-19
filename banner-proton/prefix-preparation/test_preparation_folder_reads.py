@@ -205,20 +205,17 @@ class ArchiveTests(unittest.TestCase):
             package.addfile(member, io.BytesIO(raw))
         self.sha512 = hashlib.sha512(self.archive.read_bytes()).hexdigest()
 
-    def test_folder_entry_ignores_timestamps_and_the_default_is_strict(self):
+    def test_the_archive_read_ignores_timestamps(self):
         with patch.object(payload, 'regular_open', side_effect=touching_open(self.archive)):
-            inventory = payload.inspect_archive_from_folder(self.archive, self.sha512, 'Tool')
+            inventory = payload.inspect_archive(self.archive, self.sha512, 'Tool')
         self.assertIn('proton', inventory.entries)
-        with patch.object(payload, 'regular_open', side_effect=touching_open(self.archive)), \
-                self.assertRaisesRegex(Invalid, 'input changed during read'):
-            payload.inspect_archive(self.archive, self.sha512, 'Tool')
 
-    def test_folder_entry_still_checks_the_whole_archive(self):
+    def test_the_archive_read_still_checks_the_whole_archive(self):
         with self.assertRaises(Invalid):
-            payload.inspect_archive_from_folder(self.archive, '0' * 128, 'Tool')
+            payload.inspect_archive(self.archive, '0' * 128, 'Tool')
         with patch.object(payload, 'regular_open', side_effect=touching_open(self.archive, grow=True)), \
                 self.assertRaises(Invalid):
-            payload.inspect_archive_from_folder(self.archive, self.sha512, 'Tool')
+            payload.inspect_archive(self.archive, self.sha512, 'Tool')
 
 
 if __name__ == '__main__':
