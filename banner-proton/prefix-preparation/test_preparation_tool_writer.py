@@ -186,6 +186,22 @@ class ToolWriterTests(unittest.TestCase):
         self.assertFalse(Path(plan.summary()["destination"]).exists())
         self.assertFalse(self.compatdata.exists())
 
+    def test_archive_timestamps_changed_during_staging_are_not_compared(self):
+        # The archive is in the operator's asset folder: shared storage changes timestamps while it is read.
+        plan, opening, archive = self.plan(), writer.regular_open, Path(self.fixture.source.archive)
+        compare, seen = writer.unchanged, []
+
+        def changed(before, after, *args, **kwargs):
+            info = archive.stat()
+            os.utime(archive, ns=(info.st_atime_ns, info.st_mtime_ns + 10**9))
+            with opening(archive, writer.MAX_ARCHIVE) as stream:
+                after = os.fstat(stream.fileno())
+            seen.append(after.st_mtime_ns != before.st_mtime_ns)
+            return compare(before, after, *args, **kwargs)
+        with self.store() as store, patch.object(writer, "unchanged", changed):
+            record = self.apply(store, plan)
+        self.assertEqual((record["status"], seen), ("installed-tree-verified", [True]))
+
     def test_archive_bytes_changed_during_staging_are_rejected(self):
         plan = self.plan()
         original = writer._stream_tree
