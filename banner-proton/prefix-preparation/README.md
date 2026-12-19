@@ -196,7 +196,8 @@ read with the profile of this tool's request record, or the default profile (sai
    gone is listed too. A place that still holds something else afterwards is left and named.
 
 Where there is one game, one preparation Proton or one operation of 3 to choose from, it is named and no
-number is asked (2.0.5); everything that changes something still asks before it does.
+number is asked (2.0.5); each operation still asks before it changes
+anything (what opening a script continues or removes is described below).
 
 ## The journal and what opening a script continues
 

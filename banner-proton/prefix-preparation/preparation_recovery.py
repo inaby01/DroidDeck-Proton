@@ -210,13 +210,15 @@ def redo(ctx, games, report):
     except FAILURES as error:
         result = {"status": "stopped", **selection.describe_error(error, "redo")}
     report.update(status=result["status"], redo=result, strong=chosen["target"]["strong"])
+    left = result.get("leftover") or result.get("prefix") in ("in-use", "removal-incomplete")
     if result["status"] == "done":
-        print("消しました。" + ("続けて準備を頼みました。ゲームを起動すると準備します。" if chosen["ending"] == "request"
+        print(("" if left else "消しました。") + ("続けて準備を頼みました。ゲームを起動すると準備します。" if chosen["ending"] == "request"
                               else "準備は頼んでいません。"), file=ctx.output)
     else:
         print(outcome_text(result) + "。", file=ctx.output)
-        if result.get("leftover") or result.get("prefix") in ("in-use", "removal-incomplete"):
-            print("prefixはDroidDeckから見えない名前に変えてあります。残りは、次にツールを開いたときに消します。", file=ctx.output)
+    if left:
+        print("前のprefixは消しきれていません。DroidDeckから見えない名前に変えてあり、残りは次にツールを開いたときに消します。",
+              file=ctx.output)
 
 
 # ---- 4: withdrawing a request ------------------------------------------------------------------------
@@ -261,6 +263,8 @@ def withdraw(ctx, games, report):
     print("依頼を取り下げます（依頼と資材の写しを消し、結果とログは retired に移し、次に開いたときに消します。prefixには触れません）。",
           file=ctx.output)
     chosen = _choose(ctx, eligible)
+    if chosen is not None:
+        selection.print_upgrade_note(ctx.management, ctx.output)  # It may be this version's first write (Codex, 2.0.5).
     if chosen is None or not confirm(ctx.stream, ctx.output, _named(chosen) + " の依頼を取り下げますか？"):
         report["status"] = "cancelled"
         print("取り消しました。", file=ctx.output)

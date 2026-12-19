@@ -620,7 +620,8 @@ class LeftoverTests(LaunchFixture):
         remove = redo._remove_tree
         with patch.object(redo, "_remove_tree", side_effect=lambda path: False if "compatdata" in str(path) else remove(path)):
             _, report, output = self.script("recovery", "2\ny\n")
-        self.assertEqual(report["redo"]["prefix"], "removal-incomplete", output)
+        self.assertEqual((report["status"], report["redo"]["prefix"]), ("done", "removal-incomplete"), output)
+        self.redo_output = output
         (self.hidden,) = [path for path in (self.steam / "steamapps/compatdata").iterdir()
                           if path.name.startswith(redo.REMOVING)]
         self.marker = self.home / ".local/state/droiddeck-prefix-preparation/tool-store/store.json"
@@ -632,6 +633,20 @@ class LeftoverTests(LaunchFixture):
 
     def writer(self):
         return json.loads(self.marker.read_text())["writer"]
+
+    def test_the_redo_says_the_prefix_is_not_gone_yet(self):
+        self.assertIn("続けて準備を頼みました。", self.redo_output)
+        self.assertIn("前のprefixは消しきれていません。", self.redo_output)
+        self.assertNotIn("消しました。", self.redo_output)
+
+    def test_a_withdrawal_says_which_version_it_shuts_out(self):
+        _, _, output = self.script("recovery", "4\nn\n")  # Removes the leftover: this version wrote last.
+        self.assertNotIn("の版は書き込めなくなり", output)
+        self.written_by("2.0.4")
+        _, report, output = self.script("recovery", "4\nn\n")
+        self.assertIsNone(report)
+        self.assertLess(output.index("このあと2.0.4の版は書き込めなくなり"), output.index("の依頼を取り下げますか？"))
+        self.assertEqual(self.writer(), "2.0.4")
 
     def test_this_versions_store_needs_no_question(self):
         _, report, output = self.script("prepare", "")
