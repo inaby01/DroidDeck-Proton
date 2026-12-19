@@ -3,10 +3,13 @@
 1. Read a prepared game's dependencies again (read-only).
 2. Prepare a game again: remove its prefix (renamed out of view first) with the tool's records and the
    request place's history, then request again when the game is assigned to this bundle's preparation
-   Proton, else stop there. The confirmation is strong (the registration ID is typed) when the
-   authentication may be lost.
+   Proton, else stop there. The last question names the game and says whether the authentication is lost.
 3. Tidy up the preparation Protons (preparation_slot_cleanup).
 4. Withdraw a request and clear its place; the prefix and its mark are not touched.
+
+Where one game (or one folder) is all there is to choose from, no number is asked (2.0.5). Until 2.0.4 a
+redo that loses the authentication asked for the registration ID to be typed; the operator types on an
+on-screen keyboard and the ID says nothing about which game it is, so the game's name is shown instead.
 """
 
 import os
@@ -43,6 +46,13 @@ def _text(value):
 
 
 def _choose(ctx, items):
+    """The chosen item, or None when cancelled. A single one is named and taken without a question: what
+    follows either only reads or asks by name."""
+    if len(items) == 1:
+        (item,) = items
+        print("対象は1本だけです: " + _text(item["title"]) + f" [ID {item['app_id']}]" + item.get("suffix", ""), file=ctx.output)
+        return item
+    print("番号でゲームを選んでください。", file=ctx.output)
     for number, item in enumerate(items, 1):
         print(f"{number}. " + _text(item["title"]) + f" [ID {item['app_id']}]" + item.get("suffix", ""), file=ctx.output)
     print("q. 取消", file=ctx.output)
@@ -74,7 +84,7 @@ def reread(ctx, games, report):
         print("依存を読み直せるゲーム（準備済みのゲーム）はありません。", file=ctx.output)
         report["status"] = "nothing"
         return
-    print("依存を読み直すゲームを選んでください（読むだけで、何も変更しません）。", file=ctx.output)
+    print("依存を読み直します（読むだけで、何も変更しません）。", file=ctx.output)
     chosen = _choose(ctx, [{"app_id": item["app_id"], "title": item["title"], "view": item} for item in items])
     if chosen is None:
         report["status"] = "cancelled"
@@ -134,7 +144,8 @@ def _redo_confirmation(ctx, chosen):
     item = chosen["view"]
     output = ctx.output
     head = _text(chosen["title"]) + f" [ID {chosen['app_id']}]"
-    if item["compat"]["folder"] == "dir":
+    present = item["compat"]["folder"] == "dir"
+    if present:
         print(head + " のprefixを消します: " + _text(item["compat"]["path"]), file=output)
         print("  prefixの中のファイルはすべて消えます（prefixの中に入れたゲーム、prefixの中に保存されたものも消えます）。"
               "戻せません。ゲームのフォルダーは消しません。", file=output)
@@ -152,18 +163,21 @@ def _redo_confirmation(ctx, chosen):
             if chosen["why_not"] == "assignment" else SKIP_TEXT.get(chosen["why_not"], chosen["why_not"])
         print("  消したあと: 消すだけで、頼めません（" + why + "）。", file=output)
     selection.print_upgrade_note(ctx.management, output)
-    if not chosen["target"]["strong"]:
-        return confirm(ctx.stream, output, "消しますか？"), after
-    print("  ソフト電池の認証は消えます。もう一度認証が要ります。", file=output)
-    print(f"消して進める場合は、このゲームの登録ID（{chosen['app_id']}）を入力してください（ほかの入力は取消）: ",
-          end="", file=output, flush=True)
-    return ctx.stream.readline(32).strip() == chosen["app_id"], after
+    name = "『" + _text(chosen["title"]) + "』"
+    if not present:
+        question = name + "の依頼の置き場所とツールの記録を片付けますか？"
+    elif chosen["target"]["strong"]:
+        print("  ソフト電池の認証も消えます。もう一度認証が要ります。", file=output)
+        question = name + "のprefixを消します。ソフト電池の認証も、prefixの中のファイルも戻せません。消しますか？"
+    else:
+        question = name + "のprefixを消します。prefixの中のファイルは戻せません。消しますか？"
+    return confirm(ctx.stream, output, question), after
 
 
 def redo(ctx, games, report):
     import preparation_launch_write as write
     import preparation_selection as selection
-    print("準備をやり直すゲームを選びます。同じ登録のまま、今のprefixを消して、新しく準備し直せるようにします。", file=ctx.output)
+    print("準備をやり直します。同じ登録のまま、今のprefixを消して、新しく準備し直せるようにします。", file=ctx.output)
     eligible, refused = redo_list(ctx, games)
     for item in refused:
         print("  やり直さないゲーム: " + _text(item["title"]) + f" [ID {item['app_id']}]（" +
@@ -237,10 +251,10 @@ def withdraw(ctx, games, report):
         report["status"] = "nothing"
         print("取り下げられる依頼はありません。", file=ctx.output)
         return
-    print("依頼を取り下げるゲームを選んでください（依頼と資材の写しを消し、結果とログは retired に移し、次に開いたときに消します。prefixには触れません）。",
+    print("依頼を取り下げます（依頼と資材の写しを消し、結果とログは retired に移し、次に開いたときに消します。prefixには触れません）。",
           file=ctx.output)
     chosen = _choose(ctx, eligible)
-    if chosen is None or not confirm(ctx.stream, ctx.output, "取り下げますか？"):
+    if chosen is None or not confirm(ctx.stream, ctx.output, "『" + _text(chosen["title"]) + "』の依頼を取り下げますか？"):
         report["status"] = "cancelled"
         print("取り消しました。", file=ctx.output)
         return

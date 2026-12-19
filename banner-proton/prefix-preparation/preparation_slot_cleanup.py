@@ -728,9 +728,17 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
         report["status"] = "earlier-only"
         return save()
 
-    def choose(count):
+    def choose(labels, prompt):
+        """The index of the chosen one, or None when cancelled. A single one is named and taken without a
+        question (2.0.5): every operation asks before it changes anything."""
+        if len(labels) == 1:
+            print("対象は1つだけです: " + labels[0], file=output)
+            return 0
+        for number, label in enumerate(labels, 1):
+            print(f"{number}. " + label, file=output)
+        print(prompt + "（qで取消）: ", end="", file=output, flush=True)
         answer = stream.readline(32).strip()
-        if not answer.isascii() or not answer.isdecimal() or not 1 <= int(answer) <= count:
+        if not answer.isascii() or not answer.isdecimal() or not 1 <= int(answer) <= len(labels):
             return None
         return int(answer) - 1
 
@@ -776,20 +784,14 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
             return closed("整理できるものはありません。")
         labels = {"delete": "使われていない準備用Protonを消す", "replace": "中身が合わないこのバンドルのProtonを置き直す",
                   "leftover": "残ったフォルダーを消す"}
-        for number, operation in enumerate(operations, 1):
-            print(f"{number}. " + labels[operation], file=output)
-        print("操作の番号（qで取消）: ", end="", file=output, flush=True)
-        index = choose(len(operations))
+        index = choose([labels[operation] for operation in operations], "操作の番号")
         if index is None:
             return closed("取り消しました。")
         operation = operations[index]
         report["operation"] = operation
         stage = "cleanup-" + operation
         if operation == "delete":
-            for number, (name, _) in enumerate(removable, 1):
-                print(f"{number}. " + text(name), file=output)
-            print("消すProtonの番号（qで取消）: ", end="", file=output, flush=True)
-            index = choose(len(removable))
+            index = choose([text(name) for name, _ in removable], "消すProtonの番号")
             if index is None:
                 return closed("取り消しました。")
             name, pin = removable[index]

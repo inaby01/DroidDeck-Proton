@@ -27,31 +27,47 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
         super().setUp()
         self.environment["DDNATV_ROOT"] = "/"  # Without proot, as DroidDeck 0.8.0 and later always run.
         self.place_and_adopt()
-        self.old = self.steam / "compatibilitytools.d" / OLD
-        INSTALL["extract_fixture"](self.source.archive, self.old)
-        INSTALL["adopt"](self.old, OLD_TOOL)
+        self.old = self.add_old(OLD, OLD_TOOL, "e")
+
+    def add_old(self, name, tool, digit):
+        """Another preparation Proton this tool placed earlier and DroidDeck adopted."""
+        folder = self.steam / "compatibilitytools.d" / name
+        INSTALL["extract_fixture"](self.source.archive, folder)
+        INSTALL["adopt"](folder, tool)
         store_root = self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
         with PrivateStore(store_root) as store, store.locked("0" * 64):
-            store.write_record("installations", "installation-" + "e" * 32 + ".json",
-                               {"schema_version": 1, "tool_version": "1.4.3", "installation_id": "installation-" + "e" * 32,
+            store.write_record("installations", "installation-" + digit * 32 + ".json",
+                               {"schema_version": 1, "tool_version": "1.4.3", "installation_id": "installation-" + digit * 32,
                                 "app_id": KEY, "input_digest": "f" * 64, "status": "installed-tree-verified",
-                                "phase": "post-verified", "staging_name": ".prefix-preparation-staging-" + "e" * 32,
-                                "directory": OLD, "published": True, "preparation_complete": False,
+                                "phase": "post-verified", "staging_name": ".prefix-preparation-staging-" + digit * 32,
+                                "directory": name, "published": True, "preparation_complete": False,
                                 "created_ns": time.time_ns()})
+        return folder
 
     def tidy(self, answers):
         return self.script("recovery", "3\n" + answers)
 
     def test_an_unused_old_slot_is_deleted_after_one_confirmation(self):
-        _, report, output = self.tidy("1\n1\nn\n")
+        _, report, output = self.tidy("n\n")
         self.assertIsNone(report)
         self.assertIn("消せないProton: " + SLOT + ": このバンドルのProtonは配布物と一致しています", output)
         self.assertTrue(self.old.is_dir())
-        _, report, output = self.tidy("1\n1\ny\n")
+        _, report, output = self.tidy("y\n")
         self.assertEqual((report["status"], report["operation"], report["removable"]), ("done", "delete", [OLD]), output)
         self.assertFalse(os.path.lexists(self.old))
         self.assertEqual([path for path in self.old.parent.iterdir() if path.name.startswith(removal.REMOVING)], [])
         self.assertTrue(self.slot.is_dir())
+
+    def test_one_of_two_unused_slots_is_chosen_by_its_number_and_named(self):
+        other = self.add_old(OLD.replace("r3", "r2"), OLD_TOOL.replace("r3", "r2"), "d")
+        _, report, output = self.tidy("3\ny\n")
+        self.assertIsNone(report)
+        self.assertIn("消すProtonの番号（qで取消）", output)
+        _, report, output = self.tidy("2\ny\n")
+        self.assertIn(OLD + " を消しますか？", output)
+        self.assertEqual(report["status"], "done", output)
+        self.assertFalse(os.path.lexists(self.old))
+        self.assertTrue(other.is_dir())
 
     def test_a_slot_a_game_points_to_or_a_prefix_links_into_is_kept(self):
         self.map({KEY: TOOL, "77": OLD_TOOL})
@@ -91,7 +107,7 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
     def test_a_stopped_deletion_waits_while_its_hidden_folder_is_used(self):
         import preparation_slot_cleanup as cleanup
         with patch.object(cleanup, "_remove_hidden", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            self.tidy("1\n1\ny\n")
+            self.tidy("y\n")
         hidden = [path for path in self.old.parent.iterdir() if path.name.startswith(removal.REMOVING)]
         self.assertEqual(len(hidden), 1)
         with patch("preparation_processes.observe_slot_users", return_value={"clear": False, "users": 1, "unknown": 0}):

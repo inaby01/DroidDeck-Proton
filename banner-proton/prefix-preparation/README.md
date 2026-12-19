@@ -15,9 +15,11 @@ It never writes DroidDeck's settings (`config.vdf`, `games.json`, `state.json`):
 made on DroidDeck's screen. Placing and requesting wait for the operator to confirm what was listed.
 Before the list, on opening `prepare.sh` or `recovery.sh` 2 or 4, an interrupted run of this tool is
 continued, a request place it made and left right away is removed, and what runs that are over moved to
-`retired/` is removed (2.0.3); these do not wait for a confirmation.
+`retired/` is removed (2.0.3); these do not wait for a confirmation. A prefix an earlier redo hid but
+could not remove is removed too; when an earlier version of the tool wrote the store last, this is asked
+first (2.0.5).
 
-Current version: 2.0.4 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 2.0.5 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -180,8 +182,9 @@ read with the profile of this tool's request record, or the default profile (sai
    the private `retired` folder; the old request is withdrawn first. When the game is assigned to this
    bundle's usable preparation Proton and a request can be written (checked before anything is
    removed), the run continues with a new request; otherwise it stops after the removal and says why.
-   The confirmation is strong (the registration ID is typed: the authentication is lost) when the mark
-   says prepared or cannot be read, another runtime used an unfinished prefix or `pfx` is not a folder; else one yes/no. A prefix
+   The last question (yes/no) names the game and what cannot be brought back: the files in the prefix and,
+   when the mark says prepared or cannot be read, another runtime used an unfinished prefix or `pfx` is
+   not a folder, the authentication (until 2.0.4 the registration ID had to be typed then). A prefix
    without mark that holds SoftDenchi is refused (since 2.0.3 also one 1.x prepared) (it may have been prepared by hand), as is one with a registered EXE inside.
 3. Tidy up preparation Protons: delete one this tool placed that no setting names, no process uses and
    no prefix links into; replace the bundle's when it does not match the payload (the new tree is
@@ -192,6 +195,9 @@ read with the profile of this tool's request record, or the default profile (sai
    `preparing` (prepare.sh or the redo handle an unfinished prefix). The place of a registration that is
    gone is listed too. A place that still holds something else afterwards is left and named.
 
+Where there is one game, one preparation Proton or one operation of 3 to choose from, it is named and no
+number is asked (2.0.5); everything that changes something still asks before it does.
+
 ## The journal and what opening a script continues
 
 Each request, redo and withdrawal is recorded in the private store (`redos/redo-<32 hex>.json`, schema 2)
@@ -201,7 +207,9 @@ the) prefix and retire the records, move the place's history, write the asset co
 request (`launch-requests/<ID>.json`), write `request.json`. A run that stopped part way is continued
 the next time `prepare.sh` or `recovery.sh` 2 or 4 opens; it is closed without a request when the state
 changed since the confirmation, a game runs or the assets no longer match. A 1.x redo record
-(schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed once this version has written to the store (a store an earlier version wrote last keeps them until then). A redo 2.0.2 began for a game 1.x prepared and that stopped
+(schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed. When an earlier version wrote the store
+last, removing them would shut that version out, so it is asked first (2.0.5); they stay when it is
+declined, and it is not offered while a run only 2.0.2 can go on with waits (below). A redo 2.0.2 began for a game 1.x prepared and that stopped
 before anything moved is left to 2.0.2 (not closed, nothing written) while 2.0.2 wrote the store last;
 once 2.0.3 or later wrote to it, the run is closed like any other changed one.
 
