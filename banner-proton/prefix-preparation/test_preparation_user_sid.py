@@ -191,6 +191,14 @@ class KeepTests(Fixture):
         self.assertEqual(path.read_text(), OTHER + "\n")
         self.assertEqual(self.listing(), [user_sid.MARKER, user_sid.SID_FILE])
 
+    def test_a_failure_after_the_value_was_placed_leaves_it_for_the_next_run(self):
+        self.mark()
+        with patch.object(user_sid.os, "fsync", side_effect=[None, OSError(5, "I/O error")]), self.assertRaises(OSError):
+            self.keep()
+        self.assertEqual((self.pfx / user_sid.SID_FILE).read_text(), self.SID + "\n")
+        self.assertEqual(self.listing(), [user_sid.MARKER, user_sid.SID_FILE])
+        self.assertEqual(self.keep(), "present")
+
     def test_a_temporary_file_of_another_run_stays(self):
         self.mark()
         left = self.pfx / (user_sid.TEMPORARY + "0" * 16)

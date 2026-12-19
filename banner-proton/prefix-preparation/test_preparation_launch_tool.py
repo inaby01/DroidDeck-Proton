@@ -1005,6 +1005,10 @@ class KeepSidTests(LaunchFixture):
         self.prepare_started()
         self.value.unlink()
         self.assertIsNone(target())
+        # Prepared, the mark not rewritten yet (the result of the same request says done).
+        self.prepare_started(state="done")
+        self.value.unlink()
+        self.assertTrue(target()["eligible"])
         # Without a mark the marker may be left from a launch that stopped early (Codex review of 2.0.5, high).
         mark.unlink()
         shutil.rmtree(self.place())

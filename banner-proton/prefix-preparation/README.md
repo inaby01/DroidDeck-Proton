@@ -170,8 +170,8 @@ last; an exit is shown only when its operation would accept the game). The state
 | A prefix the tool did not prepare | no mark, no place, a prefix (since 2.0.3 also a game 1.x prepared). |
 
 A stop because the registration ID of the launch did not match (`launch-id`) hides "start the game"
-and names the withdrawal or the redo. A prefix the preparation Proton's SID step would stop (no valid
-SID value and no marker of the current machine-id) says so, in the state too, and offers `recovery.sh` 5 (2.0.5), or the
+and names the withdrawal or the redo. A prefix whose launch would stop at the SID (no valid SID
+value and no marker of the current machine-id, or a value file that is not valid, whatever the marker) says so, in the state too, and offers `recovery.sh` 5 (2.0.5), or the
 redo where the marker does not give the SID. The dependencies are
 read with the profile of this tool's request record, or the default profile (said so).
 
@@ -202,7 +202,8 @@ read with the profile of this tool's request record, or the default profile (sai
    of `/etc/machine-id` the prefix was made with, and the uid is 0 without proot, which is all Wine makes
    the SID from. A new Linux runtime has another `/etc/machine-id`, and the preparation Proton then stops a
    prefix without the value; since the marker stays as it was, this works before and after that. Nothing
-   else in the prefix is written (outside it, the result JSON and the private store's lock files), an existing
+   else stays in the prefix (the value is written as a temporary file first and renamed); outside it, the
+   result JSON and the private store (made when there is none) with its lock files are written. An existing
    file is never replaced, and a prefix without a readable marker is refused. A prefix without the mark of a
    preparation is not offered: its marker may be left from a launch that stopped before the prefix was made.
    It runs only without proot as root (not in a desktop run as the app's own user). A game prepared later
