@@ -467,8 +467,8 @@ elsewhere.
 
 `patches/softdenchi-user-sid.patch` (ours, applied after the SoftDenchi patch) makes the wineserver
 use the user SID a prefix keeps in `pfx/.softdenchi-user-sid` (`S-1-5-21-<n>-<n>-<n>-1000`, written by
-the prefix preparation tool 1.x under proot), so the SID stays the same when DroidDeck runs games without
-proot, where `getuid()` is 0. A file that is there but not valid stops the wineserver with exit code 1.
+the prefix preparation tool: 1.x under proot, `recovery.sh` 5 since 2.0.5 from the marker below), so the SID
+stays the same when DroidDeck runs games without proot, where `getuid()` is 0, or when `/etc/machine-id` changes. A file that is there but not valid stops the wineserver with exit code 1.
 `PROTON_SOFTDENCHI_SID_LOG=1` makes it write one line, without the SID, when it uses the file. The
 file `softdenchi_user_sid_support` in the distribution tells the tool this. Without proot, `proton`
 (`softdenchi_sid.py`) stops a launch, before Wine starts, of an existing prefix that has neither a

@@ -843,10 +843,32 @@ class KeepSidTests(LaunchFixture):
         self.marker.write_text(self.MADE_WITH + "\n")
         self.machine_id = self.root / "machine-id"
         self.machine_id.write_text("f" * 32 + "\n")  # The runtime was replaced after the preparation.
-        for patched in (patch.object(user_sid, "MACHINE_ID", self.machine_id),
-                        patch.object(user_sid, "runs_as_marked", return_value=True)):
+        self.as_marked = patch.object(user_sid, "runs_as_marked", return_value=True)
+        for patched in (patch.object(user_sid, "MACHINE_ID", self.machine_id), self.as_marked):
             patched.start()
             self.addCleanup(patched.stop)
+
+    @unittest.skipIf(os.getuid() == 0, "the hook's view differs from the kernel's only for an ordinary user")
+    def test_with_the_owners_the_hook_shows(self):
+        # As on the device: DDNATV_ROOT, getuid() and stat owners 0, fstat the real owner; nothing else replaced.
+        self.as_marked.stop()
+        self.environment["DDNATV_ROOT"] = "/nonexistent"
+        real, lstat, stat = os.getuid(), os.lstat, os.stat
+
+        def shown(function):
+            def call(path, *args, **keywords):
+                found = function(path, *args, **keywords)
+                return found if isinstance(path, int) else common._adjusted(found, (real, os.getresgid()[0]), (0, 0))
+            return call
+        with patch.object(os, "getuid", return_value=0), patch.object(os, "getgid", return_value=0), \
+                patch.object(os, "lstat", shown(lstat)), patch.object(os, "stat", shown(stat)), \
+                patch.object(os, "fstat", os.fstat), patch.object(common, "_KERNEL_STAT", shown(stat)), \
+                patch.object(common, "_OWNER_VIEW", []):
+            _, report, output = self.script("recovery", "5\ny\n")
+            self.assertEqual(report["status"], "done", output)
+            self.assertFalse(self.script("status")[1]["games"][0]["sid_stop_expected"])
+        self.assertEqual(self.value.read_text(), self.SID)
+        self.assertEqual(self.value.stat().st_uid, real)
 
     def without_file(self, path):
         return {name: data for name, data in self.tree(self.compatdata()).items() if name != "pfx/" + path.name}
@@ -915,6 +937,7 @@ class KeepSidTests(LaunchFixture):
         with patch.object(user_sid, "runs_as_marked", return_value=False):
             _, report, output = self.script("recovery", "5\ny\n")
         self.assertEqual((report["status"], report["reason"]), ("stopped", "not-native-root"))
+        self.assertIn("やり直しは要りません", output)
         self.assertEqual(before, self.tree(self.compatdata()))
 
     def test_a_game_that_changed_after_the_confirmation_is_left(self):
@@ -928,6 +951,17 @@ class KeepSidTests(LaunchFixture):
             _, report, _ = self.script("recovery", "5\ny\n")
         self.assertEqual(report["games"][0]["reason"], "changed-since-confirmation")
         self.assertFalse(self.value.exists())
+
+    def test_a_value_another_terminal_wrote_meanwhile_counts_as_kept(self):
+        import preparation_recovery as recovery
+        original = recovery._keep_one
+
+        def written(*args):
+            user_sid.keep_from_marker(self.pfx)
+            return original(*args)
+        with patch.object(recovery, "_keep_one", written):
+            _, report, output = self.script("recovery", "5\ny\n")
+        self.assertEqual((report["status"], report["games"][0]["status"]), ("done", "present"), output)
 
     def test_one_failure_does_not_keep_the_others(self):
         shutil.copytree(self.compatdata(), self.compatdata("77"))

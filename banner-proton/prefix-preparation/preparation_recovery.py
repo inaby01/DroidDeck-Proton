@@ -40,11 +40,11 @@ WITHDRAW_REFUSED_TEXT = {
     "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
     "journal-unfinished": "前の依頼・やり直しの続きが終わっていません",
 }
-KEEP_REFUSED_TEXT = {
+KEEP_REFUSED_TEXT = {  # What recovery.sh 5 does not write a value for.
     "value-unusable": "SIDの値のファイルが正しくないか、読めません",
     "mark-unreadable": "prefixの印を読めません",
-    "partial": "作りかけのprefixです（次の起動で作り直されます）",
-    "journal-unfinished": "前の依頼・やり直しの続きが終わっていません",
+    "partial": "作りかけのprefixです（status.sh で状態を見てください）",
+    "journal-unfinished": "前の依頼・やり直しの続きが終わっていません。prepare.sh を開くと続きを行います",
     "no-marker": "prefixを作ったときの目印がないか正しくないので、元のSIDが分かりません",
 }
 KEEP_OUTCOME_TEXT = {
@@ -303,6 +303,8 @@ def _keep_one(ctx, key, title):
         again = view_of.observe(ctx, key, title, view_of.read_settings(ctx.steam, ctx.settings),
                                 view_of.bundle_slot(ctx.config))
         target = view_of.sid_target(again, ctx.environment)
+        if target is not None and target["reason"] == "kept":
+            return {"status": "present"}  # Written from another terminal meanwhile.
         if target is None or not target["eligible"]:
             return {"status": "stopped", "reason": "changed-since-confirmation"}
         if not write._stopped_view(ctx, key):
@@ -318,7 +320,9 @@ def keep_sid(ctx, games, report):
           "（入れ替わって止まったあとでも使えます）。", file=output)
     if not runs_as_marked(ctx.environment):
         report.update(status="stopped", reason="not-native-root")
-        print("この環境では書けません（proot なしで、利用者が root のときだけ書けます）。何もしていません。", file=output)
+        print("この環境では書けません（proot なしで、利用者が root のときだけ書けます）。何もしていません。"
+              "デスクトップを一般の利用者で動かしているときは、それをやめてから開き直してください。prefixのやり直しは要りません。",
+              file=output)
         return
     eligible, kept = [], 0
     for item in _views(ctx, games):

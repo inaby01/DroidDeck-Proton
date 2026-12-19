@@ -155,12 +155,11 @@ def runs_as_marked(environment=None):
     return without_proot(environment) and os.getuid() == MARKED_UID
 
 
-def keep_from_marker(pfx, rename=None):
+def keep_from_marker(pfx):
     """Write the value of the SID ``pfx`` was made with, taken from the marker in the same opened folder:
     "written", or "present" when that value is there already. Anything else at the name stops, and nothing is
     replaced: a temporary file of its own name is written, read back, then renamed without replacing."""
     from preparation_publication import _rename_function, rename_noreplace
-    rename = _rename_function() if rename is None else rename
     directory_fd = _open_directory(pfx)
     temporary = None
     try:
@@ -178,7 +177,7 @@ def keep_from_marker(pfx, rename=None):
             finally:
                 os.close(descriptor)
             require(_read_small(directory_fd, temporary, SID_LIMIT, True) == ("ok", raw), "user SID file did not read back")
-            rename_noreplace(rename, directory_fd, temporary, directory_fd, SID_FILE)
+            rename_noreplace(_rename_function(), directory_fd, temporary, directory_fd, SID_FILE)
             temporary = None
             os.fsync(directory_fd)
             require(read_value(directory_fd) == ("valid", sid), "user SID file did not read back")

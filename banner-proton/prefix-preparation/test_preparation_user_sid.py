@@ -120,8 +120,8 @@ class KeepTests(Fixture):
     def mark(self, data=b"0123456789abcdef\n"):
         (self.pfx / user_sid.MARKER).write_bytes(data)
 
-    def keep(self, **options):
-        return user_sid.keep_from_marker(self.pfx, **options)
+    def keep(self):
+        return user_sid.keep_from_marker(self.pfx)
 
     def test_the_value_of_the_marker_is_written_once(self):
         self.mark()
