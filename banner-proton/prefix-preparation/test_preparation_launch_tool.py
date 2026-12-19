@@ -9,6 +9,7 @@ import io
 import json
 import os
 import runpy
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,10 +27,13 @@ import preparation_launch_write as write
 import preparation_redo as redo
 import preparation_selection as selection
 import preparation_status as status
+import preparation_user_sid as user_sid
 from preparation_common import Invalid
 from preparation_store import PrivateStore
 
 VERSION = CUSTOM["VERSION"]
+# The preparation Proton's own step: beside this folder in the container's input, one further up in the repository.
+SID_STEP = next(path for path in (HERE.parent / "softdenchi_sid.py", HERE.parents[1] / "softdenchi_sid.py") if path.is_file())
 SLOT = "SoftDenchi-Prep-Proton " + VERSION
 TOOL = "SoftDenchi-Prep-Proton-" + VERSION
 KEY = "42"
@@ -819,6 +823,174 @@ class OldRecordsTests(LaunchFixture):
         self.assertFalse((store_root / "retired" / report["redo"]["redo_id"] / "game-prefixes").exists())
         self.assertTrue(list((store_root / "game-prefixes").glob("*.json")))
         self.assertTrue((self.place() / "request.json").exists())
+
+
+@unittest.skipUnless(os.uname().sysname == "Linux", "renameat2 is Linux only")
+class KeepSidTests(LaunchFixture):
+    """recovery.sh 5 and status.sh's way out of a stop at the SID step (2.0.5)."""
+
+    MADE_WITH = "0123456789abcdef"
+    SID = "S-1-5-21-19088743-2309737967-0-1000\n"
+
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+        self.script("prepare", "y\n")
+        self.prepared()
+        self.pfx = self.compatdata() / "pfx"
+        self.value, self.marker = self.pfx / user_sid.SID_FILE, self.pfx / user_sid.MARKER
+        self.value.unlink()
+        self.marker.write_text(self.MADE_WITH + "\n")
+        self.machine_id = self.root / "machine-id"
+        self.machine_id.write_text("f" * 32 + "\n")  # The runtime was replaced after the preparation.
+        for patched in (patch.object(user_sid, "MACHINE_ID", self.machine_id),
+                        patch.object(user_sid, "runs_as_marked", return_value=True)):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def without_file(self, path):
+        return {name: data for name, data in self.tree(self.compatdata()).items() if name != "pfx/" + path.name}
+
+    def test_a_replaced_runtime_is_shown_then_kept_and_the_prefix_stays(self):
+        _, report, output = self.script("status")
+        (game,) = report["games"]
+        self.assertTrue(game["sid_stop_expected"])
+        self.assertIn("keep-sid", game["exits"])
+        self.assertLess(game["exits"].index("keep-sid"), game["exits"].index("redo"))  # redo: the fixture's dependencies
+        self.assertIn("recovery.sh の5", output)
+        before = self.tree(self.compatdata())
+        _, report, output = self.script("recovery", "5\ny\n")
+        self.assertEqual((report["status"], report["games"]), ("done", [{"app_id": KEY, "status": "written"}]), output)
+        self.assertEqual(self.value.read_text(), self.SID)
+        self.assertEqual(before, self.without_file(self.value))
+        self.assertNotIn("S-1-5-21", output + json.dumps(report))
+        _, report, _ = self.script("status")
+        (game,) = report["games"]
+        self.assertFalse(game["sid_stop_expected"])
+        self.assertNotIn("keep-sid", game["exits"])
+        self.assertEqual(game["sid_keep"], {"eligible": False, "reason": "kept"})
+        code, report, output = self.script("recovery", "5\n")
+        self.assertEqual((code, report), (0, None))
+        self.assertIn("値がすでにあるゲーム: 1本", output)
+
+    def test_verified_dependencies_leave_only_the_value_as_the_way_out(self):
+        with patch.object(status, "read_dependencies", return_value={"state": "verified", "items": [], "basis": "default",
+                                                                     "profile_id": "x"}):
+            self.assertEqual(self.row()["exits"], ["keep-sid"])
+            self.marker.write_text("broken")
+            self.assertEqual(self.row()["exits"], ["redo"])
+
+    def test_before_the_runtime_changes_it_is_offered_by_recovery_only(self):
+        self.machine_id.write_text(self.MADE_WITH + "0" * 16 + "\n")
+        _, report, output = self.script("status")
+        self.assertFalse(report["games"][0]["sid_stop_expected"])
+        self.assertNotIn("keep-sid", report["games"][0]["exits"])
+        _, report, output = self.script("recovery", "5\ny\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertEqual(self.value.read_text(), self.SID)
+
+    def test_the_preparation_protons_own_step_stops_before_and_passes_after(self):
+        step = runpy.run_path(str(SID_STEP))
+        native = {"DDNATV_ROOT": "/r"}
+        with self.assertRaises(step["Stop"]):
+            step["before_session"](str(self.pfx), native, "waitforexitandrun", str(self.machine_id))
+        self.script("recovery", "5\ny\n")
+        self.assertIsNone(step["before_session"](str(self.pfx), native, "waitforexitandrun", str(self.machine_id)))
+
+    def test_the_marker_is_the_one_the_preparation_proton_puts(self):
+        step = runpy.run_path(str(SID_STEP))
+        fresh = self.root / "fresh"
+        self.machine_id.write_text(self.MADE_WITH + "0" * 16 + "\n")
+        self.assertEqual(step["before_session"](str(fresh), {"DDNATV_ROOT": "/r"}, "run", str(self.machine_id)), "marked")
+        self.assertEqual(user_sid.keep_from_marker(fresh), "written")
+        self.assertEqual((fresh / user_sid.SID_FILE).read_text(), self.SID)
+
+    def test_cancelled_running_and_the_wrong_user_write_nothing(self):
+        before = self.tree(self.compatdata())
+        self.assertEqual(self.script("recovery", "5\nn\n")[:2], (0, None))
+        with patch.object(write, "_stopped_view", return_value=False):
+            _, report, output = self.script("recovery", "5\ny\n")
+        self.assertEqual((report["status"], report["games"][0]["reason"]), ("partial", "game-or-wine-running"))
+        self.assertIn("控えられなかったゲームが1本", output)
+        with patch.object(user_sid, "runs_as_marked", return_value=False):
+            _, report, output = self.script("recovery", "5\ny\n")
+        self.assertEqual((report["status"], report["reason"]), ("stopped", "not-native-root"))
+        self.assertEqual(before, self.tree(self.compatdata()))
+
+    def test_a_game_that_changed_after_the_confirmation_is_left(self):
+        import preparation_recovery as recovery
+        original = recovery._keep_one
+
+        def changed(*args):
+            self.marker.unlink()
+            return original(*args)
+        with patch.object(recovery, "_keep_one", changed):
+            _, report, _ = self.script("recovery", "5\ny\n")
+        self.assertEqual(report["games"][0]["reason"], "changed-since-confirmation")
+        self.assertFalse(self.value.exists())
+
+    def test_one_failure_does_not_keep_the_others(self):
+        shutil.copytree(self.compatdata(), self.compatdata("77"))
+        self.map({KEY: TOOL, "77": TOOL})
+        original = user_sid.keep_from_marker
+
+        def failing(pfx):
+            if Path(pfx).parent.name == KEY:
+                raise OSError(28, "no space")
+            return original(pfx)
+        with patch.object(user_sid, "keep_from_marker", failing):
+            _, report, output = self.script("recovery", "5\ny\n")
+        self.assertEqual([(item["app_id"], item["status"]) for item in report["games"]], [(KEY, "stopped"), ("77", "written")])
+        self.assertEqual(report["status"], "partial", output)
+        self.assertTrue((self.compatdata("77") / "pfx" / user_sid.SID_FILE).exists())
+
+    def test_which_prefixes_it_speaks_of(self):
+        def target():
+            return view_of.sid_target(self.view())
+        self.assertEqual(target(), {"eligible": True, "reason": None})
+        self.value.write_text("hello")
+        self.assertEqual(target()["reason"], "value-unusable")
+        self.value.unlink()
+        self.marker.unlink()
+        self.assertEqual(target()["reason"], "no-marker")
+        self.marker.write_text(self.MADE_WITH + "\n")
+        mark = self.compatdata() / launch.MARK
+        done = mark.read_bytes()
+        mark.write_bytes(b"?")
+        self.assertEqual(target()["reason"], "mark-unreadable")
+        mark.write_bytes(done)
+        unfinished = self.view()
+        unfinished["store"]["unfinished"] = True
+        self.assertEqual(view_of.sid_target(unfinished)["reason"], "journal-unfinished")
+        self.prepare_started()
+        self.value.unlink()
+        self.assertEqual(target()["reason"], "partial")
+        # Made by the preparation Proton without a request: the marker says as much, so it is kept too.
+        mark.unlink()
+        self.assertTrue(target()["eligible"])
+        # No registry yet: the preparation Proton makes the marker anew, so there is nothing to keep.
+        registry = self.pfx / "system.reg"
+        registry.rename(self.pfx / "aside")
+        self.assertIsNone(target())
+        (self.pfx / "aside").rename(registry)
+        # Nothing of the preparation Proton in it: not spoken of.
+        self.marker.unlink()
+        self.assertIsNone(target())
+
+    def test_the_other_rows_name_it_too(self):
+        shutil.rmtree(self.place())
+        (self.compatdata() / launch.MARK).unlink()
+        self.assertEqual((self.row()["state"], self.row()["exits"]), ("untouched", ["keep-sid", "other-proton"]))
+        name = "SoftDenchi-Prep-Proton-11-12.8-softdenchi-r3"
+        other = self.steam / "compatibilitytools.d/SoftDenchi-Prep-Proton 11-12.8-softdenchi-r3"
+        INSTALL["extract_fixture"](self.source.archive, other)
+        INSTALL["adopt"](other, name)
+        self.map({KEY: name})
+        self.assertEqual((self.row()["state"], self.row()["exits"]), ("previous", ["choose", "keep-sid"]))
+        self.marker.unlink()
+        self.assertEqual(self.row()["exits"], ["choose", "redo"])
+        self.map({KEY: TOOL})
+        self.assertEqual(self.row()["exits"], ["other-proton", "redo"])
 
 
 class JournalTests(LaunchFixture):

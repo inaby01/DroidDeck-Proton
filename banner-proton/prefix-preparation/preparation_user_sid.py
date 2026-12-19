@@ -1,15 +1,20 @@
-"""The Windows user SID a prefix keeps for DroidDeck's run without proot (design: app update 7), read only.
+"""The Windows user SID a prefix keeps for DroidDeck's run without proot (design: app update 7).
 
 Wine's wineserver makes the user SID ``S-1-5-21-<a>-<b>-<uid>-1000`` from the first 16 characters of
 /etc/machine-id and getuid(). Without proot getuid() is 0, so the SID of a prefix made under proot would
 change; the preparation Proton (r2 and later) uses the SID kept in ``pfx/.softdenchi-user-sid`` instead,
-and marks a prefix it made without proot (``.softdenchi-created-without-proot``). 2.0.0 no longer writes
-the value (1.x did, under proot); status.sh reads both to tell whether the Proton's SID step would stop a
-launch (design 7.3).
+and marks a prefix it made without proot (``.softdenchi-created-without-proot``). status.sh reads both to
+tell whether the Proton's SID step would stop a launch (design 7.3).
+
+The marker holds the 16 characters of /etc/machine-id the prefix was made with, and getuid() was 0 then
+(the marker is only put without proot): together they are all the wineserver made the SID from. So
+recovery.sh 5 (2.0.5) writes the value from the marker, before or after a new Linux runtime changed
+/etc/machine-id; the current machine-id is not used. (1.x computed the value under proot instead.)
 """
 
 import os
 import re
+import secrets
 import stat
 from pathlib import Path
 
@@ -19,6 +24,8 @@ SID_FILE = ".softdenchi-user-sid"
 MARKER = ".softdenchi-created-without-proot"
 MACHINE_ID = Path("/etc/machine-id")
 SID_LIMIT = 64
+TEMPORARY = SID_FILE + ".tmp-"
+MARKED_UID = 0  # What getuid() answers without proot, where alone the marker is put.
 _NUMBER = r"(0|[1-9][0-9]{0,9})"
 _SID = re.compile(r"S-1-5-21-" + _NUMBER + "-" + _NUMBER + "-" + _NUMBER + r"-1000\n?")
 _HEX16 = re.compile(r"[0-9A-Fa-f]{16}")
@@ -129,12 +136,72 @@ def read_marker(directory_fd, machine):
     return "other"
 
 
+def marker_sid(directory_fd):
+    """The SID the prefix was made with, from its marker, or None when there is no marker in the form the
+    preparation Proton writes (16 hexadecimal characters and a newline)."""
+    state, data = _read_small(directory_fd, MARKER, 64, False)
+    if state != "ok" or len(data) != 17 or data[16:] != b"\n":
+        return None
+    try:
+        machine = data[:16].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    return sid_from(machine, MARKED_UID) if _HEX16.fullmatch(machine) else None
+
+
+def runs_as_marked(environment=None):
+    """Whether this process has what the marker stands for: no proot and getuid() 0. Not under proot, and not
+    in DroidDeck's desktop run as the app's own user (DDNATV_USER=app), where games could have another uid."""
+    return without_proot(environment) and os.getuid() == MARKED_UID
+
+
+def keep_from_marker(pfx, rename=None):
+    """Write the value of the SID ``pfx`` was made with, taken from the marker in the same opened folder:
+    "written", or "present" when that value is there already. Anything else at the name stops, and nothing is
+    replaced: a temporary file of its own name is written, read back, then renamed without replacing."""
+    from preparation_publication import _rename_function, rename_noreplace
+    rename = _rename_function() if rename is None else rename
+    directory_fd = _open_directory(pfx)
+    temporary = None
+    try:
+        sid = marker_sid(directory_fd)
+        require(sid is not None, "no readable marker in this prefix")
+        state, kept = read_value(directory_fd)
+        if state == "absent":
+            temporary = TEMPORARY + secrets.token_hex(8)
+            raw = (sid + "\n").encode("ascii")
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                                 dir_fd=directory_fd)
+            try:
+                os.write(descriptor, raw)
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            require(_read_small(directory_fd, temporary, SID_LIMIT, True) == ("ok", raw), "user SID file did not read back")
+            rename_noreplace(rename, directory_fd, temporary, directory_fd, SID_FILE)
+            temporary = None
+            os.fsync(directory_fd)
+            require(read_value(directory_fd) == ("valid", sid), "user SID file did not read back")
+            return "written"
+        require(state == "valid", "something other than a valid user SID file is at " + SID_FILE)
+        require(kept == sid, "a different user SID is kept in this prefix")
+        return "present"
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary, dir_fd=directory_fd)
+            except OSError:
+                pass
+        os.close(directory_fd)
+
+
 def prefix_view(pfx, environment=None, machine_id=None):
-    """Read-only view of one prefix for status: the value, how it compares with the current SID, and
-    the marker. Nothing is written."""
+    """Read-only view of one prefix for status: the value, how it compares with the current SID, the
+    marker, and whether the SID can be taken from the marker. Nothing is written."""
     machine = machine_prefix(machine_id)
     current, reason = current_sid(environment, machine_id)
-    view = {"value": "absent", "comparison": None, "marker": "absent", "current": "computed" if current else reason}
+    view = {"value": "absent", "comparison": None, "marker": "absent", "from_marker": False,
+            "current": "computed" if current else reason}
     try:
         directory_fd = _open_directory(pfx)
     except FileNotFoundError:
@@ -149,6 +216,7 @@ def prefix_view(pfx, environment=None, machine_id=None):
         if state == "valid":
             view["comparison"] = "uncomputable" if current is None else "same" if kept == current else "different"
         view["marker"] = read_marker(directory_fd, machine)
+        view["from_marker"] = marker_sid(directory_fd) is not None
     finally:
         os.close(directory_fd)
     return view

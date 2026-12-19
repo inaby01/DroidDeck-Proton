@@ -6,6 +6,8 @@
    Proton, else stop there. The last question names the game and says whether the authentication is lost.
 3. Tidy up the preparation Protons (preparation_slot_cleanup).
 4. Withdraw a request and clear its place; the prefix and its mark are not touched.
+5. Keep the SID each prefix was made with (2.0.5): one small file in every prefix that lacks it, taken from
+   the prefix's own marker, so that a new Linux runtime (another /etc/machine-id) does not stop its launch.
 
 Where one game (or one folder) is all there is to choose from, no number is asked (2.0.5). Until 2.0.4 a
 redo that loses the authentication asked for the registration ID to be typed; the operator types on an
@@ -37,6 +39,17 @@ WITHDRAW_REFUSED_TEXT = {
     "two-folders": "prefixのフォルダーがIDの書き方違いで2つあります",
     "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
     "journal-unfinished": "前の依頼・やり直しの続きが終わっていません",
+}
+KEEP_REFUSED_TEXT = {
+    "value-unusable": "SIDの値のファイルが正しくないか、読めません",
+    "mark-unreadable": "prefixの印を読めません",
+    "partial": "作りかけのprefixです（次の起動で作り直されます）",
+    "journal-unfinished": "前の依頼・やり直しの続きが終わっていません",
+    "no-marker": "prefixを作ったときの目印がないか正しくないので、元のSIDが分かりません",
+}
+KEEP_OUTCOME_TEXT = {
+    "game-or-wine-running": "控えていません（ゲームかWineが動いています。閉じてから、もう一度実行してください）",
+    "changed-since-confirmation": "控えていません（確認したあとで状態が変わりました。もう一度実行してください）",
 }
 
 
@@ -279,6 +292,78 @@ def withdraw(ctx, games, report):
     print("取り下げました。" if result["status"] == "done" else outcome_text(result) + "。", file=ctx.output)
 
 
+# ---- 5: keeping the SID ------------------------------------------------------------------------------
+
+def _keep_one(ctx, key, title):
+    """Write the value for one game under its lock, after looking at it again."""
+    import preparation_launch_write as write
+    from preparation_store import PrivateStore
+    from preparation_user_sid import keep_from_marker
+    with PrivateStore(ctx.management, create=True) as store, store.locked(view_of.lock_key(ctx.steam, key)):
+        again = view_of.observe(ctx, key, title, view_of.read_settings(ctx.steam, ctx.settings),
+                                view_of.bundle_slot(ctx.config))
+        target = view_of.sid_target(again, ctx.environment)
+        if target is None or not target["eligible"]:
+            return {"status": "stopped", "reason": "changed-since-confirmation"}
+        if not write._stopped_view(ctx, key):
+            return {"status": "stopped", "reason": "game-or-wine-running"}
+        return {"status": keep_from_marker(Path(again["compat"]["path"]) / "pfx")}
+
+
+def keep_sid(ctx, games, report):
+    import preparation_selection as selection
+    from preparation_user_sid import SID_FILE, runs_as_marked
+    output = ctx.output
+    print("準備したときのSIDの値を、prefixに控えます。Linuxランタイムが入れ替わっても、ゲームが起動の前に止まらなくなります"
+          "（入れ替わって止まったあとでも使えます）。", file=output)
+    if not runs_as_marked(ctx.environment):
+        report.update(status="stopped", reason="not-native-root")
+        print("この環境では書けません（proot なしで、利用者が root のときだけ書けます）。何もしていません。", file=output)
+        return
+    eligible, kept = [], 0
+    for item in _views(ctx, games):
+        target = view_of.sid_target(item, ctx.environment)
+        if target is None:
+            continue
+        if target["eligible"]:
+            eligible.append(item)
+        elif target["reason"] == "kept":
+            kept += 1
+        else:
+            print("  控えないゲーム: " + _text(item["title"]) + f" [ID {item['app_id']}]（" +
+                  KEEP_REFUSED_TEXT[target["reason"]] + "）", file=output)
+    if kept:
+        print(f"値がすでにあるゲーム: {kept}本", file=output)
+    if not eligible:
+        report["status"] = "nothing"
+        print("値を控えるゲームはありません。", file=output)
+        return
+    print(f"値を控えるゲーム（{len(eligible)}本）:", file=output)
+    for item in eligible:
+        print("  - " + _text(item["title"]) + f" [ID {item['app_id']}]", file=output)
+    print("書くのは、それぞれのprefixの " + SID_FILE + "（小さなファイル1つ）だけです。認証・セーブ・ほかのファイルには触れません。",
+          file=output)
+    if not confirm(ctx.stream, output, "控えますか？"):
+        report["status"] = "cancelled"
+        print("取り消しました。", file=output)
+        return
+    selection._private_report_directory(ctx.home, [ctx.steam, ctx.settings])
+    outcomes = []
+    for item in eligible:
+        try:
+            result = _keep_one(ctx, item["app_id"], item["title"])
+        except FAILURES as error:
+            result = {"status": "stopped", **selection.describe_error(error, "keep-sid")}
+        outcomes.append({"app_id": item["app_id"], **result})
+        done = result["status"] in ("written", "present")
+        print("  " + _text(item["title"]) + f" [ID {item['app_id']}]: " +
+              ("控えました" if done else KEEP_OUTCOME_TEXT.get(result.get("reason")) or
+               "控えていません（" + _text(str(result.get("reason") or result.get("error_class"))) + "）"), file=output)
+    left = sum(item["status"] == "stopped" for item in outcomes)
+    report.update(status="partial" if left else "done", games=outcomes)
+    print(f"控えられなかったゲームが{left}本あります。" if left else "すべて控えました。", file=output)
+
+
 # ---- the menu ----------------------------------------------------------------------------------------
 
 def recovery(directory, renderer, config, **options):
@@ -292,25 +377,27 @@ def recovery(directory, renderer, config, **options):
     print("2. ゲームの準備をやり直す（同じ登録のまま、prefixを消して、続けて準備を頼みます）", file=output)
     print("3. 準備用Protonを整理する（使っていないものを消す・中身が合わないものを置き直す）", file=output)
     print("4. 依頼を取り下げる（依頼の置き場所を片付けます。prefixには触れません）", file=output)
+    print("5. SIDの値を控える（ランタイムの入れ替わりで、準備済みのゲームが止まらないようにします。prefixは消しません）", file=output)
     print("q. 取消", file=output)
     answer = ctx.stream.readline(32).strip()
     if answer == "3":
         from preparation_slot_cleanup import interactive_cleanup
         return interactive_cleanup(directory, renderer, config, **options)
-    if answer not in ("1", "2", "4"):
+    if answer not in ("1", "2", "4", "5"):
         print("取り消しました。", file=output)
         return 0, None
     protected = [ctx.steam, ctx.settings]
-    report = {"mode": {"1": "dependency-reread-result", "2": "game-redo-result", "4": "request-withdraw-result"}[answer],
+    report = {"mode": {"1": "dependency-reread-result", "2": "game-redo-result", "4": "request-withdraw-result",
+                       "5": "keep-sid-result"}[answer],
               "tool_version": VERSION, "wine_executed": False, "settings_written": False, "preparation_complete": False}
     try:
         _, _, games = selection.registration_catalog(ctx.environment)
         protected.extend(Path(game["exe"]).parent for game in games.values())
-        if answer != "1":
+        if answer not in ("1", "5"):  # 5 writes one file into prefixes no run is working on; nothing to tidy first.
             found = earlier(ctx)
             if found:
                 report["earlier"] = found
-        {"1": reread, "2": redo, "4": withdraw}[answer](ctx, games, report)
+        {"1": reread, "2": redo, "4": withdraw, "5": keep_sid}[answer](ctx, games, report)
     except FAILURES as error:
         report.update(status="stopped", **selection.describe_error(error, "recovery-" + answer))
         print("検査停止: " + _text(report["check"]) + " / " + _text(str(report["reason"] or report["error_class"])), file=output)

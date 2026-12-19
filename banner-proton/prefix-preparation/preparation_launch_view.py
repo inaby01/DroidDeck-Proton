@@ -593,3 +593,32 @@ def sid_stop_expected(compat, environment=None):
     from preparation_user_sid import prefix_view
     found = prefix_view(os.path.join(compat["path"], "pfx"), environment)
     return found["value"] != "valid" and found["marker"] != "current"
+
+
+def sid_target(view, environment=None):
+    """recovery.sh 5 (2.0.5): whether the SID value can be written from the marker in this game's prefix.
+
+    {"eligible", "reason"}, or None for a game it says nothing about: no prefix, or neither prepared nor
+    holding a marker or a value. "kept": the value is there already."""
+    compat = view["compat"]
+    if compat["folder"] != "dir" or registry(compat) != "present":
+        return None
+    from preparation_user_sid import prefix_view
+    found = prefix_view(os.path.join(compat["path"], "pfx"), environment)
+    if not view["prepared"] and found["value"] == "absent" and found["marker"] == "absent":
+        return None
+    if found["value"] == "valid":
+        reason = "kept"
+    elif found["value"] != "absent":
+        reason = "value-unusable"
+    elif view["mark_state"] == "unreadable":
+        reason = "mark-unreadable"
+    elif view["mark_state"] == "preparing" and not view["prepared"]:
+        reason = "partial"
+    elif view["store"]["unfinished"]:
+        reason = "journal-unfinished"
+    elif not found["from_marker"]:
+        reason = "no-marker"
+    else:
+        reason = None
+    return {"eligible": reason is None, "reason": reason}

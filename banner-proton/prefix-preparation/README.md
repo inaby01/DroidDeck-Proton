@@ -9,7 +9,8 @@ launch of the game, in the dedicated preparation Proton (`SoftDenchi-Prep-Proton
   start),
 - writes a launch preparation request for a game assigned to it on DroidDeck's screen,
 - shows each game's state and the ways out, and
-- removes a prefix to prepare it again, withdraws a request, and removes unused preparation Protons.
+- removes a prefix to prepare it again, withdraws a request, removes unused preparation Protons, and keeps
+  the Windows user SID a prefix was made with.
 
 It never writes DroidDeck's settings (`config.vdf`, `games.json`, `state.json`): the assignment is
 made on DroidDeck's screen. Placing and requesting wait for the operator to confirm what was listed.
@@ -71,7 +72,7 @@ A bundle produces three scripts. Each embeds the same sources and the bundle, an
 | --- | --- | --- |
 | `prepare.sh` | Places the bundle's preparation Proton when it is not there, and requests the preparation of the games assigned to it; one confirmation. | the placement, request places, the tool's records |
 | `status.sh` | The preparation Protons and each game's state, what a launch would do now and the ways out. | result JSON only |
-| `recovery.sh` | 1 read the dependencies again, 2 prepare again, 3 tidy up preparation Protons, 4 withdraw a request. | per operation |
+| `recovery.sh` | 1 read the dependencies again, 2 prepare again, 3 tidy up preparation Protons, 4 withdraw a request, 5 keep the SID. | per operation |
 
 ## Placing the preparation Proton
 
@@ -170,7 +171,8 @@ last; an exit is shown only when its operation would accept the game). The state
 
 A stop because the registration ID of the launch did not match (`launch-id`) hides "start the game"
 and names the withdrawal or the redo. A prefix the preparation Proton's SID step would stop (no valid
-SID value and no marker of the current machine-id) says so, in the state too, and offers the redo. The dependencies are
+SID value and no marker of the current machine-id) says so, in the state too, and offers `recovery.sh` 5 (2.0.5), or the
+redo where the marker does not give the SID. The dependencies are
 read with the profile of this tool's request record, or the default profile (said so).
 
 ## recovery.sh
@@ -194,6 +196,15 @@ read with the profile of this tool's request record, or the default profile (sai
    and the place is removed. The prefix and its mark are not touched. Refused while the mark is
    `preparing` (prepare.sh or the redo handle an unfinished prefix). The place of a registration that is
    gone is listed too. A place that still holds something else afterwards is left and named.
+5. Keep the SID (2.0.5): for every prefix made by the preparation Proton that has no SID value, write
+   `pfx/.softdenchi-user-sid` (one confirmation for all of them; a game that runs is left out and named).
+   The value is taken from the prefix's own marker (`.softdenchi-created-without-proot`): it holds the part
+   of `/etc/machine-id` the prefix was made with, and the uid is 0 without proot, which is all Wine makes
+   the SID from. A new Linux runtime has another `/etc/machine-id`, and the preparation Proton then stops a
+   prefix without the value; since the marker stays as it was, this works before and after that. Nothing
+   else is written, an existing file is never replaced, and a prefix without a readable marker is refused.
+   It runs only without proot as root (not in a desktop run as the app's own user). A game prepared later
+   needs it once more; nothing has to be done until then, as `status.sh` names it when a launch would stop.
 
 Where there is one game, one preparation Proton or one operation of 3 to choose from, it is named and no
 number is asked (2.0.5); each operation still asks before it changes
@@ -302,7 +313,7 @@ use synthetic archives, games and assets; they do not run Wine, DroidDeck or a r
 ## Removed in 2.0.0
 
 The tool's own Wine runs and everything built on them: initialization, the installer run, the SID
-computation and value file, assigning games in DroidDeck's settings (moving, reverting, aligning,
+computation and value file under proot (the value file is back since 2.0.5, from the marker), assigning games in DroidDeck's settings (moving, reverting, aligning,
 repairing), accepting a changed game, the one-pass preparation, the installer's diagnostic log, the
 backup before "run without proot" and putting it back (`recovery.sh` 12 and 13 of 1.x), and the check
 before updating DroidDeck in `diagnose.sh`. The last version with them is 1.4.3 (commit `14c17aa1`).

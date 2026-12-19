@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The user SID a prefix keeps (design: app update 7): computing it, writing it once, reading it."""
+"""The user SID a prefix keeps (design: app update 7): computing it, writing it from the marker, reading it."""
 
 import os
 import runpy
@@ -84,15 +84,18 @@ class ViewTests(Fixture):
         (self.pfx / name).write_text(text)
 
     def test_value_and_marker(self):
-        self.assertEqual(self.view(), {"value": "absent", "comparison": None, "marker": "absent", "current": "computed"})
+        self.assertEqual(self.view(), {"value": "absent", "comparison": None, "marker": "absent", "from_marker": False,
+                                       "current": "computed"})
         self.put(user_sid.SID_FILE, WINESERVER_SID + "\n")
         self.put(user_sid.MARKER, MACHINE + "\n")
-        self.assertEqual(self.view(), {"value": "valid", "comparison": "same", "marker": "current", "current": "computed"})
+        self.assertEqual(self.view(), {"value": "valid", "comparison": "same", "marker": "current", "from_marker": True,
+                                       "current": "computed"})
         self.assertEqual(self.view({"DDNATV_ROOT": "/r"})["comparison"], "uncomputable")
         self.put(user_sid.SID_FILE, OTHER + "\n")
         self.put(user_sid.MARKER, "fedcba9876543210\n")
         self.assertEqual(self.view()["comparison"], "different")
         self.assertEqual(self.view()["marker"], "other")
+        self.assertTrue(self.view()["from_marker"])  # Made for another machine-id: still says which.
         self.put(user_sid.SID_FILE, "hello")
         self.assertEqual(self.view()["value"], "invalid")
 
@@ -106,6 +109,101 @@ class ViewTests(Fixture):
         before = self.listing()
         self.view()
         self.assertEqual(self.listing(), before)
+
+
+@unittest.skipUnless(os.uname().sysname == "Linux", "renameat2 is Linux only")
+class KeepTests(Fixture):
+    """Writing the value from the marker (2.0.5)."""
+
+    SID = "S-1-5-21-19088743-2309737967-0-1000"  # MACHINE and uid 0, whatever uid runs the test.
+
+    def mark(self, data=b"0123456789abcdef\n"):
+        (self.pfx / user_sid.MARKER).write_bytes(data)
+
+    def keep(self, **options):
+        return user_sid.keep_from_marker(self.pfx, **options)
+
+    def test_the_value_of_the_marker_is_written_once(self):
+        self.mark()
+        marker = (self.pfx / user_sid.MARKER).read_bytes()
+        self.assertEqual(self.keep(), "written")
+        path = self.pfx / user_sid.SID_FILE
+        self.assertEqual(path.read_text(), self.SID + "\n")
+        info = path.lstat()
+        self.assertEqual((info.st_mode & 0o777, info.st_nlink, info.st_uid), (0o600, 1, os.getuid()))
+        self.assertEqual((self.pfx / user_sid.MARKER).read_bytes(), marker)
+        self.assertEqual(self.listing(), [user_sid.MARKER, user_sid.SID_FILE])
+        self.assertEqual(self.keep(), "present")
+        self.assertEqual(path.lstat().st_ino, info.st_ino)
+
+    def test_the_current_machine_id_is_not_used(self):
+        self.mark(b"FEDCBA9876543210\n")
+        with patch.object(user_sid, "MACHINE_ID", self.root / "missing"):
+            self.assertEqual(self.keep(), "written")
+        self.assertEqual((self.pfx / user_sid.SID_FILE).read_text(), "S-1-5-21-4275878552-1985229328-0-1000\n")
+
+    def test_the_prefix_step_accepts_what_was_written(self):
+        # The same rule the wineserver patch has, as the preparation Proton reads the file before Wine starts.
+        self.mark()
+        self.keep()
+        self.assertEqual(user_sid.parse_sid((self.pfx / user_sid.SID_FILE).read_bytes()), self.SID)
+
+    def test_a_marker_in_any_other_form_writes_nothing(self):
+        for data in (b"", MACHINE.encode(), (MACHINE + "\n\n").encode(), b"0123456789abcdeg\n", b"\xff" * 16 + b"\n",
+                     (MACHINE + "0\n").encode()):
+            with self.subTest(data=data):
+                self.mark(data)
+                with self.assertRaisesRegex(Invalid, "no readable marker"):
+                    self.keep()
+                self.assertEqual(self.listing(), [user_sid.MARKER])
+        (self.pfx / user_sid.MARKER).unlink()
+        with self.assertRaisesRegex(Invalid, "no readable marker"):
+            self.keep()
+        (self.root / "elsewhere").write_text(MACHINE + "\n")
+        (self.pfx / user_sid.MARKER).symlink_to(self.root / "elsewhere")
+        with self.assertRaisesRegex(Invalid, "no readable marker"):
+            self.keep()
+
+    def test_what_is_at_the_name_is_never_replaced(self):
+        self.mark()
+        path = self.pfx / user_sid.SID_FILE
+        path.write_text(OTHER + "\n")
+        with self.assertRaisesRegex(Invalid, "different user SID"):
+            self.keep()
+        self.assertEqual(path.read_text(), OTHER + "\n")
+        path.write_text("hello")
+        with self.assertRaisesRegex(Invalid, "something other"):
+            self.keep()
+        self.assertEqual(path.read_text(), "hello")
+
+    def test_a_file_that_appears_meanwhile_stays_and_no_temporary_is_left(self):
+        self.mark()
+        path = self.pfx / user_sid.SID_FILE
+        real = user_sid.read_value
+
+        def appearing(directory_fd):
+            found = real(directory_fd)
+            if not path.exists():
+                path.write_text(OTHER + "\n")
+            return found
+        with patch.object(user_sid, "read_value", appearing), self.assertRaises(FileExistsError):
+            self.keep()
+        self.assertEqual(path.read_text(), OTHER + "\n")
+        self.assertEqual(self.listing(), [user_sid.MARKER, user_sid.SID_FILE])
+
+    def test_a_link_for_the_prefix_is_not_followed(self):
+        self.mark()
+        link = self.root / "link"
+        link.symlink_to(self.pfx)
+        with self.assertRaises((OSError, Invalid)):
+            user_sid.keep_from_marker(link)
+        self.assertEqual(self.listing(), [user_sid.MARKER])
+
+    def test_only_without_proot_as_root(self):
+        for uid, environment, expected in ((0, {"DDNATV_ROOT": "/r"}, True), (10000, {"DDNATV_ROOT": "/r"}, False),
+                                           (0, {}, False), (10000, {}, False)):
+            with self.subTest(uid=uid, environment=environment), patch.object(os, "getuid", return_value=uid):
+                self.assertEqual(user_sid.runs_as_marked(environment), expected)
 
 
 if __name__ == "__main__":

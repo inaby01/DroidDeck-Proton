@@ -48,6 +48,7 @@ EXIT_TEXT = {
     "withdraw": "recovery.sh の4（依頼の取り下げ）で、依頼を片付けられます",
     "other-proton": "このまま使うなら、画面でほかのProtonを選んでください（印と置き場所を見るのは、準備用Protonだけです）",
     "reread": "recovery.sh の1（依存の読み直し）で、もう一度確かめられます",
+    "keep-sid": "recovery.sh の5（SIDの値を控える）で、今のprefixのまま起動できるようになります（認証は消えません）",
     "redo": "準備し直すには、recovery.sh の2（やり直し。prefixを消します）",
     "game-outside": "ツールは、ゲームの入ったprefixを消しません。準備するには、ゲームをprefixの外へ移して登録し直してください",
     "tidy-one": "ツールは、どちらのフォルダーも扱いません。片方を片付けてから、もう一度 status.sh を見てください",
@@ -305,7 +306,7 @@ def _assignment_row(ctx, view, game, judged, assignment_row, name, finish):
                 text += "（依存は検証済みではありません）"
         if same and prefix and _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
-            exits = ["choose", "redo"]
+            exits = ["choose", _sid_exit(ctx, view)]
         return finish("previous", text, exits)
     partial = mark == "preparing" and not view["prepared"]
     text = LAUNCH_TEXT["not-prep-partial" if partial else "not-prep"].format(name=_note(name))
@@ -322,6 +323,20 @@ def _sid_stop(ctx, view):
         return view_of.sid_stop_expected(view["compat"], ctx.environment)
     except FAILURES:
         return False
+
+
+def _sid_target(ctx, view):
+    try:
+        return view_of.sid_target(view, ctx.environment)
+    except FAILURES:
+        return None
+
+
+def _sid_exit(ctx, view):
+    """The way out of a stop at the SID step: the value from the marker (2.0.5), which keeps the prefix; the
+    redo only where it cannot be written."""
+    target = _sid_target(ctx, view)
+    return "keep-sid" if target is not None and target["eligible"] else "redo"
 
 
 def _state_row(ctx, view, game, judged, version, finish):
@@ -358,7 +373,7 @@ def _state_row(ctx, view, game, judged, version, finish):
         text = LAUNCH_TEXT["proceeds" if state == "ready" else "not-verified"]
         if _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
-            exits = [item for item in exits if item != "nothing"] + ["redo"]
+            exits = [_sid_exit(ctx, view)] + [item for item in exits if item != "nothing"]
         return finish(state, text, exits)
     if mark == "absent" and place["kind"] == "dir" and not takeable:
         return finish("before-request", LAUNCH_TEXT["stops"], ["withdraw", "redo"])
@@ -391,7 +406,8 @@ def _state_row(ctx, view, game, judged, version, finish):
         text = LAUNCH_TEXT["untouched"]
         if _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
-            exits = ["other-proton", "redo"]
+            way_out = _sid_exit(ctx, view)
+            exits = [way_out, "other-proton"] + ([] if way_out == "keep-sid" else ["redo"])
         return finish("untouched", text, exits)
     if candidate["reason"] == "journal-unfinished":
         return finish("unknown", None, ["fix-unreadable"], "journal-unfinished")
@@ -596,7 +612,7 @@ def print_game(ctx, output, found, game, version, report_games):
         print(f"  出口{number}: " + line, file=output)
     report_games.append({"app_id": found["app_id"], "state": entry["state"], "reason": reason,
                          "assignment_row": entry["assignment_row"], "exits": entry["exits"],
-                         "sid_stop_expected": entry["sid_stop_expected"],
+                         "sid_stop_expected": entry["sid_stop_expected"], "sid_keep": _sid_target(ctx, found),
                          "mark": found["mark_state"], "prefix": found["compat"]["prefix"],
                          "place": found["place"]["kind"], "request": found["place"]["request"].get("state"),
                          "result": result["data"] if result["status"] == "ok" else result["status"],
