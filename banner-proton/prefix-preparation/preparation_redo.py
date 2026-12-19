@@ -266,12 +266,22 @@ def _carry_out(ctx, store, record, digest, states):
     record["status"] = "done" if record["prefix"] in ("removed", "absent") and not skipped else "partial"
 
 
-def remove_leftovers(ctx):
+def pending_leftovers(ctx):
+    """The hidden folder names remove_leftovers() would look at (read-only)."""
+    from preparation_store import PrivateStore
+    parent = safe_path(ctx.steam / "steamapps/compatdata", ctx.steam)
+    if not os.path.lexists(ctx.management):
+        return []
+    with PrivateStore(ctx.management) as store:
+        return [_moving_name(record["redo_id"]) for _, record in _redo_records(store) if _leftover_pending(record, parent)]
+
+
+def remove_leftovers(ctx, accepted=None):
     """Prefixes an earlier redo renamed out of view but did not remove (power loss, a failure, a game still
     running, an incomplete removal). Only the hidden folder named after a ``redos`` record's ID is removed,
     under that game's lock, when no game or Wine of that prefix runs and no registered game lies inside. A
-    store an earlier version wrote last is skipped (``shut_out``): removing would shut that version out without
-    a confirmation. Returns (removed, remaining) names."""
+    store an earlier version wrote last is skipped (``shut_out``) unless that version is ``accepted`` (the
+    operator confirmed shutting it out): removing writes to the store. Returns (removed, remaining) names."""
     import preparation_selection as selection
     from preparation_processes import ProcessStopCheck
     from preparation_store import PrivateStore, shut_out
@@ -297,7 +307,7 @@ def remove_leftovers(ctx):
                     target = record.get("targets", {}).get("prefix")
                     _, _, games = selection.registration_catalog(ctx.environment)
                     # A game started from the old prefix right before the rename still runs under its old path.
-                    if shut_out(ctx.management) is not None or not _own_directory(path) or \
+                    if shut_out(ctx.management) not in (None, accepted) or not _own_directory(path) or \
                             (target is not None and not same_folder(target["folder"], path)) or \
                             registered_inside(games, [path, parent / prefix]) or \
                             not ProcessStopCheck(parent / prefix).check()["clear_in_view"]:

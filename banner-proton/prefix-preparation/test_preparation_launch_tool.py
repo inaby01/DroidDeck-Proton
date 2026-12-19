@@ -19,6 +19,7 @@ INSTALL = runpy.run_path(str(HERE / "test_preparation_installation.py"))
 CUSTOM = INSTALL["CUSTOM"]
 GAME = INSTALL["GAME"]
 import preparation_batch as batch
+import preparation_common as common
 import preparation_launch as launch
 import preparation_launch_view as view_of
 import preparation_launch_write as write
@@ -526,6 +527,67 @@ class RetiredTests(LaunchFixture):
         self.assertTrue((self.retired / name).is_symlink())
 
 
+class LeftoverTests(LaunchFixture):
+    """A prefix a redo hid but could not remove, in a store an earlier version wrote last (2.0.5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.place_and_adopt()
+        self.script("prepare", "y\n")
+        self.prepared()
+        remove = redo._remove_tree
+        with patch.object(redo, "_remove_tree", side_effect=lambda path: False if "compatdata" in str(path) else remove(path)):
+            _, report, output = self.script("recovery", "2\n1\n" + KEY + "\n")
+        self.assertEqual(report["redo"]["prefix"], "removal-incomplete", output)
+        (self.hidden,) = [path for path in (self.steam / "steamapps/compatdata").iterdir()
+                          if path.name.startswith(redo.REMOVING)]
+        self.marker = self.home / ".local/state/droiddeck-prefix-preparation/tool-store/store.json"
+
+    def written_by(self, version):
+        marker = json.loads(self.marker.read_text())
+        marker["writer"] = version
+        self.marker.write_text(json.dumps(marker, sort_keys=True, ensure_ascii=True, indent=2) + "\n")
+
+    def writer(self):
+        return json.loads(self.marker.read_text())["writer"]
+
+    def test_this_versions_store_needs_no_question(self):
+        _, report, output = self.script("prepare", "")
+        self.assertEqual(report["earlier"]["leftovers_removed"], [self.hidden.name], output)
+        self.assertNotIn("消しますか", output)
+        self.assertFalse(self.hidden.exists())
+
+    def test_after_an_update_it_is_removed_once_confirmed(self):
+        self.written_by("2.0.3")
+        _, report, output = self.script("prepare", "y\n")
+        self.assertLess(output.index("このあと2.0.3の版は書き込めなくなり"), output.index("（1件）。消しますか？"))
+        self.assertEqual(report["earlier"]["leftovers_removed"], [self.hidden.name], output)
+        self.assertNotIn("leftovers_remaining", report["earlier"])
+        self.assertFalse(self.hidden.exists())
+        self.assertEqual(self.writer(), batch.VERSION)
+
+    def test_declined_it_stays_and_the_older_version_is_not_shut_out(self):
+        self.written_by("2.0.3")
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
+        self.assertTrue(self.hidden.exists())
+        self.assertEqual(self.writer(), "2.0.3")
+
+    def test_only_the_confirmed_version_is_shut_out(self):
+        self.written_by("2.0.3")
+        self.assertEqual(redo.remove_leftovers(self.ctx(), accepted="2.0.2"), ([], [self.hidden.name]))
+        self.assertEqual(self.writer(), "2.0.3")
+
+    def test_it_is_not_offered_while_a_run_waits_for_2_0_2(self):
+        self.written_by("2.0.2")
+        waiting = [{"app_id": "77", "outcome": "waiting", "reason": write.NEEDS_2_0_2}]
+        with patch.object(write, "continue_runs", return_value=waiting):
+            _, report, output = self.script("prepare", "y\n")
+        self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
+        self.assertNotIn("（1件）。消しますか？", output)
+        self.assertTrue(self.hidden.exists())
+
+
 class OldRecordsTests(LaunchFixture):
     """A game 1.x prepared under proot: a prefix with the SID value, the tool's old records, no mark, no place.
     Since 2.0.3 the old records are not read: the game is an unmarked prefix like any other."""
@@ -664,6 +726,69 @@ class JournalTests(LaunchFixture):
         self.assertFalse((self.place() / "request.json").exists())
         self.assertEqual(self.row()["state"], "rerequest")
         _, report, _ = self.script("prepare", "y\ny\n")
+        self.assertEqual(report["status"], "done")
+
+    def test_an_asset_that_changes_while_it_is_copied_leaves_no_copy_and_no_request(self):
+        # The check before the confirmation passed; the file beside the scripts then changes between two reads of
+        # the copy (Codex review of 2.0.4, low).
+        source = self.assets / "mfc42.dll"
+        opening, copying = common.regular_open, write._copy_assets
+
+        class Changing:
+            """The opened source; ``change`` runs once, before or after its first read."""
+
+            def __init__(self, stream, change, after):
+                self.stream, self.change, self.after = stream, change, after
+
+            def read(self, *args):
+                change, self.change = self.change, None
+                if change and not self.after:
+                    change()
+                data = self.stream.read(*args)
+                if change and self.after:
+                    change()
+                return data
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.stream.close()
+
+        def changing(change, after):
+            def opened(path, limit):
+                stream = opening(path, limit)
+                return Changing(stream, change, after) if Path(path) == source else stream
+
+            def copy(*args):
+                with patch.object(common, "regular_open", opened):
+                    return copying(*args)
+            return patch.object(write, "_copy_assets", copy)
+
+        def grow():
+            with open(source, "ab") as out:
+                out.write(b"grown")
+
+        def rewrite():
+            with open(source, "r+b") as out:
+                out.seek(-1, os.SEEK_END)
+                out.write(b"?")
+        for name, change, after in (("grown", grow, True), ("same size", rewrite, False)):
+            with self.subTest(name):
+                source.write_bytes(DLL_DATA)
+                with changing(change, after):
+                    _, report, output = self.script("prepare", "y\n")
+                self.assertNotEqual(source.read_bytes(), DLL_DATA)
+                self.assertEqual((report["requests"][0]["status"], report["requests"][0]["reason"]), ("closed", "failed"), output)
+                left = os.listdir(self.place())
+                self.assertEqual([item for item in left if item.startswith(("request.json", "mfc42.dll"))], [])
+                self.assertNotIn("sdrt5090_x64.exe.tmp", "".join(left))
+                self.assertFalse(self.compatdata().exists())
+        source.write_bytes(DLL_DATA)
+        _, report, _ = self.script("prepare", "y\n")
         self.assertEqual(report["status"], "done")
 
     def test_a_running_journal_is_continued(self):

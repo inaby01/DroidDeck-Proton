@@ -105,6 +105,7 @@ def earlier(ctx):
     (design 7.2). Returns a report."""
     import preparation_launch_write as write
     import preparation_redo as redo
+    import preparation_selection as selection
     from preparation_store import shut_out
     found = {}
     output = ctx.output
@@ -124,8 +125,17 @@ def earlier(ctx):
             else:
                 print(head + "依頼を書かずに閉じました（" + _text(str(item.get("reason"))) + "）。status.sh で状態を見てください。",
                       file=output)
-    if shut_out(ctx.management) is None:
-        removed, remaining = redo.remove_leftovers(ctx)
+    pending, older = redo.pending_leftovers(ctx), shut_out(ctx.management)
+    if pending:
+        # Removing writes to the store, which shuts an older tool out: asked first when one wrote it last (2.0.5).
+        # Never while a run only 2.0.2 can go on with waits.
+        removed, remaining = [], pending
+        if older is None:
+            removed, remaining = redo.remove_leftovers(ctx)
+        elif not any(item.get("reason") == write.NEEDS_2_0_2 for item in continued):
+            selection.print_upgrade_note(ctx.management, output)
+            if confirm(ctx.stream, output, f"前回消しきれなかったprefixが残っています（{len(pending)}件）。消しますか？"):
+                removed, remaining = redo.remove_leftovers(ctx, accepted=older)
         if removed:
             found["leftovers_removed"] = removed
             print(f"前回消しきれなかったprefixを消しました（{len(removed)}件）。", file=output)
