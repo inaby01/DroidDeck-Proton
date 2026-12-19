@@ -167,10 +167,11 @@ def keep_from_marker(pfx):
         require(sid is not None, "no readable marker in this prefix")
         state, kept = read_value(directory_fd)
         if state == "absent":
-            temporary = TEMPORARY + secrets.token_hex(8)
+            name = TEMPORARY + secrets.token_hex(8)
             raw = (sid + "\n").encode("ascii")
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+            descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                                  dir_fd=directory_fd)
+            temporary = name  # This run's own from here on: removed below unless it was renamed.
             try:
                 os.write(descriptor, raw)
                 os.fsync(descriptor)

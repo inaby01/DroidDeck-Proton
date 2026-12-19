@@ -196,13 +196,15 @@ read with the profile of this tool's request record, or the default profile (sai
    and the place is removed. The prefix and its mark are not touched. Refused while the mark is
    `preparing` (prepare.sh or the redo handle an unfinished prefix). The place of a registration that is
    gone is listed too. A place that still holds something else afterwards is left and named.
-5. Keep the SID (2.0.5): for every prefix made by the preparation Proton that has no SID value, write
+5. Keep the SID (2.0.5): for every prepared game whose prefix has no SID value, write
    `pfx/.softdenchi-user-sid` (one confirmation for all of them; a game that runs is left out and named).
    The value is taken from the prefix's own marker (`.softdenchi-created-without-proot`): it holds the part
    of `/etc/machine-id` the prefix was made with, and the uid is 0 without proot, which is all Wine makes
    the SID from. A new Linux runtime has another `/etc/machine-id`, and the preparation Proton then stops a
    prefix without the value; since the marker stays as it was, this works before and after that. Nothing
-   else is written, an existing file is never replaced, and a prefix without a readable marker is refused.
+   else in the prefix is written (outside it, the result JSON and the private store's lock files), an existing
+   file is never replaced, and a prefix without a readable marker is refused. A prefix without the mark of a
+   preparation is not offered: its marker may be left from a launch that stopped before the prefix was made.
    It runs only without proot as root (not in a desktop run as the app's own user). A game prepared later
    needs it once more; nothing has to be done until then, as `status.sh` names it when a launch would stop.
 

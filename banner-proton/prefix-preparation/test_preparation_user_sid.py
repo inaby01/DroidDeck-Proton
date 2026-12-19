@@ -191,6 +191,15 @@ class KeepTests(Fixture):
         self.assertEqual(path.read_text(), OTHER + "\n")
         self.assertEqual(self.listing(), [user_sid.MARKER, user_sid.SID_FILE])
 
+    def test_a_temporary_file_of_another_run_stays(self):
+        self.mark()
+        left = self.pfx / (user_sid.TEMPORARY + "0" * 16)
+        left.write_text("left")
+        with patch.object(user_sid.secrets, "token_hex", return_value="0" * 16), self.assertRaises(FileExistsError):
+            self.keep()
+        self.assertEqual(left.read_text(), "left")
+        self.assertFalse((self.pfx / user_sid.SID_FILE).exists())
+
     def test_a_link_for_the_prefix_is_not_followed(self):
         self.mark()
         link = self.root / "link"

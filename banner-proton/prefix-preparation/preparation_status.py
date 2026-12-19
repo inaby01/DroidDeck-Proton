@@ -79,7 +79,7 @@ LAUNCH_TEXT = {
     "not-verified": "ゲームへ進みます（準備用Protonは、起動のときに依存を見ません）",
     "untouched": "準備なしで進みます",
     "launch-id": "登録のIDが合わないので、依頼を取る前に止まります",
-    "sid": "SIDの段で止まります（prefixにSIDの値も、今のmachine-idの目印もありません）",
+    "sid": "SIDの段で止まります（prefixのSIDの値が正しくないか、値も今のmachine-idの目印もありません）",
 }
 # Why the preparation Proton stopped (softdenchi_prep's Stop codes, kept in stopped.json and in the session log).
 STOP_TEXT = {
@@ -406,8 +406,7 @@ def _state_row(ctx, view, game, judged, version, finish):
         text = LAUNCH_TEXT["untouched"]
         if _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
-            way_out = _sid_exit(ctx, view)
-            exits = [way_out, "other-proton"] + ([] if way_out == "keep-sid" else ["redo"])
+            exits = ["other-proton", "redo"]
         return finish("untouched", text, exits)
     if candidate["reason"] == "journal-unfinished":
         return finish("unknown", None, ["fix-unreadable"], "journal-unfinished")
@@ -449,6 +448,8 @@ def exit_lines(row_found, slot, redo):
                 notes.append("登録のIDが合わない間は準備できません。やり直しが続けて依頼を書いたときは、そのあと取り下げてください")
             if notes:
                 text += "（" + "。".join(notes) + "）"
+        if name == "keep-sid" and not row_found.get("keep_sid_here"):
+            text += "（この画面では書けません。proot なしの、利用者が root の画面で開いてください）"
         if name == "tidy-one":
             text += "（消す前に、どちらにprefix（pfx）があるかを確かめてください。ツールは、どちらが使われているかを出しません）"
         lines.append(text)
@@ -571,12 +572,14 @@ def observe_all(ctx, games):
 
 
 def print_game(ctx, output, found, game, version, report_games):
+    from preparation_user_sid import runs_as_marked
     entry = row(ctx, found, game, version)
     entry["assigned_kind"] = found["assignment"]["kind"]
     candidate = view_of.candidate(found, version)
     entry["remove"] = candidate["remove"]
     entry["launch_id_note"] = bool(found["place"]["stopped"] and found["place"]["stopped"]["code"] == "launch-id"
                                    and found["mark_state"] == "preparing")
+    entry["keep_sid_here"] = runs_as_marked(ctx.environment)
     redo = view_of.redo_target(found)
     print(file=output)
     print("- " + _note(found["title"]) + f" [ID {found['app_id']}]", file=output)

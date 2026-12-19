@@ -6,7 +6,7 @@
    Proton, else stop there. The last question names the game and says whether the authentication is lost.
 3. Tidy up the preparation Protons (preparation_slot_cleanup).
 4. Withdraw a request and clear its place; the prefix and its mark are not touched.
-5. Keep the SID each prefix was made with (2.0.5): one small file in every prefix that lacks it, taken from
+5. Keep the SID each prefix was made with (2.0.5): one small file in every prepared prefix that lacks it, taken from
    the prefix's own marker, so that a new Linux runtime (another /etc/machine-id) does not stop its launch.
 
 Where one game (or one folder) is all there is to choose from, no number is asked (2.0.5). Until 2.0.4 a
@@ -42,8 +42,6 @@ WITHDRAW_REFUSED_TEXT = {
 }
 KEEP_REFUSED_TEXT = {  # What recovery.sh 5 does not write a value for.
     "value-unusable": "SIDの値のファイルが正しくないか、読めません",
-    "mark-unreadable": "prefixの印を読めません",
-    "partial": "作りかけのprefixです（status.sh で状態を見てください）",
     "journal-unfinished": "前の依頼・やり直しの続きが終わっていません。prepare.sh を開くと続きを行います",
     "no-marker": "prefixを作ったときの目印がないか正しくないので、元のSIDが分かりません",
 }
@@ -362,10 +360,11 @@ def keep_sid(ctx, games, report):
         done = result["status"] in ("written", "present")
         print("  " + _text(item["title"]) + f" [ID {item['app_id']}]: " +
               ("控えました" if done else KEEP_OUTCOME_TEXT.get(result.get("reason")) or
-               "控えていません（" + _text(str(result.get("reason") or result.get("error_class"))) + "）"), file=output)
+               "控えられたか確かめられません（" + _text(str(result.get("reason") or result.get("error_class"))) +
+               "）。もう一度実行すると確かめられます"), file=output)
     left = sum(item["status"] == "stopped" for item in outcomes)
     report.update(status="partial" if left else "done", games=outcomes)
-    print(f"控えられなかったゲームが{left}本あります。" if left else "すべて控えました。", file=output)
+    print(f"終わっていないゲームが{left}本あります。" if left else "すべて控えました。", file=output)
 
 
 # ---- the menu ----------------------------------------------------------------------------------------

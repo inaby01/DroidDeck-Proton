@@ -933,7 +933,7 @@ class KeepSidTests(LaunchFixture):
         with patch.object(write, "_stopped_view", return_value=False):
             _, report, output = self.script("recovery", "5\ny\n")
         self.assertEqual((report["status"], report["games"][0]["reason"]), ("partial", "game-or-wine-running"))
-        self.assertIn("控えられなかったゲームが1本", output)
+        self.assertIn("終わっていないゲームが1本", output)
         with patch.object(user_sid, "runs_as_marked", return_value=False):
             _, report, output = self.script("recovery", "5\ny\n")
         self.assertEqual((report["status"], report["reason"]), ("stopped", "not-native-root"))
@@ -976,6 +976,7 @@ class KeepSidTests(LaunchFixture):
             _, report, output = self.script("recovery", "5\ny\n")
         self.assertEqual([(item["app_id"], item["status"]) for item in report["games"]], [(KEY, "stopped"), ("77", "written")])
         self.assertEqual(report["status"], "partial", output)
+        self.assertIn("控えられたか確かめられません", output)
         self.assertTrue((self.compatdata("77") / "pfx" / user_sid.SID_FILE).exists())
 
     def test_which_prefixes_it_speaks_of(self):
@@ -991,30 +992,39 @@ class KeepSidTests(LaunchFixture):
         mark = self.compatdata() / launch.MARK
         done = mark.read_bytes()
         mark.write_bytes(b"?")
-        self.assertEqual(target()["reason"], "mark-unreadable")
+        self.assertIsNone(target())
         mark.write_bytes(done)
         unfinished = self.view()
         unfinished["store"]["unfinished"] = True
         self.assertEqual(view_of.sid_target(unfinished)["reason"], "journal-unfinished")
-        self.prepare_started()
-        self.value.unlink()
-        self.assertEqual(target()["reason"], "partial")
-        # Made by the preparation Proton without a request: the marker says as much, so it is kept too.
-        mark.unlink()
-        self.assertTrue(target()["eligible"])
-        # No registry yet: the preparation Proton makes the marker anew, so there is nothing to keep.
+        # No registry: the preparation Proton makes the marker anew, so there is nothing to keep.
         registry = self.pfx / "system.reg"
         registry.rename(self.pfx / "aside")
         self.assertIsNone(target())
         (self.pfx / "aside").rename(registry)
-        # Nothing of the preparation Proton in it: not spoken of.
-        self.marker.unlink()
+        self.prepare_started()
+        self.value.unlink()
         self.assertIsNone(target())
-
-    def test_the_other_rows_name_it_too(self):
+        # Without a mark the marker may be left from a launch that stopped early (Codex review of 2.0.5, high).
+        mark.unlink()
         shutil.rmtree(self.place())
-        (self.compatdata() / launch.MARK).unlink()
-        self.assertEqual((self.row()["state"], self.row()["exits"]), ("untouched", ["keep-sid", "other-proton"]))
+        self.assertIsNone(target())
+        self.assertEqual((self.row()["state"], self.row()["exits"]), ("untouched", ["other-proton", "redo"]))
+
+    def test_a_value_that_is_not_valid_is_a_stop_whatever_the_marker_says(self):
+        self.machine_id.write_text(self.MADE_WITH + "0" * 16 + "\n")
+        self.value.write_text("")
+        _, report, _ = self.script("status")
+        self.assertTrue(report["games"][0]["sid_stop_expected"])
+        self.assertIn("redo", report["games"][0]["exits"])
+        self.assertNotIn("keep-sid", report["games"][0]["exits"])
+
+    def test_status_says_where_it_cannot_be_written(self):
+        self.assertNotIn("この画面では書けません", self.script("status")[2])
+        with patch.object(user_sid, "runs_as_marked", return_value=False):
+            self.assertIn("この画面では書けません", self.script("status")[2])
+
+    def test_the_row_of_a_previous_version_names_it_too(self):
         name = "SoftDenchi-Prep-Proton-11-12.8-softdenchi-r3"
         other = self.steam / "compatibilitytools.d/SoftDenchi-Prep-Proton 11-12.8-softdenchi-r3"
         INSTALL["extract_fixture"](self.source.archive, other)
@@ -1023,8 +1033,6 @@ class KeepSidTests(LaunchFixture):
         self.assertEqual((self.row()["state"], self.row()["exits"]), ("previous", ["choose", "keep-sid"]))
         self.marker.unlink()
         self.assertEqual(self.row()["exits"], ["choose", "redo"])
-        self.map({KEY: TOOL})
-        self.assertEqual(self.row()["exits"], ["other-proton", "redo"])
 
 
 class JournalTests(LaunchFixture):

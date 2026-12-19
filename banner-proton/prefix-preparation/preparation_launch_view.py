@@ -587,34 +587,31 @@ def withdraw_target(view):
 def sid_stop_expected(compat, environment=None):
     """Whether the preparation Proton's SID step (r3 and later, softdenchi_sid) stops a launch of this prefix:
     pfx/system.reg is there, the prefix holds no valid SID value and no marker of the current machine-id
-    (design 7.3). The tool's own record of a SID is not used here."""
+    (design 7.3). A value that is there but not valid stops it whatever the marker says: the wineserver
+    refuses it (2.0.5). The tool's own record of a SID is not used here."""
     if compat["folder"] != "dir" or compat["prefix"] != "present":
         return False
     from preparation_user_sid import prefix_view
     found = prefix_view(os.path.join(compat["path"], "pfx"), environment)
-    return found["value"] != "valid" and found["marker"] != "current"
+    return found["value"] != "valid" and (found["value"] != "absent" or found["marker"] != "current")
 
 
 def sid_target(view, environment=None):
     """recovery.sh 5 (2.0.5): whether the SID value can be written from the marker in this game's prefix.
 
-    {"eligible", "reason"}, or None for a game it says nothing about: no prefix, or neither prepared nor
-    holding a marker or a value. "kept": the value is there already."""
+    {"eligible", "reason"}, or None for a game it says nothing about: not prepared, or no prefix. Only a
+    prepared prefix says where its marker comes from: the preparation Proton made it in the launch that put
+    the marker, without proot. One without a mark may hold the marker of a launch that stopped early and have
+    been made by another Proton afterwards (Codex review of 2.0.5). "kept": the value is there already."""
     compat = view["compat"]
-    if compat["folder"] != "dir" or registry(compat) != "present":
+    if not view["prepared"] or compat["folder"] != "dir" or registry(compat) != "present":
         return None
     from preparation_user_sid import prefix_view
     found = prefix_view(os.path.join(compat["path"], "pfx"), environment)
-    if not view["prepared"] and found["value"] == "absent" and found["marker"] == "absent":
-        return None
     if found["value"] == "valid":
         reason = "kept"
     elif found["value"] != "absent":
         reason = "value-unusable"
-    elif view["mark_state"] == "unreadable":
-        reason = "mark-unreadable"
-    elif view["mark_state"] == "preparing" and not view["prepared"]:
-        reason = "partial"
     elif view["store"]["unfinished"]:
         reason = "journal-unfinished"
     elif not found["from_marker"]:
