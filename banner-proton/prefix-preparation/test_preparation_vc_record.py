@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The inherited VC++ runtime record: reading, deciding, releasing and resuming (synthetic registries only)."""
+"""The inherited VC++ runtime record: reading, deciding and releasing (synthetic registries only)."""
 
 import hashlib
 import os
@@ -234,18 +234,18 @@ class TemplateOriginalTests(unittest.TestCase):
         # vc.failed only takes the reasons it knows (Fable review 6, L1).
         with self.assertRaises(Invalid):
             vc.failed("not-a-known-reason")
-        self.assertTrue(vc.failed("template-unreadable:OSError")["retryable"])
+        self.assertEqual(vc.failed("template-unreadable:OSError")["reason"], "template-unreadable:OSError")
 
-    def test_a_read_error_of_the_original_can_be_retried(self):
+    def test_a_read_error_of_the_original_is_told_apart(self):
         # Fable code review L1: a read error may pass, a mismatch does not.
         found = self.decide(self.text(), original=PermissionError(13, "denied"))
-        self.assertEqual((found["reason"], found["retryable"]), ("template-unreadable:PermissionError", True))
+        self.assertEqual(found["reason"], "template-unreadable:PermissionError")
         # DroidDeck appending to the slot template while it is read is a change during the read (Codex code review M).
         changing = Invalid("input changed during read (size,mtime_ns)")
         for name, decision in (("original", self.decide(self.text(), original=changing)),
                                ("template", self.decide(block(), original=None, tmpl=changing))):
             with self.subTest(name):
-                self.assertEqual((decision["reason"], decision["retryable"]), ("template-unreadable:ChangedDuringRead", True))
+                self.assertEqual(decision["reason"], "template-unreadable:ChangedDuringRead")
         # A stable mismatch keeps the final stop.
         self.assertEqual(self.decide(self.text(), original=Invalid("template original changed"))["reason"],
                          "template-mismatch")
@@ -344,11 +344,11 @@ class GuardDetailTests(unittest.TestCase):
             (wow / "mfc140.dll").symlink_to("/nonexistent")
             self.assertEqual(vc.mfc140(Path(root))["syswow64"], "other")
 
-    def test_a_template_read_error_can_be_retried_but_a_mismatch_cannot(self):
+    def test_a_template_read_error_is_told_apart_from_a_mismatch(self):
         found = decide(block(), tmpl=PermissionError(13, "denied"))
-        self.assertEqual((found["reason"], found["retryable"]), ("template-unreadable:PermissionError", True))
+        self.assertEqual(found["reason"], "template-unreadable:PermissionError")
         found = decide(block(), tmpl=Invalid("template tail changed"))
-        self.assertEqual((found["reason"], found["retryable"]), ("template-mismatch", False))
+        self.assertEqual(found["reason"], "template-mismatch")
 
     def test_mfc140_duplicates_and_directories_count_as_present_without_leaking(self):
         with tempfile.TemporaryDirectory() as root:
@@ -363,7 +363,7 @@ class GuardDetailTests(unittest.TestCase):
 
 
 class FinalReviewTests(unittest.TestCase):
-    """Codex final review: link marks with a note, sub-key links, resume checks, QWORD values."""
+    """Codex final review: link marks with a note, sub-key links, QWORD values."""
 
     def test_a_link_mark_with_anything_after_it_and_a_sub_key_link_stop(self):
         noted = block() + "[Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC] 1\n#link to elsewhere\n"
@@ -589,7 +589,7 @@ class FreshCopyTests(unittest.TestCase):
         for reason, text in cases.items():
             with self.subTest(reason=reason):
                 self.assertEqual(vc.evaluate_fresh(scan(text), NO_MFC, found, original),
-                                 {"state": "failed", "reason": reason, "retryable": False, "values": 36})
+                                 {"state": "failed", "reason": reason, "values": 36})
         decision = vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), NO_MFC, Invalid("template tail changed"), original)
         self.assertEqual((decision["state"], decision["reason"]), ("failed", "template-mismatch"))
         decision = vc.evaluate_fresh(scan(self.ARCHIVE + self.TAIL), NO_MFC, found, OSError("gone"))

@@ -128,11 +128,12 @@ def earlier(ctx):
     pending, older = redo.pending_leftovers(ctx), shut_out(ctx.management)
     if pending:
         # Removing writes to the store, which shuts an older tool out: asked first when one wrote it last (2.0.5).
-        # Never while a run only 2.0.2 can go on with waits.
+        # Not while an earlier run waits: 2.0.2 may be the only one that can go on with it (NEEDS_2_0_2), and a
+        # run that is busy now has not been judged yet (Fable review of 2.0.5).
         removed, remaining = [], pending
         if older is None:
             removed, remaining = redo.remove_leftovers(ctx)
-        elif not any(item.get("reason") == write.NEEDS_2_0_2 for item in continued):
+        elif not any(item.get("outcome") == "waiting" for item in continued):
             selection.print_upgrade_note(ctx.management, output)
             if confirm(ctx.stream, output, f"前回消しきれなかったprefixが残っています（{len(pending)}件）。消しますか？"):
                 removed, remaining = redo.remove_leftovers(ctx, accepted=older)

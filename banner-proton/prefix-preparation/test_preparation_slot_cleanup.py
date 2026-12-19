@@ -104,6 +104,24 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
         self.assertEqual(report["status"], "done", output)
         self.assertEqual([path for path in self.slot.parent.iterdir() if path.name.startswith(removal.ASIDE)], [])
 
+    def test_a_single_operation_still_asks_before_it_changes_anything(self):
+        self.map({KEY: TOOL, "77": OLD_TOOL})  # The old one is in use: nothing to delete.
+        changed = b"#!/bin/sh\n# changed\n"
+        (self.slot / "proton").write_bytes(changed)
+        _, report, output = self.tidy("n\n")
+        self.assertIsNone(report)
+        self.assertIn("できる操作は1つだけです: 中身が合わないこのバンドルのProtonを置き直す", output)
+        self.assertEqual((self.slot / "proton").read_bytes(), changed)
+        self.tidy("y\n")
+        self.assertEqual((self.slot / "proton").read_bytes(), b"#!/bin/sh\nexit 0\n")
+        INSTALL["adopt"](self.slot, TOOL)
+        (aside,) = [path for path in self.slot.parent.iterdir() if path.name.startswith(removal.ASIDE)]
+        _, report, output = self.tidy("n\n")
+        self.assertIn("できる操作は1つだけです: 残ったフォルダーを消す", output)
+        self.assertTrue(aside.exists())
+        self.tidy("y\n")
+        self.assertFalse(aside.exists())
+
     def test_a_stopped_deletion_waits_while_its_hidden_folder_is_used(self):
         import preparation_slot_cleanup as cleanup
         with patch.object(cleanup, "_remove_hidden", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

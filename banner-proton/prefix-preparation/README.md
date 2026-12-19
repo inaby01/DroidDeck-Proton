@@ -209,7 +209,7 @@ the next time `prepare.sh` or `recovery.sh` 2 or 4 opens; it is closed without a
 changed since the confirmation, a game runs or the assets no longer match. A 1.x redo record
 (schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed. When an earlier version wrote the store
 last, removing them would shut that version out, so it is asked first (2.0.5); they stay when it is
-declined, and it is not offered while a run only 2.0.2 can go on with waits (below). A redo 2.0.2 began for a game 1.x prepared and that stopped
+declined, and it is not offered while an earlier run waits (only 2.0.2 may be able to go on with it, below). A redo 2.0.2 began for a game 1.x prepared and that stopped
 before anything moved is left to 2.0.2 (not closed, nothing written) while 2.0.2 wrote the store last;
 once 2.0.3 or later wrote to it, the run is closed like any other changed one.
 

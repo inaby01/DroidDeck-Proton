@@ -45,6 +45,11 @@ def _text(value):
     return selection._text(value)
 
 
+def _named(item):
+    """The game as a question names it; the ID tells two registrations of one name apart."""
+    return "『" + _text(item["title"]) + f"』[ID {item['app_id']}]"
+
+
 def _choose(ctx, items):
     """The chosen item, or None when cancelled. A single one is named and taken without a question: what
     follows either only reads or asks by name."""
@@ -163,15 +168,17 @@ def _redo_confirmation(ctx, chosen):
             if chosen["why_not"] == "assignment" else SKIP_TEXT.get(chosen["why_not"], chosen["why_not"])
         print("  消したあと: 消すだけで、頼めません（" + why + "）。", file=output)
     selection.print_upgrade_note(ctx.management, output)
-    name = "『" + _text(chosen["title"]) + "』"
+    asks = chosen["ending"] == "request"
     if not present:
-        question = name + "の依頼の置き場所とツールの記録を片付けますか？"
+        question = " の依頼の置き場所とツールの記録を" + ("片付けて、続けて準備を頼みますか？" if asks else "片付けますか？")
     elif chosen["target"]["strong"]:
         print("  ソフト電池の認証も消えます。もう一度認証が要ります。", file=output)
-        question = name + "のprefixを消します。ソフト電池の認証も、prefixの中のファイルも戻せません。消しますか？"
+        question = " のprefixを消します。ソフト電池の認証も、prefixの中のファイルも戻せません。"
     else:
-        question = name + "のprefixを消します。prefixの中のファイルは戻せません。消しますか？"
-    return confirm(ctx.stream, output, question), after
+        question = " のprefixを消します。prefixの中のファイルは戻せません。"
+    if present:
+        question += "消して、続けて準備を頼みますか？" if asks else "消しますか？"
+    return confirm(ctx.stream, output, _named(chosen) + question), after
 
 
 def redo(ctx, games, report):
@@ -254,7 +261,7 @@ def withdraw(ctx, games, report):
     print("依頼を取り下げます（依頼と資材の写しを消し、結果とログは retired に移し、次に開いたときに消します。prefixには触れません）。",
           file=ctx.output)
     chosen = _choose(ctx, eligible)
-    if chosen is None or not confirm(ctx.stream, ctx.output, "『" + _text(chosen["title"]) + "』の依頼を取り下げますか？"):
+    if chosen is None or not confirm(ctx.stream, ctx.output, _named(chosen) + " の依頼を取り下げますか？"):
         report["status"] = "cancelled"
         print("取り消しました。", file=ctx.output)
         return

@@ -58,10 +58,9 @@ UNINSTALL_ROOTS = ("software\\microsoft\\windows\\currentversion\\uninstall",
 # Real VC++ 14.x installations: the 2015-20xx redistributable bundle or its Minimum/Additional runtime MSIs.
 VC14_NAME = re.compile(r"microsoft visual c\+\+ 2015-20\d\d .*redistributable|"
                        r"microsoft visual c\+\+ 20\d\d .*(?:minimum|additional) runtime - 14\.")
-# Stops the operator cannot clear by running again (design 4, Fable L4): shown as "stops", skipped by the batch.
-FINAL_REASONS = ("template-mismatch", "registry-shape", "values-differ", "vc-registered-without-mfc140",
-                 "uninstall-unreadable")
-RETRYABLE_REASONS = ("template-unreadable",)
+# Why the record is not released; template-unreadable (with the error after a colon) may pass when run again.
+REASONS = ("template-mismatch", "registry-shape", "values-differ", "vc-registered-without-mfc140",
+           "uninstall-unreadable", "template-unreadable")
 REG = "C:\\windows\\system32\\reg.exe"
 REASON = re.compile(r"[a-z0-9-]{1,64}(?::[A-Za-z0-9_]{1,64})?")
 
@@ -507,7 +506,7 @@ def mfc140(compatdata):
 
 
 def read_error(error):
-    """The retryable reason suffix of an error that read nothing reliable, else None (Codex code review M).
+    """The reason suffix of an error that read nothing reliable, else None (Codex code review M).
 
     A read error, or a file that changed while it was read (DroidDeck appending to the slot template
     at that moment), may pass when run again; a stable mismatch may not.
@@ -521,9 +520,8 @@ def read_error(error):
 
 def failed(reason, **extra):
     require(REASON.fullmatch(reason) is not None, "invalid reason")
-    head = reason.split(":", 1)[0]
-    require(head in FINAL_REASONS or head in RETRYABLE_REASONS, "unknown release reason")
-    return {"state": "failed", "reason": reason, "retryable": head in RETRYABLE_REASONS, **extra}
+    require(reason.split(":", 1)[0] in REASONS, "unknown release reason")
+    return {"state": "failed", "reason": reason, **extra}
 
 
 def evaluate_fresh(scan, mfc, template, original):

@@ -479,7 +479,7 @@ class PreparedTests(LaunchFixture):
         self.assertIsNone(report)  # Cancelled: nothing to save.
         self.assertTrue(self.compatdata().exists())
         self.assertIn("対象は1本だけです: Example [ID 42]（認証がやり直しになります）", output)
-        self.assertIn("『Example』のprefixを消します。ソフト電池の認証も、prefixの中のファイルも戻せません。消しますか？", output)
+        self.assertIn("『Example』[ID 42] のprefixを消します。ソフト電池の認証も、prefixの中のファイルも戻せません。消して、続けて準備を頼みますか？", output)
         _, report, output = self.script("recovery", "2\n" + KEY + "\n")  # What 2.0.4 asked for is no yes.
         self.assertIsNone(report)
         self.assertTrue(self.compatdata().exists())
@@ -510,7 +510,7 @@ class ChoiceTests(LaunchFixture):
             _, report, output = self.script("recovery", "2\n" + answer + "\nn\n")
             self.assertIsNone(report)
             self.assertIn("番号でゲームを選んでください。", output)
-            self.assertIn("『" + title + "』のprefixを消します。", output)
+            self.assertIn("『" + title + "』[ID ", output)
             self.assertNotIn("対象は1本だけです", output)
         self.assertTrue(self.compatdata().exists() and self.compatdata("77").exists())
 
@@ -532,7 +532,7 @@ class ChoiceTests(LaunchFixture):
 
     def test_the_withdrawal_names_the_chosen_game(self):
         _, report, output = self.script("recovery", "4\n2\ny\n")
-        self.assertIn("『Unrelated』の依頼を取り下げますか？", output)
+        self.assertIn("『Unrelated』[ID 77] の依頼を取り下げますか？", output)
         self.assertEqual(report["status"], "done", output)
         self.assertTrue(self.place().exists())
         self.assertFalse(self.place("77").exists())
@@ -553,13 +553,22 @@ class SingleChoiceTests(LaunchFixture):
     def test_a_prefix_without_an_authentication_is_not_said_to_lose_one(self):
         self.prepare_started()
         _, _, output = self.script("recovery", "2\nn\n")
-        self.assertIn("『Example』のprefixを消します。prefixの中のファイルは戻せません。消しますか？", output)
+        self.assertIn("『Example』[ID 42] のprefixを消します。prefixの中のファイルは戻せません。消して、続けて準備を頼みますか？", output)
         self.assertNotIn("認証", output.split("対象は1本だけです")[1].replace(batch.CONSENT_TEXT, ""))
 
     def test_without_a_prefix_only_the_place_is_asked_about(self):
         _, _, output = self.script("recovery", "2\nn\n")
-        self.assertIn("『Example』の依頼の置き場所とツールの記録を片付けますか？", output)
+        self.assertIn("『Example』[ID 42] の依頼の置き場所とツールの記録を片付けて、続けて準備を頼みますか？", output)
         self.assertNotIn("戻せません", output)
+        self.map({})  # Nothing to request with: only the removal is asked about.
+        _, _, output = self.script("recovery", "2\nn\n")
+        self.assertIn("『Example』[ID 42] の依頼の置き場所とツールの記録を片付けますか？", output)
+
+    def test_a_removal_that_cannot_request_again_does_not_say_so(self):
+        self.prepared()
+        self.map({})
+        _, _, output = self.script("recovery", "2\nn\n")
+        self.assertIn("ソフト電池の認証も、prefixの中のファイルも戻せません。消しますか？", output)
 
 
 class RetiredTests(LaunchFixture):
@@ -651,14 +660,25 @@ class LeftoverTests(LaunchFixture):
         self.assertEqual(redo.remove_leftovers(self.ctx(), accepted="2.0.2"), ([], [self.hidden.name]))
         self.assertEqual(self.writer(), "2.0.3")
 
-    def test_it_is_not_offered_while_a_run_waits_for_2_0_2(self):
+    def test_it_is_not_offered_while_an_earlier_run_waits(self):
+        # A busy run is judged the next time: it may be one only 2.0.2 can go on with (Fable review of 2.0.5).
         self.written_by("2.0.2")
-        waiting = [{"app_id": "77", "outcome": "waiting", "reason": write.NEEDS_2_0_2}]
-        with patch.object(write, "continue_runs", return_value=waiting):
-            _, report, output = self.script("prepare", "y\n")
-        self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
-        self.assertNotIn("（1件）。消しますか？", output)
-        self.assertTrue(self.hidden.exists())
+        for reason in (write.NEEDS_2_0_2, "busy"):
+            waiting = [{"app_id": "77", "outcome": "waiting", "reason": reason}]
+            with self.subTest(reason), patch.object(write, "continue_runs", return_value=waiting):
+                _, report, output = self.script("prepare", "y\n")
+                self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
+                self.assertNotIn("（1件）。消しますか？", output)
+                self.assertTrue(self.hidden.exists())
+                self.assertEqual(self.writer(), "2.0.2")
+
+    def test_its_answer_is_not_taken_for_the_operations_own_question(self):
+        self.written_by("2.0.3")
+        self.prepared()
+        _, report, output = self.script("recovery", "2\ny\nn\n")
+        self.assertEqual(report["earlier"]["leftovers_removed"], [self.hidden.name], output)
+        self.assertEqual(report["status"], "cancelled")
+        self.assertTrue(self.compatdata().exists())
 
 
 class OldRecordsTests(LaunchFixture):

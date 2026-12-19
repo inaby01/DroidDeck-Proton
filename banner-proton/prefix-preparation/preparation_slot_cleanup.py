@@ -728,11 +728,11 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
         report["status"] = "earlier-only"
         return save()
 
-    def choose(labels, prompt):
+    def choose(labels, prompt, single):
         """The index of the chosen one, or None when cancelled. A single one is named and taken without a
         question (2.0.5): every operation asks before it changes anything."""
         if len(labels) == 1:
-            print("対象は1つだけです: " + labels[0], file=output)
+            print(single + ": " + labels[0], file=output)
             return 0
         for number, label in enumerate(labels, 1):
             print(f"{number}. " + label, file=output)
@@ -784,14 +784,14 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
             return closed("整理できるものはありません。")
         labels = {"delete": "使われていない準備用Protonを消す", "replace": "中身が合わないこのバンドルのProtonを置き直す",
                   "leftover": "残ったフォルダーを消す"}
-        index = choose([labels[operation] for operation in operations], "操作の番号")
+        index = choose([labels[operation] for operation in operations], "操作の番号", "できる操作は1つだけです")
         if index is None:
             return closed("取り消しました。")
         operation = operations[index]
         report["operation"] = operation
         stage = "cleanup-" + operation
         if operation == "delete":
-            index = choose([text(name) for name, _ in removable], "消すProtonの番号")
+            index = choose([text(name) for name, _ in removable], "消すProtonの番号", "対象は1つだけです")
             if index is None:
                 return closed("取り消しました。")
             name, pin = removable[index]
