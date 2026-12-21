@@ -112,6 +112,87 @@ class ProcessTests(unittest.TestCase):
         with patch.object(processes,"_read",side_effect=exited):
             self.assertTrue(self.observe()["clear_in_view"])
 
+    def exits_with_esrch(self, folder, stage, calls=None):
+        """A _read that removes ``folder`` and raises ESRCH at the ``calls``-th read of ``stage`` (the kernel's
+        error through a held /proc folder once the process was reaped)."""
+        original = processes._read
+        seen = []
+
+        def exited(fd, name, limit):
+            if name == stage:
+                seen.append(name)
+                if len(seen) == (calls or 1):
+                    if folder.exists():
+                        shutil.rmtree(folder)
+                    raise ProcessLookupError(3, "No such process")
+            return original(fd, name, limit)
+        return exited
+
+    def test_a_process_that_exits_while_it_is_read_is_gone_not_unknown(self):
+        # ESRCH at each read: the first stat, the environment, the second stat.
+        for stage, calls in (("stat", 1), ("environ", 1), ("stat", 2)):
+            with self.subTest(stage=stage, calls=calls):
+                folder = self.record(("WINEPREFIX=" + str(self.target / "pfx") + "\0").encode())
+                with patch.object(processes, "_read", side_effect=self.exits_with_esrch(folder, stage, calls)):
+                    result = self.observe()
+                self.assertTrue(result["clear_in_view"], result)
+                self.assertEqual((result["unknown_count"], result["failure_stages"]), (0, {}))
+
+    def test_esrch_on_a_pid_that_is_still_listed_is_unknown(self):
+        # The PID is there again (reused, or a kernel that gives ESRCH otherwise): not proof of exit.
+        folder = self.record()
+        original = processes._read
+
+        def failing(fd, name, limit):
+            if name == "environ":
+                raise ProcessLookupError(3, "No such process")
+            return original(fd, name, limit)
+        with patch.object(processes, "_read", side_effect=failing):
+            result = self.observe()
+        self.assertTrue(folder.exists())
+        self.assertEqual((result["unknown_count"], result["failure_stages"]), (1, {"prefix-environment": 1}))
+        self.assertFalse(result["clear_in_view"])
+
+    def test_slot_users_count_a_process_that_exits_while_it_is_read_as_gone(self):
+        slot = self.root / "slot"
+        slot.mkdir()
+        folder = self.record()
+        with patch.object(processes, "_read", side_effect=self.exits_with_esrch(folder, "stat")):
+            self.assertEqual(processes.observe_slot_users(slot, self.proc)["unknown"], 0)
+        folder = self.record()
+        original = processes._read
+
+        def failing(fd, name, limit):
+            if name == "stat":
+                raise ProcessLookupError(3, "No such process")
+            return original(fd, name, limit)
+        with patch.object(processes, "_read", side_effect=failing):
+            result = processes.observe_slot_users(slot, self.proc)
+        self.assertEqual((result["unknown"], result["clear"]), (1, False))
+
+    @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists(),"native proc test requires Linux")
+    def test_native_child_reaped_after_its_folder_was_opened_gives_esrch_and_is_gone(self):
+        # What the kernel does: reading through the held folder of a reaped process raises ESRCH.
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.buffer.read(1)"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        original_open = os.open
+        reaped = []
+
+        def opening(path, flags, mode=0o777, *, dir_fd=None):
+            fd = original_open(path, flags, mode, dir_fd=dir_fd)
+            if path == str(child.pid) and not reaped:
+                child.communicate(b"x", timeout=10)
+                reaped.append(child.returncode)
+            return fd
+        try:
+            with patch.object(processes.os, "open", side_effect=opening):
+                result = processes.observe_processes(self.target)
+        finally:
+            if not reaped:
+                child.communicate(b"x", timeout=10)
+        self.assertEqual(reaped, [0])
+        self.assertNotIn("stat-before", result["failure_stages"], result)
+
     def test_pid_symlink_is_not_followed(self):
         (self.proc / self.pid).symlink_to(self.root,target_is_directory=True)
         self.assertEqual(self.observe()["unknown_count"],1)

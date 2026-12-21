@@ -97,8 +97,9 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
                     require(before[1] == after[1], "proc identity changed")
                     if after[0] not in ("Z", "X") and matches:
                         active += 1
-                except FileNotFoundError:
-                    # Missing fields on a still-present PID are not proof of exit.
+                except (FileNotFoundError, ProcessLookupError):
+                    # Missing fields on a still-present PID are not proof of exit. A process that exited and was
+                    # reaped after its folder was opened gives ESRCH, not ENOENT, through the held folder.
                     try:
                         os.stat(entry.name, dir_fd=root_fd, follow_symlinks=False)
                     except FileNotFoundError:
@@ -163,7 +164,7 @@ def observe_slot_users(slot_root, proc_root=Path("/proc")):
                                           for arg in argv if "/" in arg]
                     if any(_under(os.path.realpath(path), root) for path in paths):
                         users += 1
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):  # ESRCH: as in observe_processes.
                     try:
                         os.stat(entry.name, dir_fd=root_fd, follow_symlinks=False)
                     except FileNotFoundError:
