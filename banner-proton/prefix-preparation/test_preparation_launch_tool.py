@@ -839,10 +839,13 @@ class OldRecordsTests(LaunchFixture):
         self.write_journal("redo-" + "4" * 32 + ".json",
                            {"schema_version": 1, "redo_id": "redo-" + "4" * 32, "app_id": KEY, "status": "done",
                             "records": "retired", "prefix": "moved", "targets": {"prefix": None, "records": []}})
+        retired = self.store_root() / "retired" / ("redo-" + "4" * 32)
+        retired.mkdir(mode=0o700, parents=True)
         self.assertEqual(redo.pending_leftovers(self.ctx()), [])
         _, report, output = self.script("prepare", "n\n")
         self.assertNotIn("leftovers_removed", (report or {}).get("earlier", {}), output)
         self.assertTrue((hidden / "pfx").is_dir())
+        self.assertTrue(retired.is_dir())  # Its retired folder stays too (Fable review, L4).
 
     def work_folder(self):
         work = self.home / ".local/share/droiddeck-preparation-work" / KEY
@@ -884,17 +887,42 @@ class OldRecordsTests(LaunchFixture):
         self.assertEqual(before, self.tree(work.parent))
         self.assertTrue((self.place() / "request.json").exists())
 
-    def test_a_running_journal_that_names_a_1_x_record_waits(self):
-        # 2.0.2 and earlier also moved 1.x's records; such a run is not continued (nothing more moves).
-        name = self.interrupted_redo()
+    def name_a_1_x_record(self, name):
+        """What a journal of 2.0.0 to 2.0.2 names: 1.x's record of the game among its targets."""
         (record_name,) = [path.name for path in (self.store_root() / "game-prefixes").glob("*.json")]
         digest = hashlib.sha256((self.store_root() / "game-prefixes" / record_name).read_bytes()).hexdigest()
         self.edit_journal(name, lambda record: record["targets"]["records"].append(
             {"directory": "game-prefixes", "name": record_name, "sha256": digest}))
+        return self.store_root() / "game-prefixes" / record_name
+
+    def test_a_running_journal_that_names_a_1_x_record_goes_on_and_leaves_it(self):
+        # 2.0.2 and earlier also moved 1.x's records; such a run goes on without them (Fable review, M1).
+        record = self.name_a_1_x_record(self.interrupted_redo())
         _, report, output = self.script("prepare", "n\n")
-        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "waiting", output)
-        self.assertTrue((self.store_root() / "game-prefixes" / record_name).exists())
-        self.assertFalse((self.place() / "request.json").exists())
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
+        self.assertTrue(record.exists())
+        self.assertTrue((self.place() / "request.json").exists())
+
+    def test_a_journal_2_0_2_wrote_that_stopped_before_anything_moved_is_closed(self):
+        # The state the needs-2.0.2 wait was for (Fable review, M1): closed, and its place goes; the prefix stays.
+        store = self.stopped_redo_then_softdenchi("2.0.2")
+        (name,) = [path.name for path in (store / "redos").glob("redo-*.json")]
+        self.name_a_1_x_record(name)
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual((report["earlier"]["continued"][0]["outcome"], report["earlier"]["continued"][0]["reason"]),
+                         ("closed", "changed-since-confirmation"), output)
+        self.assertFalse(self.place().exists())
+        self.assertTrue(self.compatdata().exists())
+        self.assertNotIn("journal-unfinished", json.dumps(self.row()))
+
+    def test_a_redo_record_that_is_not_an_object_is_skipped(self):
+        # Fable review, L1: a damaged record does not stop the scripts.
+        for value in ([], None, 7, "x"):
+            with self.subTest(value=value):
+                self.write_journal("redo-" + "5" * 32 + ".json", value)
+                _, report, output = self.script("status")
+                self.assertNotIn("検査停止", output)
+                self.assertEqual([game["app_id"] for game in report["games"]], [KEY], output)
 
 @unittest.skipUnless(os.uname().sysname == "Linux", "renameat2 is Linux only")
 class KeepSidTests(LaunchFixture):

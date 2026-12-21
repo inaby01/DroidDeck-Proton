@@ -577,10 +577,9 @@ def _carry(ctx, store, record, digest, place, place_fd):
 # ---- continuing and tidying when the tool opens ----------------------------------------------------
 
 def unfinished(store):
-    """The running schema-2 journals as (name, record)."""
+    """The running journals as (name, record)."""
     import preparation_redo as redo
-    return [(name, record) for name, record in redo._redo_records(store)
-            if record.get("schema_version") == JOURNAL_SCHEMA and record.get("status") == "running"]
+    return [(name, record) for name, record in redo._redo_records(store) if redo._unfinished(record)]
 
 
 def continue_runs(ctx):
@@ -705,9 +704,6 @@ def sweep_places(ctx):
     store = PrivateStore(ctx.management) if os.path.lexists(ctx.management) else None
     try:
         running = {record["app_id"] for _, record in unfinished(store)} if store is not None else set()
-        import preparation_redo as redo
-        if store is not None:
-            running |= {record["app_id"] for _, record in redo._redo_records(store) if redo._unfinished(record)}
         for name in names:
             if launch.folder_id(name) != name or name in running:
                 continue

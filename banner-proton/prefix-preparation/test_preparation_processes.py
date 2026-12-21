@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic proc records; one harmless Linux child tests native proc observation."""
 
+import errno
 import json
 import os
 import runpy
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -170,13 +172,15 @@ class ProcessTests(unittest.TestCase):
             result = processes.observe_slot_users(slot, self.proc)
         self.assertEqual((result["unknown"], result["clear"]), (1, False))
 
-    @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists(),"native proc test requires Linux")
+    @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists() and os.getuid() == 0,
+                         "native proc test requires Linux; as another user the folder of a reaped process reads as "
+                         "root's and is skipped at the owner check, before any read")
     def test_native_child_reaped_after_its_folder_was_opened_gives_esrch_and_is_gone(self):
         # What the kernel does: reading through the held folder of a reaped process raises ESRCH.
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.buffer.read(1)"],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        original_open = os.open
-        reaped = []
+        original_open, original_read = os.open, processes._read
+        reaped, errors = [], []
 
         def opening(path, flags, mode=0o777, *, dir_fd=None):
             fd = original_open(path, flags, mode, dir_fd=dir_fd)
@@ -184,14 +188,74 @@ class ProcessTests(unittest.TestCase):
                 child.communicate(b"x", timeout=10)
                 reaped.append(child.returncode)
             return fd
+
+        def reading(fd, name, limit):
+            try:
+                return original_read(fd, name, limit)
+            except OSError as error:
+                errors.append(error.errno)
+                raise
         try:
-            with patch.object(processes.os, "open", side_effect=opening):
+            with patch.object(processes.os, "open", side_effect=opening), \
+                    patch.object(processes, "_read", side_effect=reading):
                 result = processes.observe_processes(self.target)
         finally:
             if not reaped:
                 child.communicate(b"x", timeout=10)
         self.assertEqual(reaped, [0])
+        self.assertIn(errno.ESRCH, errors)
         self.assertNotIn("stat-before", result["failure_stages"], result)
+
+    def test_a_process_that_became_a_zombie_while_it_is_read_is_gone_not_unknown(self):
+        # Exited but not reaped yet: its environment cannot be read, its stat says Z.
+        folder = self.record(("WINEPREFIX=" + str(self.target / "pfx") + "\0").encode())
+        original = processes._read
+
+        def exited(fd, name, limit):
+            if name == "environ":
+                (folder / "stat").write_text(self.pid + " (test ) name) " + " ".join(["Z", "1"] + ["0"] * 17 + ["123"]))
+                raise PermissionError(13, "Permission denied")
+            return original(fd, name, limit)
+        with patch.object(processes, "_read", side_effect=exited):
+            result = self.observe()
+        self.assertEqual((result["clear_in_view"], result["unknown_count"], result["failure_stages"]), (True, 0, {}))
+        slot = self.root / "slot"
+        slot.mkdir()
+        # observe_slot_users: no cwd link (ENOENT) on a zombie.
+        self.assertEqual(processes.observe_slot_users(slot, self.proc)["unknown"], 0)
+
+    @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists(),"native proc test requires Linux")
+    def test_native_child_that_exits_while_it_is_read_is_not_unknown(self):
+        # The kernel's answer for a zombie's environment (ESRCH as root, EACCES as another user), then its stat says Z.
+        env = {"PATH": "/usr/bin:/bin", "WINEPREFIX": str(self.target / "pfx")}
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.buffer.read(1)"],
+                                 env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        inode = os.stat(f"/proc/{child.pid}").st_ino
+        original = processes._read
+        errors = []
+
+        def reading(fd, name, limit):
+            if name == "environ" and not errors and os.fstat(fd).st_ino == inode:
+                child.stdin.write(b"x")
+                child.stdin.close()
+                for _ in range(1000):
+                    if Path(f"/proc/{child.pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z":
+                        break
+                    time.sleep(0.01)
+                try:
+                    return original(fd, name, limit)
+                except OSError as error:
+                    errors.append(error.errno)
+                    raise
+            return original(fd, name, limit)
+        try:
+            with patch.object(processes, "_read", side_effect=reading):
+                result = processes.observe_processes(self.target)
+        finally:
+            child.wait(timeout=10)
+        self.assertTrue(errors and errors[0] in (errno.ESRCH, errno.EACCES), errors)
+        self.assertEqual(result["active_count"], 0, result)
+        self.assertNotIn("prefix-environment", result["failure_stages"], result)
 
     def test_pid_symlink_is_not_followed(self):
         (self.proc / self.pid).symlink_to(self.root,target_is_directory=True)

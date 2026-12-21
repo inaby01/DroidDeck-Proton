@@ -40,6 +40,25 @@ def _identity(raw, pid):
     return parts[0], int(parts[19])
 
 
+def _exited(root_fd, descriptor, name):
+    """Whether a process one of whose fields could not be read has exited: its PID is no longer listed, or it is a
+    zombie (exited, not yet reaped; its environment then gives ESRCH or EACCES and its links ENOENT). Through the
+    held folder a reaped process gives ESRCH, not ENOENT."""
+    if descriptor is not None:
+        try:
+            if _identity(_read(descriptor, "stat", 8192), name)[0] in ("Z", "X"):
+                return True
+        except (OSError, ValueError, UnicodeError):
+            pass
+    try:
+        os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _matches(raw, compatdata):
     return _prefix_fields(raw, compatdata)[0]
 
@@ -97,16 +116,13 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
                     require(before[1] == after[1], "proc identity changed")
                     if after[0] not in ("Z", "X") and matches:
                         active += 1
-                except (FileNotFoundError, ProcessLookupError):
-                    # Missing fields on a still-present PID are not proof of exit. A process that exited and was
-                    # reaped after its folder was opened gives ESRCH, not ENOENT, through the held folder.
-                    try:
-                        os.stat(entry.name, dir_fd=root_fd, follow_symlinks=False)
-                    except FileNotFoundError:
+                except OSError:
+                    # Missing or unreadable fields of a process that still runs are not proof of exit.
+                    if _exited(root_fd, descriptor, entry.name):
                         continue
                     unknown += 1
                     failed(stage)
-                except (OSError, ValueError, UnicodeError):
+                except (ValueError, UnicodeError):
                     unknown += 1
                     failed(stage)
                 finally:
@@ -164,13 +180,11 @@ def observe_slot_users(slot_root, proc_root=Path("/proc")):
                                           for arg in argv if "/" in arg]
                     if any(_under(os.path.realpath(path), root) for path in paths):
                         users += 1
-                except (FileNotFoundError, ProcessLookupError):  # ESRCH: as in observe_processes.
-                    try:
-                        os.stat(entry.name, dir_fd=root_fd, follow_symlinks=False)
-                    except FileNotFoundError:
+                except OSError:  # As in observe_processes.
+                    if _exited(root_fd, descriptor, entry.name):
                         continue
                     unknown += 1
-                except (OSError, ValueError, UnicodeError):
+                except (ValueError, UnicodeError):
                     unknown += 1
                 finally:
                     if descriptor is not None:

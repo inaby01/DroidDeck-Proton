@@ -187,7 +187,8 @@ read with the profile of this tool's request record, or the default profile (sai
    The last question (yes/no) names the game and what cannot be brought back: the files in the prefix and,
    when the mark says prepared or cannot be read, another runtime used an unfinished prefix or `pfx` is
    not a folder, the authentication (until 2.0.4 the registration ID had to be typed then). A prefix
-   without mark that holds SoftDenchi is refused (it may have been prepared by hand), as is one with a registered EXE inside.
+   without mark that holds SoftDenchi is refused (it may have been prepared by hand or by 1.x; to prepare such a
+   game again, remove its prefix by hand), as is one with a registered EXE inside.
 3. Tidy up preparation Protons: delete one this tool placed that no setting names, no process uses and
    no prefix links into; replace the bundle's when it does not match the payload (the new tree is
    staged and exchanged in one rename; DroidDeck adopts it again on its next Steam start); remove the
@@ -225,7 +226,8 @@ changed since the confirmation, a game runs or the assets no longer match. Hidde
 run could not remove are removed. When an earlier version wrote the store last, removing them would
 shut that version out, so it is asked first (2.0.5); they stay when it is declined, and it is not
 offered while an earlier run waits (one that was busy has not been judged yet). Records of another
-schema (the redos of 1.x) are not read.
+schema (the redos of 1.x) are not read: what they name (a hidden prefix, `retired/<run ID>/`) is left
+where it is. A run of 2.0.0 to 2.0.2 that names 1.x's records goes on without moving them.
 
 Opening also removes a request place that a run made and left right away: no journal of its ID runs,
 it holds nothing but `lock` and `stopped.json`, the compatdata folder is one folder that is not a link,

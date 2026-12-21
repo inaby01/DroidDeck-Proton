@@ -49,7 +49,7 @@ def _redo_records(store):
             continue
         try:
             record = store.read_record(REDOS, name)[0]
-            if record.get("schema_version") != JOURNAL_SCHEMA:
+            if type(record) is not dict or record.get("schema_version") != JOURNAL_SCHEMA:
                 continue
             key = record["app_id"]
             require(type(key) is str and key.isdigit(), "redo record unexpected")
@@ -67,7 +67,7 @@ def _unfinished(record):
 
 def _leftover_pending(record, parent):
     """A finished redo whose hidden prefix folder is still to be removed."""
-    return not _unfinished(record) and record.get("status") != "stopped" and \
+    return not _unfinished(record) and \
         record.get("prefix") not in FINISHED_PREFIX and os.path.lexists(parent / _moving_name(record["redo_id"]))
 
 
@@ -166,9 +166,11 @@ def _folder_state(pin, original, destination, pfx=False):
 
 
 def _states(ctx, store, record):
-    """The state of every target of a recorded redo."""
+    """The state of every target of a recorded redo. A record named in another directory (1.x's records, which a
+    journal of 2.0.0 to 2.0.2 may name) is left where it is: nothing reads it since 2.0.3."""
     redo_id, targets = record["redo_id"], record["targets"]
-    states = {"records": [(item, _record_state(store, redo_id, item)) for item in targets["records"]],
+    states = {"records": [(item, _record_state(store, redo_id, item)) for item in targets["records"]
+                          if item["directory"] in RETIRED],
               "prefix": None}
     prefix = targets.get("prefix")
     if prefix is not None:
@@ -331,8 +333,7 @@ def remove_finished_retired(ctx):
         if not names:
             return removed
         with store.locked(RETIRED_LOCK):
-            over = {record["redo_id"] for _, record in _redo_records(store)
-                    if not _unfinished(record) and record.get("status") != "running"}
+            over = {record["redo_id"] for _, record in _redo_records(store) if not _unfinished(record)}
             over |= {record["removal_id"] for _, record in records(store) if record["status"] in ENDED}
             for name in names:
                 if name not in over:
