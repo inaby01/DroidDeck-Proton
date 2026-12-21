@@ -149,8 +149,8 @@ def validate_selection_config(config):
     return config
 
 
-# Where DroidDeck names the added-games list: 0.7.11 renamed the variable (design: app update 2.3).
-CATALOG_NAMES = ("DD_ADDED_GAMES", "BL_ADDED_GAMES")
+# Where DroidDeck names the added-games list (DD_ADDED_GAMES since 0.7.11; design: app update 2.3).
+CATALOG_NAME = "DD_ADDED_GAMES"
 
 
 # Without proot DroidDeck names its own folder by the host path under /data/user/0, a link to
@@ -159,10 +159,8 @@ USER_DATA, APP_DATA = "/data/user/0", "/data/data"
 
 
 def catalog_path(environment):
-    """The added-games list one or both names give; two different values are not chosen between."""
-    values = {environment.get(name) for name in CATALOG_NAMES if environment.get(name)}
-    require(len(values) <= 1, "added games list named twice with different values")
-    value = string(next(iter(values), None))
+    """The added-games list DroidDeck names."""
+    value = string(environment.get(CATALOG_NAME) or None)
     if without_proot(environment) and value.startswith(USER_DATA + "/"):
         try:
             if os.readlink(USER_DATA) == APP_DATA:

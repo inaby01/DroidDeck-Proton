@@ -5,8 +5,8 @@ A run renames the game's compatdata folder to a hidden name first, so DroidDeck 
 moves the tool's records of that ID to the private ``retired`` folder (removed once the run is over, 2.0.3) and then
 removes the hidden folder without following links. What a run is going to move is recorded before it
 moves anything (``targets``), so that an interrupted one goes on the next time the tool opens. The runs
-of this version (schema 2: requests, redos, withdrawals) are carried by preparation_launch_write. An
-unfinished schema 1 record of 1.x is no longer continued (2.0.3); it still makes its game wait.
+(schema 2: requests, redos, withdrawals) are carried by preparation_launch_write. Records of another schema
+(1.x's redos) are not read.
 """
 
 import hashlib
@@ -24,14 +24,10 @@ from preparation_common import (
 )
 
 REDOS = "redos"
-BINDINGS = "bindings"
-IDENTITIES = "game-identities"
-# What a redo's record may name to move, in the order they move: 1.x's records (2.0.2 still moved them, and
-# 2.0.3 goes on with such a run) and this version's request record.
-RETIRED = ("game-prefixes", "dependency-installs", "prefix-dlls", "installer-logs", "binding-notes", BINDINGS,
-           IDENTITIES, "launch-requests")
+JOURNAL_SCHEMA = 2
+# What a redo's record may name to move: the request record.
+RETIRED = ("launch-requests",)
 REMOVING = ".prefix-preparation-removing-"
-WORK_ROOT = ".local/share/droiddeck-preparation-work"  # The per-game private work folder (preparation_installer_log).
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 # What a redo's record says became of the prefix once nothing more is done with it.
 FINISHED_PREFIX = ("removed", "absent", "kept")
@@ -41,7 +37,7 @@ def _compatdata(ctx):
 
 
 def _redo_records(store):
-    """Readable redo records as (name, record)."""
+    """Readable redo records of schema 2 as (name, record)."""
     try:
         with store.directory((REDOS,)) as fd:
             names = sorted(store._names(fd))
@@ -53,6 +49,8 @@ def _redo_records(store):
             continue
         try:
             record = store.read_record(REDOS, name)[0]
+            if record.get("schema_version") != JOURNAL_SCHEMA:
+                continue
             key = record["app_id"]
             require(type(key) is str and key.isdigit(), "redo record unexpected")
             _moving_name(record["redo_id"])
@@ -63,22 +61,19 @@ def _redo_records(store):
 
 
 def _unfinished(record):
-    """A run that is not over: a schema 2 journal still "running", or a 1.x redo that recorded its targets and
-    has not finished moving the records."""
-    if record.get("schema_version") == 2:
-        return record.get("status") == "running"
-    return "targets" in record and record.get("status") != "stopped" and record.get("records") != "retired"
+    """A run that is not over: a journal still "running"."""
+    return record.get("status") == "running"
 
 
 def _leftover_pending(record, parent):
-    """A finished (or earlier version's) redo whose hidden prefix folder is still to be removed."""
+    """A finished redo whose hidden prefix folder is still to be removed."""
     return not _unfinished(record) and record.get("status") != "stopped" and \
         record.get("prefix") not in FINISHED_PREFIX and os.path.lexists(parent / _moving_name(record["redo_id"]))
 
 
 def unfinished_redo(store, key):
-    """Whether preparing or assigning this ID must wait for 7 (design 7.5). A record of an earlier
-    version (no targets) or one that cannot be read does not make a game wait."""
+    """Whether preparing or assigning this ID must wait for 7 (design 7.5). A record that cannot be read does
+    not make a game wait."""
     return any(record["app_id"] == key and _unfinished(record) for _, record in _redo_records(store))
 
 
@@ -104,10 +99,6 @@ def _own_directory(path):
 def _moving_name(redo_id):
     require(type(redo_id) is str and re.fullmatch(r"redo-[0-9a-f]{32}", redo_id) is not None, "redo ID unexpected")
     return REMOVING + redo_id.removeprefix("redo-")
-
-
-def _kept_work_name(redo_id):
-    return "retired-" + redo_id.removeprefix("redo-")
 
 
 def _remove_tree(path):
@@ -178,21 +169,18 @@ def _states(ctx, store, record):
     """The state of every target of a recorded redo."""
     redo_id, targets = record["redo_id"], record["targets"]
     states = {"records": [(item, _record_state(store, redo_id, item)) for item in targets["records"]],
-              "prefix": None, "work": None}
-    prefix, work = targets.get("prefix"), targets.get("work")
+              "prefix": None}
+    prefix = targets.get("prefix")
     if prefix is not None:
         require(prefix["name"] in prefix_names(record["app_id"]), "redo record unexpected")
         base = _compatdata(ctx)
         states["prefix"] = _folder_state(prefix["folder"], base / prefix["name"], base / _moving_name(redo_id),
                                          prefix["pfx"])
-    if work is not None:
-        root = safe_path(ctx.home / WORK_ROOT, ctx.home)
-        states["work"] = _folder_state(work, root / record["app_id"], root / _kept_work_name(redo_id))
     return states
 
 
-def _move_records(ctx, store, record, states):
-    """Move the pending records and work folder; returns the names left because they changed."""
+def _move_records(store, record, states):
+    """Move the pending records; returns the names left because they changed."""
     redo_id, skipped = record["redo_id"], []
     for item, state in states["records"]:
         if state == "pending":
@@ -200,18 +188,6 @@ def _move_records(ctx, store, record, states):
             record["retired"][item["directory"]] = record["retired"].get(item["directory"], 0) + 1
         elif state == "changed":
             skipped.append(item["directory"] + "/" + item["name"])
-    # The private work folder of this ID (its private home, logs and installer inputs) is kept, renamed:
-    # a new initialization requires it absent (preparation_game_prefix).
-    if states["work"] == "pending":
-        work = safe_path(ctx.home / WORK_ROOT, ctx.home) / record["app_id"]
-        kept = _kept_work_name(redo_id)
-        os.rename(work, work.parent / kept)
-        _fsync_directory(work.parent)
-        record["work"] = kept
-    elif states["work"] == "moved":
-        record["work"] = _kept_work_name(redo_id)
-    elif states["work"] == "changed":
-        skipped.append("work")
     return skipped
 
 
@@ -257,8 +233,8 @@ def _carry_out(ctx, store, record, digest, states):
         else:
             record["prefix"] = "removed"
         digest[0] = store.write_record(REDOS, name, record, digest[0])
-    skipped += _move_records(ctx, store, record, states)
-    record["records"] = "retired"  # Every record and the work folder of this ID are out of the way.
+    skipped += _move_records(store, record, states)
+    record["records"] = "retired"  # Every record of this ID is out of the way.
     if skipped:
         record["skipped"] = skipped
     digest[0] = store.write_record(REDOS, name, record, digest[0])
@@ -304,7 +280,7 @@ def remove_leftovers(ctx, accepted=None):
                     path = parent / moving
                     prefix = record.get("prefix_name", key)
                     require(prefix in prefix_names(key), "redo record unexpected")
-                    target = record.get("targets", {}).get("prefix")
+                    target = record["targets"].get("prefix")
                     _, _, games = selection.registration_catalog(ctx.environment)
                     # A game started from the old prefix right before the rename still runs under its old path.
                     if shut_out(ctx.management) not in (None, accepted) or not _own_directory(path) or \

@@ -167,7 +167,7 @@ last; an exit is shown only when its operation would accept the game). The state
 | Stopped (game in the prefix) / (redo) / (prepared again at launch) | an unfinished prefix by the case. |
 | Ready / Dependencies not verified | prepared and its dependencies read while stopped. |
 | Prepared but no prefix | the mark says prepared, `pfx/system.reg` is gone. |
-| A prefix the tool did not prepare | no mark, no place, a prefix (since 2.0.3 also a game 1.x prepared). |
+| A prefix the tool did not prepare | no mark, no place, a prefix. |
 
 A stop because the registration ID of the launch did not match (`launch-id`) hides "start the game"
 and names the withdrawal or the redo. A prefix whose launch would stop at the SID (no valid SID
@@ -187,7 +187,7 @@ read with the profile of this tool's request record, or the default profile (sai
    The last question (yes/no) names the game and what cannot be brought back: the files in the prefix and,
    when the mark says prepared or cannot be read, another runtime used an unfinished prefix or `pfx` is
    not a folder, the authentication (until 2.0.4 the registration ID had to be typed then). A prefix
-   without mark that holds SoftDenchi is refused (since 2.0.3 also one 1.x prepared) (it may have been prepared by hand), as is one with a registered EXE inside.
+   without mark that holds SoftDenchi is refused (it may have been prepared by hand), as is one with a registered EXE inside.
 3. Tidy up preparation Protons: delete one this tool placed that no setting names, no process uses and
    no prefix links into; replace the bundle's when it does not match the payload (the new tree is
    staged and exchanged in one rename; DroidDeck adopts it again on its next Steam start); remove the
@@ -221,12 +221,11 @@ the run made the place. Its steps: withdraw the old request, remove the unfinish
 the) prefix and retire the records, move the place's history, write the asset copies, record the
 request (`launch-requests/<ID>.json`), write `request.json`. A run that stopped part way is continued
 the next time `prepare.sh` or `recovery.sh` 2 or 4 opens; it is closed without a request when the state
-changed since the confirmation, a game runs or the assets no longer match. A 1.x redo record
-(schema 1) is no longer continued (2.0.3; an unfinished one keeps its game waiting), and hidden prefixes an earlier run could not remove are removed. When an earlier version wrote the store
-last, removing them would shut that version out, so it is asked first (2.0.5); they stay when it is
-declined, and it is not offered while an earlier run waits (only 2.0.2 may be able to go on with it, below). A redo 2.0.2 began for a game 1.x prepared and that stopped
-before anything moved is left to 2.0.2 (not closed, nothing written) while 2.0.2 wrote the store last;
-once 2.0.3 or later wrote to it, the run is closed like any other changed one.
+changed since the confirmation, a game runs or the assets no longer match. Hidden prefixes an earlier
+run could not remove are removed. When an earlier version wrote the store last, removing them would
+shut that version out, so it is asked first (2.0.5); they stay when it is declined, and it is not
+offered while an earlier run waits (one that was busy has not been judged yet). Records of another
+schema (the redos of 1.x) are not read.
 
 Opening also removes a request place that a run made and left right away: no journal of its ID runs,
 it holds nothing but `lock` and `stopped.json`, the compatdata folder is one folder that is not a link,
@@ -239,9 +238,8 @@ The private store is `~/.local/state/droiddeck-prefix-preparation/tool-store` (f
 0600). 2.0.0 writes `installations`, `slot-manifests`, `slot-removals`, `redos`, `retired` and
 `launch-requests`. The records 1.x wrote (`game-prefixes`, `bindings`, `binding-notes`,
 `dependency-installs`, `prefix-dlls`, `installer-logs`, `game-identities`, `batch-runs`, `assets`)
-are not read since 2.0.3 (they stay where they are). A game 1.x prepared with SoftDenchi in its prefix
-is then refused by `recovery.sh` 2: redo it with 2.0.2 before 2.0.3 or later first writes to the store (2.0.2
-cannot write to it afterwards), or remove its prefix by hand.
+are not read since 2.0.3 and stay where they are, as does 1.x's private work folder
+(`~/.local/share/droiddeck-preparation-work`; a redo no longer renames it, 2.0.5).
 2.0.0 writes its version into the store's marker before its first write; 1.4.3 and earlier then no
 longer write to that store. Since 2.0.3, opening `prepare.sh` or `recovery.sh` 2 or 4 removes
 `retired/<run ID>/` of every run whose record says it is over (nothing reads it then); a folder no

@@ -29,7 +29,7 @@ REDO_REFUSED_TEXT = {
     "records-unreadable": "読めない記録があり、このゲームのものか判断できません",
     "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
     "registered-game-inside": "消す場所の中に、登録されたゲームの実行ファイルがあります（消すとゲームも消えます）",
-    "softdenchi-in-unprepared-prefix": "印のないprefixにソフト電池が入っています（手作業か、ツール 1.x で準備したもの。認証を消さないため、やり直しません）",
+    "softdenchi-in-unprepared-prefix": "印のないprefixにソフト電池が入っています（ツールの準備を通っていないもの。認証を消さないため、やり直しません）",
 }
 WITHDRAW_REFUSED_TEXT = {
     "partial": "作りかけのprefixがあります（prepare.sh の頼み直しか、やり直しで扱います）",
@@ -121,14 +121,14 @@ def reread(ctx, games, report):
 # ---- 2: preparing again ------------------------------------------------------------------------------
 
 def redo_list(ctx, games):
-    """(eligible, refused): registrations with a compatdata folder, a mark, a place, the tool's records or a 1.x
-    work folder, each with the redo's decision and what follows it (request or removal only)."""
+    """(eligible, refused): registrations with a compatdata folder, a mark, a place or the tool's records, each
+    with the redo's decision and what follows it (request or removal only)."""
     import preparation_launch_write as write
     eligible, refused = [], []
     for item in _views(ctx, games):
         compat = item["compat"]
         if not (compat["folder"] != "absent" or item["place"]["kind"] != "absent" or
-                item["store"]["launch"] is not None or item["work"] or item["store"]["unfinished"]):
+                item["store"]["launch"] is not None or item["store"]["unfinished"]):
             continue
         target = view_of.redo_target(item)
         entry = {"app_id": item["app_id"], "title": item["title"], "view": item, "target": target}

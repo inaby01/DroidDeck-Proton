@@ -6,8 +6,8 @@ tool's private store (``redos/redo-<32 hex>.json``, schema 2) before anything ou
 
 0. the request to write, the state that was confirmed and whether the run made the place; then the old
    request.json is moved to the store's ``retired`` folder (a launch now stops with "no request");
-1. an unfinished prefix (or, for a redo, the game's prefix) is renamed out of view and removed, as the
-   1.x redo did, and for a redo the tool's records of the game are retired;
+1. an unfinished prefix (or, for a redo, the game's prefix) is renamed out of view and removed, and for
+   a redo the tool's request record of the game is retired;
 2. the place's earlier result, attempts, stop note and logs go to ``retired``;
 3. the asset copies are written and checked against the preparation Proton's table;
 4. what was requested is recorded (``launch-requests/<ID>.json``);
@@ -32,9 +32,6 @@ from preparation_common import VERSION, Invalid, folder_pin, require, safe_path
 JOURNAL_SCHEMA = 2
 REDOS = "redos"
 RETIRED_PLACE = "launch-place"
-# The reason a redo 2.0.2 began for a game 1.x prepared waits for 2.0.2 (2.0.3 does not read 1.x's records).
-NEEDS_2_0_2 = "needs-2.0.2"
-LAST_1X_READER = (2, 0, 2)  # the last version that read 1.x's records, and the store versions it can still write
 # What step 2 moves out of the place (the preparation Proton writes them; design 5.1).
 PLACE_HISTORY = (launch.RESULT, launch.ATTEMPTS, launch.STOPPED) + launch.LOGS
 RESERVE = 64 * 1024 * 1024
@@ -344,12 +341,11 @@ def _pins(ctx, view, operation, records):
     if compat["folder"] == "dir" and (operation == "redo" or view["mark_state"] == "preparing"):
         prefix = {"name": compat["name"], "folder": folder_pin(base / compat["name"]),
                   "pfx": folder_pin(base / compat["name"] / "pfx")}
-    work = folder_pin(ctx.home / view_of.WORK_ROOT / view["app_id"]) if operation == "redo" else None
-    return {"prefix": prefix, "records": records, "work": work}
+    return {"prefix": prefix, "records": records}
 
 
 def _records(store, key):
-    """The tool's record of ``key`` a redo retires (this version's request record; 1.x's are left, 2.0.3)."""
+    """The tool's record of ``key`` a redo retires: its request record."""
     name = key + ".json"
     found = store.record_hash((view_of.LAUNCH_REQUESTS,), name)
     return [] if found is None else [{"directory": view_of.LAUNCH_REQUESTS, "name": name, "sha256": found}]
@@ -373,14 +369,11 @@ def _again(ctx, key, title, bundle, games):
 
 
 def inside_of(ctx, found, games, registered_inside=None):
-    """Registered games whose EXE lies in the compatdata folder (or the 1.x work folder) of this game."""
+    """Registered games whose EXE lies in the compatdata folder of this game."""
     if registered_inside is None:
         from preparation_target import registered_inside
     base = view_of.compatdata_base(ctx.steam)
-    folders = [base / name for name in view_of.prefix_names(found["app_id"])]
-    if found["work"]:
-        folders.append(ctx.home / view_of.WORK_ROOT / found["app_id"])
-    return registered_inside(games, folders)
+    return registered_inside(games, [base / name for name in view_of.prefix_names(found["app_id"])])
 
 
 def run(ctx, key, title, operation, confirmed, plan, *, after, ending="request", games=None):
@@ -492,7 +485,7 @@ def _locked_run(ctx, store, key, title, operation, confirmed, plan, after, endin
               "strong": view_of.redo_target(again)["strong"] if operation == "redo" else None,
               "retired": {}, "records": "kept", "stages": {}}
     if operation == "withdraw":
-        record["targets"] = {"prefix": None, "records": [], "work": None}
+        record["targets"] = {"prefix": None, "records": []}
         record["ending"] = "remove-only"
     record["prefix"] = "present" if record["targets"]["prefix"] else "absent"
     if record["targets"]["prefix"]:
@@ -651,19 +644,16 @@ def _continue(ctx, store, name, games):
         reached = []
         if record["records"] != "retired":
             states = redo._states(ctx, store, record)
-            reached = [state for _, state in states["records"]] + [states["prefix"], states["work"]]
+            reached = [state for _, state in states["records"]] + [states["prefix"]]
         moved = (record.get("prefix") not in ("present", "absent") or record["records"] == "retired" or
                  os.path.lexists(hidden) or "moved" in reached)
         if moved:
-            # No registered game may lie in what is still to be moved or removed: the run waits, as the 1.x redo
-            # did (Codex review, medium 1). Before anything moved, the checks below close the run instead.
+            # No registered game may lie in what is still to be moved or removed: the run waits (Codex review,
+            # medium 1). Before anything moved, the checks below close the run instead.
             # Only what this run still moves or removes: nothing, for a withdrawal or once all is done (Fable 4, L1).
             folders = [hidden] if os.path.lexists(hidden) else []
-            if record["records"] != "retired":
-                if states["prefix"] == "pending":
-                    folders += [base / folder for folder in view_of.prefix_names(key)]
-                if states["work"] == "pending":
-                    folders.append(ctx.home / view_of.WORK_ROOT / key)
+            if record["records"] != "retired" and states["prefix"] == "pending":
+                folders += [base / folder for folder in view_of.prefix_names(key)]
             inside = registered_inside(games, folders) if folders else []
             if inside:
                 return {"outcome": "waiting", "reason": "registered-game-inside", "inside": inside}
@@ -679,16 +669,7 @@ def _continue(ctx, store, name, games):
             if not record["stages"].get("old_request") and record["confirmed"]["old_request"] != now["old_request"]:
                 changed.append("old_request")
             operation = record["operation"]
-            eligible, reason = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
-            writer = store.writer()
-            if operation == "redo" and reason == "softdenchi-in-unprepared-prefix" and \
-                    (writer is None or writer <= LAST_1X_READER):
-                # A redo 2.0.2 confirmed for a game 1.x prepared (its old records exempted it then), stopped before
-                # anything moved: while an earlier version still wrote the store last, 2.0.3 neither closes it nor
-                # writes, so 2.0.2 can go on with it (Codex review of 2.0.3, medium 1). Once a later version wrote to
-                # the store, 2.0.2 cannot, so the run is closed as before and its place goes (Fable review 2, M1;
-                # "2.0.2 can still write", not "not this version", so a later tool keeps it: Fable review 3, L3).
-                return {"outcome": "waiting", "reason": NEEDS_2_0_2}
+            eligible, _ = _still_eligible(operation, again, view_of.bundle_version(ctx.config))
             if operation == "redo" and record.get("strong") is not None and \
                     view_of.redo_target(again)["strong"] != record["strong"]:
                 changed.append("strong")

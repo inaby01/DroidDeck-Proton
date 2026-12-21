@@ -21,10 +21,8 @@ FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 SLOT_PREFIX = "SoftDenchi-Prep-Proton "
 TOOL_PREFIX = "SoftDenchi-Prep-Proton-"
 PAYLOAD_PREFIX = "DroidDeck-Proton "
-# The tool's record about a game (design 7.5). 1.x's records are no longer read (2.0.3).
+# The tool's record about a game (design 7.5).
 LAUNCH_REQUESTS = "launch-requests"
-# The private work folder of 1.x (one per game ID), kept by a redo under another name.
-WORK_ROOT = ".local/share/droiddeck-preparation-work"
 # Where SoftDenchi's installer leaves files in a prefix (preparation_softdenchi_recipe).
 SOFTDENCHI_TRACES = (("pfx", "drive_c", "Program Files (x86)", "SoftDenchi"),
                      ("pfx", "drive_c", "Program Files", "SoftDenchi"),
@@ -420,8 +418,7 @@ def observe(ctx, key, title, settings_view, bundle):
             "assignment": assignment(settings_view, key, ctx.steam, bundle),
             "place": place_view(ctx.home, key, compat["path"]) if compat["folder"] != "two" else
             place_view(ctx.home, key, compat["path"], assets=False),
-            "store": store_view(ctx.management, key),
-            "work": os.path.lexists(ctx.home / WORK_ROOT / key)}
+            "store": store_view(ctx.management, key)}
     mark = compat["mark"]
     result = view["place"]["result"]
     view["mark_state"] = mark if type(mark) is str else mark[1]

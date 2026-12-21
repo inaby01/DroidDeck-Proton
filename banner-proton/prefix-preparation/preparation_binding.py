@@ -1,7 +1,7 @@
 """Reading DroidDeck's settings and a tool folder's registration; DroidDeck's settings lock.
 
 Since 2.0.0 the tool writes none of DroidDeck's settings (design 4.2): the assignment is made on
-DroidDeck's screen. The binding records of 1.x are only read (their shape, for status and redo).
+DroidDeck's screen.
 """
 
 import contextlib

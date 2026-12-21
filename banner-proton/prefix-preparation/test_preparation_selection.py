@@ -27,7 +27,7 @@ class SelectionTests(unittest.TestCase):
         self.directory = f.source.root
         self.home = f.game.root / "private-launch-home"
         self.home.mkdir()
-        self.environment = {**f.context.environment, "BL_ADDED_GAMES": str(f.game.added)}
+        self.environment = {**f.context.environment, "DD_ADDED_GAMES": str(f.game.added)}
         steps = patch.dict(launch.STEPS, LAUNCH["STEPS"], clear=True)
         steps.start()
         self.addCleanup(steps.stop)
@@ -45,19 +45,17 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
         self.assertEqual(list(games), [self.key])
         with self.assertRaises(Invalid):
-            selection.registration_catalog({"BL_ADDED_GAMES": self.fixture.game.added.read_text()})
+            selection.registration_catalog({"DD_ADDED_GAMES": self.fixture.game.added.read_text()})
 
-    def test_either_name_of_the_added_games_list_is_read(self):
-        # 0.7.11 renamed it to DD_ADDED_GAMES (design: app update 2.3).
+    def test_only_dd_added_games_names_the_list(self):
+        # 0.7.11 renamed BL_ADDED_GAMES to DD_ADDED_GAMES (design: app update 2.3); 2.0.5 reads only the new name.
         added = str(self.fixture.game.added)
-        base = {key: value for key, value in self.environment.items() if key != "BL_ADDED_GAMES"}
-        for names in ({"DD_ADDED_GAMES": added}, {"BL_ADDED_GAMES": added}, {"DD_ADDED_GAMES": added, "BL_ADDED_GAMES": added},
-                      {"DD_ADDED_GAMES": added, "BL_ADDED_GAMES": ""}):
-            with self.subTest(names=sorted(names)):
-                self.assertEqual(selection.registration_catalog({**base, **names})[0], self.fixture.game.added)
+        base = {key: value for key, value in self.environment.items() if key != "DD_ADDED_GAMES"}
         other = self.fixture.game.added.with_name("other.json")
         other.write_bytes(self.fixture.game.added.read_bytes())
-        for names in ({"DD_ADDED_GAMES": added, "BL_ADDED_GAMES": str(other)}, {}, {"DD_ADDED_GAMES": ""}):
+        self.assertEqual(selection.registration_catalog({**base, "DD_ADDED_GAMES": added, "BL_ADDED_GAMES": str(other)})[0],
+                         self.fixture.game.added)
+        for names in ({"BL_ADDED_GAMES": added}, {}, {"DD_ADDED_GAMES": ""}):
             with self.subTest(names=sorted(names)), self.assertRaises(Invalid):
                 selection.registration_catalog({**base, **names})
 

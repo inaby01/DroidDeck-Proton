@@ -116,9 +116,6 @@ def earlier(ctx):
             head = "前回の続き [ID " + item["app_id"] + "]: "
             if item.get("outcome") == "done":
                 print(head + "終わらせました。", file=output)
-            elif item.get("outcome") == "waiting" and item.get("reason") == write.NEEDS_2_0_2:
-                print(head + "ツール 2.0.2 で始めたやり直しです。この版では続けません。2.0.2 の prepare.sh を開くと続きを行います"
-                      "（この版が記録を書いたあとは、2.0.2 では続けられません）。", file=output)
             elif item.get("outcome") == "waiting":
                 print(head + "まだ続けられません（" + _text(str(item.get("reason"))) + "）。もう一度開くと続きを行います。",
                       file=output)
@@ -128,8 +125,7 @@ def earlier(ctx):
     pending, older = redo.pending_leftovers(ctx), shut_out(ctx.management)
     if pending:
         # Removing writes to the store, which shuts an older tool out: asked first when one wrote it last (2.0.5).
-        # Not while an earlier run waits: 2.0.2 may be the only one that can go on with it (NEEDS_2_0_2), and a
-        # run that is busy now has not been judged yet (Fable review of 2.0.5).
+        # Not while an earlier run waits: a run that is busy now has not been judged yet (Fable review of 2.0.5).
         removed, remaining = [], pending
         if older is None:
             removed, remaining = redo.remove_leftovers(ctx)

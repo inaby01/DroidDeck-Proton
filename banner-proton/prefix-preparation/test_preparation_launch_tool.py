@@ -680,16 +680,15 @@ class LeftoverTests(LaunchFixture):
         self.assertEqual(self.writer(), "2.0.3")
 
     def test_it_is_not_offered_while_an_earlier_run_waits(self):
-        # A busy run is judged the next time: it may be one only 2.0.2 can go on with (Fable review of 2.0.5).
-        self.written_by("2.0.2")
-        for reason in (write.NEEDS_2_0_2, "busy"):
-            waiting = [{"app_id": "77", "outcome": "waiting", "reason": reason}]
-            with self.subTest(reason), patch.object(write, "continue_runs", return_value=waiting):
-                _, report, output = self.script("prepare", "y\n")
-                self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
-                self.assertNotIn("（1件）。消しますか？", output)
-                self.assertTrue(self.hidden.exists())
-                self.assertEqual(self.writer(), "2.0.2")
+        # A busy run is judged the next time (Fable review of 2.0.5).
+        self.written_by("2.0.4")
+        waiting = [{"app_id": "77", "outcome": "waiting", "reason": "busy"}]
+        with patch.object(write, "continue_runs", return_value=waiting):
+            _, report, output = self.script("prepare", "y\n")
+        self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
+        self.assertNotIn("（1件）。消しますか？", output)
+        self.assertTrue(self.hidden.exists())
+        self.assertEqual(self.writer(), "2.0.4")
 
     def test_its_answer_is_not_taken_for_the_operations_own_question(self):
         self.written_by("2.0.3")
@@ -777,8 +776,8 @@ class OldRecordsTests(LaunchFixture):
         self.assertEqual(self.row()["state"], "will-prepare")
 
     def stopped_redo_then_softdenchi(self, writer=None):
-        """A redo stopped before anything moved, then SoftDenchi in the prefix (a 1.x game's state); ``writer``
-        stands for the version that wrote the store last (2.0.2 began the run)."""
+        """A redo stopped before anything moved, then SoftDenchi in the prefix; ``writer`` stands for the
+        version that wrote the store last."""
         with patch.object(write, "_carry", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
                                        input_stream=io.StringIO("2\ny\n"), output_stream=io.StringIO(),
@@ -792,28 +791,19 @@ class OldRecordsTests(LaunchFixture):
             (store / "store.json").write_text(json.dumps(marker, sort_keys=True, ensure_ascii=True, indent=2) + "\n")
         return store
 
-    def test_a_redo_2_0_2_began_for_a_1_x_game_waits_without_writing(self):
-        # Codex review of 2.0.3, medium 1: while 2.0.2 wrote the store last, the run is neither closed nor written.
-        store = self.stopped_redo_then_softdenchi("2.0.2")
-        before = {path.relative_to(store): path.read_bytes() for path in store.rglob("*")
-                  if path.is_file() and path.parent.name != "locks"}
-        _, report, output = self.script("prepare", "n\n")
-        self.assertEqual((report["earlier"]["continued"][0]["outcome"], report["earlier"]["continued"][0]["reason"]),
-                         ("waiting", write.NEEDS_2_0_2), output)
-        self.assertIn("2.0.2 の prepare.sh を開くと続きを行います", output)
-        self.assertEqual(before, {path.relative_to(store): path.read_bytes() for path in store.rglob("*")
-                                  if path.is_file() and path.parent.name != "locks"})
-        self.assertTrue(self.place().exists())
-        self.assertTrue(self.compatdata().exists())
-
-    def test_once_this_version_wrote_the_store_such_a_redo_is_closed(self):
-        # Fable review 2, M1: then 2.0.2 cannot go on, so waiting would leave the game with no way out.
-        self.stopped_redo_then_softdenchi()
-        _, report, output = self.script("prepare", "n\n")
-        self.assertEqual((report["earlier"]["continued"][0]["outcome"], report["earlier"]["continued"][0]["reason"]),
-                         ("closed", "changed-since-confirmation"), output)
-        self.assertFalse(self.place().exists())
-        self.assertTrue(self.compatdata().exists())
+    def test_such_a_redo_is_closed_whichever_version_wrote_the_store_last(self):
+        # Until 2.0.5 it waited for 2.0.2 while 2.0.2 (or 1.0.x) wrote the store last; 2.0.2 is not used any more.
+        for writer in ("2.0.2", None):
+            with self.subTest(writer=writer):
+                self.stopped_redo_then_softdenchi(writer)
+                _, report, output = self.script("prepare", "n\n")
+                self.assertEqual((report["earlier"]["continued"][0]["outcome"],
+                                  report["earlier"]["continued"][0]["reason"]),
+                                 ("closed", "changed-since-confirmation"), output)
+                self.assertNotIn("2.0.2", output)
+                self.assertFalse(self.place().exists())
+                self.assertTrue(self.compatdata().exists())
+                shutil.rmtree(self.compatdata() / "pfx/drive_c/Program Files (x86)/SoftDenchi")
 
     def test_a_redo_leaves_the_old_records(self):
         _, report, _ = self.script("recovery", "2\ny\n")
@@ -824,6 +814,87 @@ class OldRecordsTests(LaunchFixture):
         self.assertTrue(list((store_root / "game-prefixes").glob("*.json")))
         self.assertTrue((self.place() / "request.json").exists())
 
+
+    # -- what 1.x left that 2.0.5 no longer reads (its compatibility went in 2.0.5) -----------------------
+
+    def store_root(self):
+        return self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
+
+    def write_journal(self, name, record):
+        with PrivateStore(self.store_root()) as store, store.locked(view_of.lock_key(self.steam, KEY)):
+            found = store.record_hash(("redos",), name)
+            store.write_record("redos", name, record, found)
+
+    def test_an_unfinished_1_x_redo_record_does_not_make_its_game_wait(self):
+        self.write_journal("redo-" + "3" * 32 + ".json",
+                           {"schema_version": 1, "redo_id": "redo-" + "3" * 32, "app_id": KEY, "status": "running",
+                            "records": "kept", "targets": {"prefix": None, "records": [], "work": None}})
+        found = self.view()
+        self.assertFalse(found["store"]["unfinished"])
+        self.assertTrue(view_of.redo_target(found)["eligible"])
+
+    def test_the_hidden_prefix_of_a_1_x_redo_record_is_left(self):
+        hidden = self.steam / "steamapps/compatdata" / (redo.REMOVING + "4" * 32)
+        (hidden / "pfx").mkdir(parents=True)
+        self.write_journal("redo-" + "4" * 32 + ".json",
+                           {"schema_version": 1, "redo_id": "redo-" + "4" * 32, "app_id": KEY, "status": "done",
+                            "records": "retired", "prefix": "moved", "targets": {"prefix": None, "records": []}})
+        self.assertEqual(redo.pending_leftovers(self.ctx()), [])
+        _, report, output = self.script("prepare", "n\n")
+        self.assertNotIn("leftovers_removed", (report or {}).get("earlier", {}), output)
+        self.assertTrue((hidden / "pfx").is_dir())
+
+    def work_folder(self):
+        work = self.home / ".local/share/droiddeck-preparation-work" / KEY
+        work.mkdir(parents=True)
+        (work / "installer.log").write_text("1.x\n")
+        return work
+
+    def test_a_redo_leaves_the_1_x_work_folder_as_it_is(self):
+        work = self.work_folder()
+        before = self.tree(work.parent)
+        _, report, output = self.script("recovery", "2\ny\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertFalse(self.compatdata().exists())
+        self.assertEqual(before, self.tree(work.parent))
+
+    def interrupted_redo(self):
+        """A redo stopped right after the prefix was renamed out of view; returns its journal's name."""
+        with patch.object(redo, "_fsync_directory", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
+                                       input_stream=io.StringIO("2\ny\n"), output_stream=io.StringIO(),
+                                       environment=self.environment, steam=self.steam, settings=self.settings,
+                                       home=self.home, entry="recovery")
+        (name,) = [path.name for path in (self.store_root() / "redos").glob("redo-*.json")]
+        return name
+
+    def edit_journal(self, name, change):
+        record = json.loads((self.store_root() / "redos" / name).read_bytes())
+        change(record)
+        self.write_journal(name, record)
+
+    def test_a_running_journal_that_pinned_the_work_folder_goes_on_without_it(self):
+        # 2.0.4 pinned 1.x's work folder in a redo's targets (``work``); 2.0.5 leaves it where it is.
+        work = self.work_folder()
+        before = self.tree(work.parent)
+        name = self.interrupted_redo()
+        self.edit_journal(name, lambda record: record["targets"].update(work=common.folder_pin(work)))
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
+        self.assertEqual(before, self.tree(work.parent))
+        self.assertTrue((self.place() / "request.json").exists())
+
+    def test_a_running_journal_that_names_a_1_x_record_waits(self):
+        # 2.0.2 and earlier also moved 1.x's records; such a run is not continued (nothing more moves).
+        name = self.interrupted_redo()
+        (record_name,) = [path.name for path in (self.store_root() / "game-prefixes").glob("*.json")]
+        digest = hashlib.sha256((self.store_root() / "game-prefixes" / record_name).read_bytes()).hexdigest()
+        self.edit_journal(name, lambda record: record["targets"]["records"].append(
+            {"directory": "game-prefixes", "name": record_name, "sha256": digest}))
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "waiting", output)
+        self.assertTrue((self.store_root() / "game-prefixes" / record_name).exists())
+        self.assertFalse((self.place() / "request.json").exists())
 
 @unittest.skipUnless(os.uname().sysname == "Linux", "renameat2 is Linux only")
 class KeepSidTests(LaunchFixture):
