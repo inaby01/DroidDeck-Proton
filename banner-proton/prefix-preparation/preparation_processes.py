@@ -32,21 +32,29 @@ def _read(directory, name, limit):
 
 
 def _identity(raw, pid):
+    """(state, start time, number of threads) from /proc/<pid>/stat."""
     text = raw.decode("utf-8")
     require(text.startswith(str(pid) + " ("), "proc PID changed")
     _, sep, tail = text.rpartition(")")
     parts = tail.split()
-    require(sep and len(parts) >= 20 and parts[19].isdecimal(), "invalid proc stat")
-    return parts[0], int(parts[19])
+    require(sep and len(parts) >= 20 and parts[17].isdecimal() and parts[19].isdecimal(), "invalid proc stat")
+    return parts[0], int(parts[19]), int(parts[17])
+
+
+def _dead(identity):
+    """A zombie (or dead) process none of whose threads runs. A thread-group leader whose own thread ended while
+    others still run also says Z (its environment and links cannot be read then); its number of threads counts
+    those others, so it is not dead."""
+    return identity[0] in ("Z", "X") and identity[2] <= 1
 
 
 def _exited(root_fd, descriptor, name):
     """Whether a process one of whose fields could not be read has exited: its PID is no longer listed, or it is a
-    zombie (exited, not yet reaped; its environment then gives ESRCH or EACCES and its links ENOENT). Through the
-    held folder a reaped process gives ESRCH, not ENOENT."""
+    dead zombie (exited, not yet reaped; its environment then gives ESRCH or EACCES and its links ENOENT, see
+    ``_dead``). Through the held folder a reaped process gives ESRCH, not ENOENT."""
     if descriptor is not None:
         try:
-            if _identity(_read(descriptor, "stat", 8192), name)[0] in ("Z", "X"):
+            if _dead(_identity(_read(descriptor, "stat", 8192), name)):
                 return True
         except (OSError, ValueError, UnicodeError):
             pass
@@ -106,7 +114,7 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
                     inspected += 1
                     stage = "stat-before"
                     before = _identity(_read(descriptor, "stat", 8192), entry.name)
-                    if before[0] in ("Z", "X"):
+                    if _dead(before):
                         continue
                     stage = "prefix-environment"
                     matches = _matches(_read(descriptor, "environ", MAX_ENVIRON), compatdata)
@@ -114,7 +122,7 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
                     after = _identity(_read(descriptor, "stat", 8192), entry.name)
                     stage = "identity-recheck"
                     require(before[1] == after[1], "proc identity changed")
-                    if after[0] not in ("Z", "X") and matches:
+                    if not _dead(after) and matches:
                         active += 1
                 except OSError:
                     # Missing or unreadable fields of a process that still runs are not proof of exit.
@@ -171,7 +179,7 @@ def observe_slot_users(slot_root, proc_root=Path("/proc")):
                     if proc_entry_owner(descriptor) != owner:
                         continue
                     inspected += 1
-                    if _identity(_read(descriptor, "stat", 8192), entry.name)[0] in ("Z", "X"):
+                    if _dead(_identity(_read(descriptor, "stat", 8192), entry.name)):
                         continue
                     cwd = os.readlink("cwd", dir_fd=descriptor)
                     exe = os.readlink("exe", dir_fd=descriptor)

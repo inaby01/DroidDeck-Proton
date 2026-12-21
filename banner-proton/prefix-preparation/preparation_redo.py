@@ -27,6 +27,10 @@ REDOS = "redos"
 JOURNAL_SCHEMA = 2
 # What a redo's record may name to move: the request record.
 RETIRED = ("launch-requests",)
+# 1.x's records, which a journal of 2.0.0 to 2.0.2 may also name: left where they are (nothing reads them since
+# 2.0.3). Any other name stops the run as before.
+OLD_RECORDS = ("game-prefixes", "dependency-installs", "prefix-dlls", "installer-logs", "binding-notes", "bindings",
+               "game-identities")
 REMOVING = ".prefix-preparation-removing-"
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 # What a redo's record says became of the prefix once nothing more is done with it.
@@ -166,11 +170,10 @@ def _folder_state(pin, original, destination, pfx=False):
 
 
 def _states(ctx, store, record):
-    """The state of every target of a recorded redo. A record named in another directory (1.x's records, which a
-    journal of 2.0.0 to 2.0.2 may name) is left where it is: nothing reads it since 2.0.3."""
+    """The state of every target of a recorded redo (1.x's records it names are left out: ``OLD_RECORDS``)."""
     redo_id, targets = record["redo_id"], record["targets"]
     states = {"records": [(item, _record_state(store, redo_id, item)) for item in targets["records"]
-                          if item["directory"] in RETIRED],
+                          if item["directory"] not in OLD_RECORDS],
               "prefix": None}
     prefix = targets.get("prefix")
     if prefix is not None:
@@ -285,8 +288,10 @@ def remove_leftovers(ctx, accepted=None):
                     target = record["targets"].get("prefix")
                     _, _, games = selection.registration_catalog(ctx.environment)
                     # A game started from the old prefix right before the rename still runs under its old path.
+                    # Only the folder the record pinned when it renamed it is removed (Codex review: a record
+                    # without the pin, damaged or of another kind, never removes one).
                     if shut_out(ctx.management) not in (None, accepted) or not _own_directory(path) or \
-                            (target is not None and not same_folder(target["folder"], path)) or \
+                            target is None or not same_folder(target["folder"], path) or \
                             registered_inside(games, [path, parent / prefix]) or \
                             not ProcessStopCheck(parent / prefix).check()["clear_in_view"]:
                         remaining.append(moving)

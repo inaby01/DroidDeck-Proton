@@ -690,6 +690,18 @@ class LeftoverTests(LaunchFixture):
         self.assertTrue(self.hidden.exists())
         self.assertEqual(self.writer(), "2.0.4")
 
+    def test_a_record_without_the_pin_of_the_renamed_folder_removes_nothing(self):
+        # Codex review, medium 2: a damaged record (or another kind) without targets.prefix never removes a folder.
+        (name,) = [path.name for path in (self.marker.parent / "redos").glob("redo-*.json")
+                   if json.loads(path.read_bytes())["operation"] == "redo"]
+        record = json.loads((self.marker.parent / "redos" / name).read_bytes())
+        record["targets"]["prefix"] = None
+        with PrivateStore(self.marker.parent) as store, store.locked(view_of.lock_key(self.steam, KEY)):
+            store.write_record("redos", name, record, store.record_hash(("redos",), name))
+        _, report, output = self.script("prepare", "")
+        self.assertEqual(report["earlier"]["leftovers_remaining"], [self.hidden.name], output)
+        self.assertTrue(self.hidden.exists())
+
     def test_its_answer_is_not_taken_for_the_operations_own_question(self):
         self.written_by("2.0.3")
         self.prepared()
@@ -902,6 +914,18 @@ class OldRecordsTests(LaunchFixture):
         self.assertEqual(report["earlier"]["continued"][0]["outcome"], "done", output)
         self.assertTrue(record.exists())
         self.assertTrue((self.place() / "request.json").exists())
+
+    def test_a_running_journal_that_names_an_unknown_record_directory_waits(self):
+        # Only 1.x's directories are left out (Codex review, medium 1): a damaged name stops the run, nothing moves.
+        name = self.interrupted_redo()
+        self.edit_journal(name, lambda record: record["targets"]["records"].append(
+            {"directory": "launch-request", "name": KEY + ".json", "sha256": "0" * 64}))
+        (hidden,) = [path for path in (self.steam / "steamapps/compatdata").iterdir()
+                     if path.name.startswith(redo.REMOVING)]
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["earlier"]["continued"][0]["outcome"], "waiting", output)
+        self.assertTrue(hidden.is_dir())
+        self.assertFalse((self.place() / "request.json").exists())
 
     def test_a_journal_2_0_2_wrote_that_stopped_before_anything_moved_is_closed(self):
         # The state the needs-2.0.2 wait was for (Fable review, M1): closed, and its place goes; the prefix stays.

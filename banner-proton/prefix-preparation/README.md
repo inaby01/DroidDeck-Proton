@@ -223,7 +223,7 @@ the) prefix and retire the records, move the place's history, write the asset co
 request (`launch-requests/<ID>.json`), write `request.json`. A run that stopped part way is continued
 the next time `prepare.sh` or `recovery.sh` 2 or 4 opens; it is closed without a request when the state
 changed since the confirmation, a game runs or the assets no longer match. Hidden prefixes an earlier
-run could not remove are removed. When an earlier version wrote the store last, removing them would
+run could not remove are removed (only the folder its record pinned when it renamed it). When an earlier version wrote the store last, removing them would
 shut that version out, so it is asked first (2.0.5); they stay when it is declined, and it is not
 offered while an earlier run waits (one that was busy has not been judged yet). Records of another
 schema (the redos of 1.x) are not read: what they name (a hidden prefix, `retired/<run ID>/`) is left

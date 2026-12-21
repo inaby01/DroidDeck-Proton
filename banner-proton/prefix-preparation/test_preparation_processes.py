@@ -206,23 +206,71 @@ class ProcessTests(unittest.TestCase):
         self.assertIn(errno.ESRCH, errors)
         self.assertNotIn("stat-before", result["failure_stages"], result)
 
-    def test_a_process_that_became_a_zombie_while_it_is_read_is_gone_not_unknown(self):
-        # Exited but not reaped yet: its environment cannot be read, its stat says Z.
-        folder = self.record(("WINEPREFIX=" + str(self.target / "pfx") + "\0").encode())
+    def stat_text(self, state, threads):
+        """A stat line as the kernel writes it: field 20 is the number of threads, field 22 the start time."""
+        return self.pid + " (test ) name) " + " ".join([state, "1"] + ["0"] * 15 + [str(threads), "0", "123"])
+
+    def becomes(self, folder, state, threads, at):
+        """A _read that rewrites the process's stat after reading ``at`` and raises EACCES for environ."""
         original = processes._read
 
-        def exited(fd, name, limit):
+        def reading(fd, name, limit):
             if name == "environ":
-                (folder / "stat").write_text(self.pid + " (test ) name) " + " ".join(["Z", "1"] + ["0"] * 17 + ["123"]))
                 raise PermissionError(13, "Permission denied")
-            return original(fd, name, limit)
-        with patch.object(processes, "_read", side_effect=exited):
+            raw = original(fd, name, limit)
+            if name == at:
+                (folder / "stat").write_text(self.stat_text(state, threads))
+            return raw
+        return reading
+
+    def test_a_process_that_became_a_zombie_while_it_is_read_is_gone_not_unknown(self):
+        # Exited but not reaped yet: its environment and links cannot be read, its stat says Z with one thread.
+        folder = self.record(("WINEPREFIX=" + str(self.target / "pfx") + "\0").encode())
+        with patch.object(processes, "_read", side_effect=self.becomes(folder, "Z", 1, "stat")):
             result = self.observe()
         self.assertEqual((result["clear_in_view"], result["unknown_count"], result["failure_stages"]), (True, 0, {}))
+        # observe_slot_users: the first stat says S, then the cwd link is missing (ENOENT) and stat says Z.
+        (folder / "stat").write_text(self.stat_text("S", 1))
         slot = self.root / "slot"
         slot.mkdir()
-        # observe_slot_users: no cwd link (ENOENT) on a zombie.
-        self.assertEqual(processes.observe_slot_users(slot, self.proc)["unknown"], 0)
+        with patch.object(processes, "_read", side_effect=self.becomes(folder, "Z", 1, "stat")):
+            self.assertEqual(processes.observe_slot_users(slot, self.proc)["unknown"], 0)
+
+    def test_a_zombie_leader_whose_other_threads_run_is_not_gone(self):
+        # Its own thread ended, others still run (Codex review, high): stat says Z with more than one thread.
+        folder = self.record(("WINEPREFIX=" + str(self.target / "pfx") + "\0").encode())
+        (folder / "stat").write_text(self.stat_text("Z", 2))
+        with patch.object(processes, "_read", side_effect=self.becomes(folder, "Z", 2, "stat")):
+            result = self.observe()
+        self.assertEqual((result["clear_in_view"], result["unknown_count"]), (False, 1))
+        slot = self.root / "slot"
+        slot.mkdir()
+        found = processes.observe_slot_users(slot, self.proc)
+        self.assertEqual((found["clear"], found["unknown"]), (False, 1))
+        (folder / "stat").write_text(self.stat_text("S", 2))
+        with patch.object(processes, "_read", side_effect=self.becomes(folder, "Z", 2, "stat")):
+            self.assertEqual(processes.observe_processes(self.target, self.proc)["unknown_count"], 1)
+            self.assertEqual(processes.observe_slot_users(slot, self.proc)["unknown"], 1)
+
+    @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists(),"native proc test requires Linux")
+    def test_native_zombie_leader_with_a_running_thread_is_not_clear(self):
+        code = ("import ctypes, threading, time; threading.Thread(target=lambda: time.sleep(30)).start(); "
+                "time.sleep(0.1); ctypes.CDLL(None).pthread_exit(None)")
+        env = {"PATH": "/usr/bin:/bin", "WINEPREFIX": str(self.target / "pfx")}
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], env=env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        try:
+            stat_path = Path(f"/proc/{child.pid}/stat")
+            for _ in range(1000):
+                tail = stat_path.read_text().rpartition(")")[2].split()
+                if tail[0] == "Z":
+                    break
+                time.sleep(0.01)
+            self.assertEqual((tail[0], int(tail[17])), ("Z", 2))
+            self.assertFalse(processes.ProcessStopCheck(self.target).check()["clear_in_view"])
+        finally:
+            child.kill()
+            child.wait(timeout=10)
 
     @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists(),"native proc test requires Linux")
     def test_native_child_that_exits_while_it_is_read_is_not_unknown(self):
