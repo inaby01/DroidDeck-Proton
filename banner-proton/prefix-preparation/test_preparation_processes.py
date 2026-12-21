@@ -252,6 +252,23 @@ class ProcessTests(unittest.TestCase):
             self.assertEqual(processes.observe_processes(self.target, self.proc)["unknown_count"], 1)
             self.assertEqual(processes.observe_slot_users(slot, self.proc)["unknown"], 1)
 
+    def test_a_zombie_leader_whose_environment_reads_as_empty_is_unknown(self):
+        # Codex review 2, high: on a kernel where its environment opens and reads as empty, it still is not passed
+        # over, whether it says Z at the first stat read or only at the second.
+        for first in ("Z", "S"):
+            with self.subTest(first=first):
+                folder = self.record(b"")
+                (folder / "stat").write_text(self.stat_text(first, 2))
+                def reading(fd, name, limit, original=processes._read, folder=folder):
+                    raw = original(fd, name, limit)
+                    if name == "environ":
+                        (folder / "stat").write_text(self.stat_text("Z", 2))
+                    return raw
+                with patch.object(processes, "_read", side_effect=reading):
+                    result = self.observe()
+                self.assertEqual((result["clear_in_view"], result["failure_stages"]), (False, {"zombie-leader": 1}))
+                shutil.rmtree(folder)
+
     @unittest.skipUnless(sys.platform=="linux" and Path("/proc/self/stat").exists(),"native proc test requires Linux")
     def test_native_zombie_leader_with_a_running_thread_is_not_clear(self):
         code = ("import ctypes, threading, time; threading.Thread(target=lambda: time.sleep(30)).start(); "
@@ -267,7 +284,10 @@ class ProcessTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual((tail[0], int(tail[17])), ("Z", 2))
-            self.assertFalse(processes.ProcessStopCheck(self.target).check()["clear_in_view"])
+            result = processes.ProcessStopCheck(self.target).check()
+            self.assertFalse(result["clear_in_view"])
+            # The child itself is what is unknown, not another process (Codex review 2, low).
+            self.assertGreaterEqual(result["failure_stages"].get("zombie-leader", 0), 1, result)
         finally:
             child.kill()
             child.wait(timeout=10)

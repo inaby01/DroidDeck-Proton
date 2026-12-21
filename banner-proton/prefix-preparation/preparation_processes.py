@@ -48,6 +48,12 @@ def _dead(identity):
     return identity[0] in ("Z", "X") and identity[2] <= 1
 
 
+def _require_alive(identity):
+    """A zombie leader whose other threads run cannot be read through its own entry (its environment may even
+    read as empty on some kernels), so it is unknown, never passed over (Codex review)."""
+    require(identity[0] not in ("Z", "X"), "thread-group leader exited while other threads run")
+
+
 def _exited(root_fd, descriptor, name):
     """Whether a process one of whose fields could not be read has exited: its PID is no longer listed, or it is a
     dead zombie (exited, not yet reaped; its environment then gives ESRCH or EACCES and its links ENOENT, see
@@ -116,13 +122,19 @@ def observe_processes(compatdata, proc_root=Path("/proc")):
                     before = _identity(_read(descriptor, "stat", 8192), entry.name)
                     if _dead(before):
                         continue
+                    stage = "zombie-leader"
+                    _require_alive(before)
                     stage = "prefix-environment"
                     matches = _matches(_read(descriptor, "environ", MAX_ENVIRON), compatdata)
                     stage = "stat-after"
                     after = _identity(_read(descriptor, "stat", 8192), entry.name)
                     stage = "identity-recheck"
                     require(before[1] == after[1], "proc identity changed")
-                    if not _dead(after) and matches:
+                    if _dead(after):
+                        continue
+                    stage = "zombie-leader"
+                    _require_alive(after)
+                    if matches:
                         active += 1
                 except OSError:
                     # Missing or unreadable fields of a process that still runs are not proof of exit.
@@ -179,8 +191,10 @@ def observe_slot_users(slot_root, proc_root=Path("/proc")):
                     if proc_entry_owner(descriptor) != owner:
                         continue
                     inspected += 1
-                    if _dead(_identity(_read(descriptor, "stat", 8192), entry.name)):
+                    found = _identity(_read(descriptor, "stat", 8192), entry.name)
+                    if _dead(found):
                         continue
+                    _require_alive(found)
                     cwd = os.readlink("cwd", dir_fd=descriptor)
                     exe = os.readlink("exe", dir_fd=descriptor)
                     argv = [os.fsdecode(item) for item in _read(descriptor, "cmdline", MAX_ENVIRON).split(b"\0") if item]
