@@ -139,7 +139,7 @@ def _same_plan(current, expected):
 def apply_static_placement(plan, refresh, store, confirmed_digest, replacing=None):
     """Only this narrow operation can omit launch readiness; it cannot launch.
 
-    ``replacing`` publishes over an existing slot (recovery.sh 3; see the writer). The slot data
+    ``replacing`` publishes over an existing slot (recovery.sh 2; see the writer). The slot data
     of the new tree is then saved by the caller, after the old data was retired."""
     require(isinstance(plan, StaticPlacementPlan) and callable(refresh), "trusted static placement plan required")
     store._guard()

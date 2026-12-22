@@ -286,7 +286,7 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         if differs is not None:
             why = " ".join(str(part) for part in (differs.get("check"), differs.get("relative_path")) if part)
             print("この束の準備用Protonは置いてありますが、配布物と違います（" + _text(why or "違い") + "）。置き直さずに続けます"
-                  "（置き直すには recovery.sh の3）。", file=output)
+                  "（置き直すには recovery.sh の2）。", file=output)
         elif placing:
             print("置くもの: " + _text(placement.installation.customization.directory) + "（DroidDeckのラッパーは書きません。"
                   "置いたあと、Steamを1回起動して閉じると本体が取り込みます）", file=output)
@@ -342,7 +342,7 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         report.update(status="stopped", stage=stage, **selection.describe_error(error, stage))
         print("検査停止: " + _text(report["check"]) + " / " + _text(str(report["reason"] or report["error_class"])), file=output)
         if getattr(error, "installed_tree_diagnostic", None):
-            print("置いてある準備用Protonが配布物と違います。recovery.sh の3で置き直せます。", file=output)
+            print("置いてある準備用Protonが配布物と違います。recovery.sh の2で置き直せます。", file=output)
     return save(ctx, report, protected)
 
 

@@ -1,7 +1,6 @@
-"""recovery.sh 3 (1.2.0 as 10): tidy up preparation Protons (design: lifecycle 8).
+"""recovery.sh 2 (1.2.0 as 10): tidy up preparation Protons (design: lifecycle 8).
 
-Three operations, each recorded before it changes anything and continued the next time 3 is
-opened:
+Each operation is recorded before it changes anything and resumes the next time cleanup opens:
 
 - delete a slot this tool placed that nothing names, runs or links to;
 - replace the bundle slot when it no longer matches the payload: the new tree is staged and
@@ -539,7 +538,7 @@ def continue_removal(ctx, store, name, proc_root):
 
 
 def pending_removals(ctx):
-    """Names of the records 3 continues when it is opened (read-only)."""
+    """Names of the records that cleanup resumes when it opens (read-only)."""
     from preparation_store import PrivateStore
     if not os.path.lexists(ctx.management):
         return []
@@ -690,7 +689,7 @@ def _replace(ctx, screen, bundle, judged):
 
 def interactive_cleanup(directory, renderer, config, *, input_stream=None, output_stream=None, environment=None,
                         steam=None, settings=None, home=None, runtime_root=Path("/"), proc_root=None):
-    """recovery.sh 3."""
+    """recovery.sh 2."""
     import sys
 
     import preparation_launch_view as view_of
@@ -841,5 +840,5 @@ def interactive_cleanup(directory, renderer, config, *, input_stream=None, outpu
         print("検査停止: " + text(report["check"]) + " / " + text(str(report["reason"] or report["error_class"])),
               file=output)
         if started:
-            print("途中で止まった場合は、もう一度 recovery.sh の3を開くと続きを行います。", file=output)
+            print("途中で止まった場合は、もう一度 recovery.sh の2を開くと続きを行います。", file=output)
     return save()

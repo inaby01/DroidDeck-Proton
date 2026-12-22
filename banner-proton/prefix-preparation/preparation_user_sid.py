@@ -8,7 +8,7 @@ tell whether the Proton's SID step would stop a launch (design 7.3).
 
 The marker holds the 16 characters of /etc/machine-id the prefix was made with, and getuid() was 0 then
 (the marker is only put without proot): together they are all the wineserver made the SID from. So
-recovery.sh 5 (2.0.5) writes the value from the marker, before or after a new Linux runtime changed
+recovery.sh 4 (2.0.5) writes the value from the marker, before or after a new Linux runtime changed
 /etc/machine-id; the current machine-id is not used. (1.x computed the value under proot instead.)
 """
 

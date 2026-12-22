@@ -1,4 +1,4 @@
-"""The records of recovery.sh 3 and what every other operation asks of them (design: lifecycle 8).
+"""The records of recovery.sh 2 and what every other operation asks of them (design: lifecycle 8).
 
 Kept apart from the screen (preparation_slot_cleanup) so that the writers which must wait for an
 unfinished operation can ask without importing it.
@@ -16,7 +16,7 @@ ASIDE = ".prefix-preparation-aside-"
 STAGING = ".prefix-preparation-staging-"
 PROBE = ".prefix-preparation-probe-"
 OPERATIONS = ("delete", "replace", "leftover")
-# "done" and "stopped" end an operation; "running" and "partial" are continued by opening recovery.sh 3.
+# "done" and "stopped" end an operation; "running" and "partial" are continued by opening recovery.sh 2.
 ENDED = ("done", "stopped")
 FAILURES = (OSError, Invalid, ValueError, TypeError, KeyError, UnicodeError)
 
@@ -90,7 +90,7 @@ def unfinished_names(store):
 def require_finished(store, directory):
     """Before a placement, its record's completion, the slot data or an assignment of ``directory``."""
     if directory in unfinished_names(store):
-        error = Invalid("slot cleanup unfinished; open recovery.sh 3")
+        error = Invalid("slot cleanup unfinished; open recovery.sh 2")
         error.preparation_check = "unfinished-slot-removal"
         raise error
 

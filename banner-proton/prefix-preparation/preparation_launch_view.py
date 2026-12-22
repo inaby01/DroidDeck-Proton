@@ -594,7 +594,7 @@ def sid_stop_expected(compat, environment=None):
 
 
 def sid_target(view, environment=None):
-    """recovery.sh 5 (2.0.5): whether the SID value can be written from the marker in this game's prefix.
+    """recovery.sh 4 (2.0.5): whether the SID value can be written from the marker in this game's prefix.
 
     {"eligible", "reason"}, or None for a game it says nothing about: not prepared, or no prefix. Only a
     prepared prefix says where its marker comes from: the preparation Proton made it in the launch that put

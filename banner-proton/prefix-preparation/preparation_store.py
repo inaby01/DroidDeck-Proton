@@ -360,7 +360,7 @@ class PrivateStore:
 
     def retire_large(self, directory, name, destination, expected_hash, limit):
         """Move one large record to retired/<destination>/<directory>/ when it still holds the bytes
-        ``expected_hash`` names (recovery.sh 3). Never deletes or replaces."""
+        ``expected_hash`` names (recovery.sh 2). Never deletes or replaces."""
         self._guard()
         require(COMPONENT.fullmatch(name) and not name.startswith("tmp-"), "invalid record filename")
         found = self.read_large(directory, name, limit)

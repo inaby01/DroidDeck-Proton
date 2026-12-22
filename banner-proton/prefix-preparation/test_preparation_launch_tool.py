@@ -284,6 +284,8 @@ class RequestTests(LaunchFixture):
         _, report, output = self.script("prepare", "y\ny\n")
         self.assertEqual(report["status"], "done", output)
         self.assertIn("配布物と違います", output)
+        self.assertIn("recovery.sh の2", output)
+        self.assertIn("recovery.sh の2で置き直せます", self.script("status")[2])
         self.assertEqual(report["placed_slot_differs"]["relative_path"], "proton")
         self.assertTrue((self.place() / "request.json").exists())
         self.assertEqual((self.slot / "proton").read_bytes(), b"#!/bin/sh\n# changed\n")
@@ -394,6 +396,7 @@ class RequestTests(LaunchFixture):
         row = self.row()
         self.assertEqual((row["state"], row["exits"]), ("will-prepare", ["withdraw"]))
         self.assertEqual(row["launch"], status.LAUNCH_TEXT["launch-id"])
+        self.assertIn("recovery.sh の3（依頼の取り下げ）", self.script("status")[2])
 
     def test_a_game_running_stops_before_the_journal(self):
         with patch.object(write, "_stopped_view", return_value=False):
@@ -430,13 +433,27 @@ class PreparedTests(LaunchFixture):
     def test_status_reads_its_dependencies(self):
         row = self.row()
         self.assertEqual(row["state"], "not-verified")
-        self.assertEqual(row["exits"], ["nothing", "reread", "withdraw"][:2] + ["redo"])
+        self.assertEqual(row["exits"], ["nothing", "redo"])
         self.assertEqual(self.view()["mark_state"], "done")
+        _, _, output = self.script("status")
+        self.assertIn("依存（", output)
+        self.assertIn("recovery.sh の1（やり直し", output)
+
+    def test_recovery_lists_four_actions_and_rejects_the_old_fifth_number(self):
+        with patch("preparation_recovery.earlier", return_value={}) as resume:
+            code, report, output = self.script("recovery", "5\ny\n")
+            resume.assert_not_called()
+        self.assertEqual((code, report), (0, None))
+        self.assertIn("取り消しました。", output)
+        options = [line.split("（")[0] for line in output.splitlines() if line[:1].isdigit() and ". " in line]
+        self.assertEqual(options, ["1. ゲームの準備をやり直す", "2. 準備用Protonを整理する",
+                                   "3. 依頼を取り下げる", "4. SIDの値を控える"])
 
     def test_withdraw_keeps_the_prefix_and_the_mark(self):
         before = self.tree(self.compatdata())
-        _, report, _ = self.script("recovery", "4\ny\n")
+        _, report, _ = self.script("recovery", "3\ny\n")
         self.assertEqual(report["status"], "done", report)
+        self.assertEqual(report["mode"], "request-withdraw-result")
         self.assertFalse(self.place().exists())
         self.assertEqual(before, self.tree(self.compatdata()))
         self.assertEqual(self.row()["state"], "not-verified")
@@ -444,13 +461,13 @@ class PreparedTests(LaunchFixture):
     def test_a_withdrawal_takes_what_an_interrupted_write_left(self):
         (self.place() / "result.json.tmp-0a1b2c3d").write_text("{")
         (self.place() / "mfc42.dll.tmp-0a1b2c3d").write_bytes(b"x")
-        _, report, _ = self.script("recovery", "4\ny\n")
+        _, report, _ = self.script("recovery", "3\ny\n")
         self.assertEqual(report["status"], "done", report)
         self.assertFalse(self.place().exists())
 
     def test_a_withdrawal_that_leaves_something_unknown_says_so(self):
         (self.place() / "unknown").write_text("x")
-        _, report, output = self.script("recovery", "4\ny\n")
+        _, report, output = self.script("recovery", "3\ny\n")
         self.assertEqual((report["status"], report["withdraw"]["reason"]), ("closed", "place-left"))
         self.assertIn("unknown", output)
         self.assertNotIn("取り下げました。", output)
@@ -458,7 +475,7 @@ class PreparedTests(LaunchFixture):
 
     def test_the_place_of_a_registration_that_is_gone_can_be_withdrawn(self):
         self.added.write_text(json.dumps([{"appid": 77, "exe": str(self.other_exe), "name": "Unrelated"}]))
-        _, report, output = self.script("recovery", "4\ny\n")
+        _, report, output = self.script("recovery", "3\ny\n")
         self.assertIn("（登録なし） [ID 42]", output)
         self.assertEqual(report["status"], "done", output)
         self.assertFalse(self.place().exists())
@@ -470,7 +487,7 @@ class PreparedTests(LaunchFixture):
         self.register([{"appid": 91, "exe": str(inside), "name": "Inside"}])
         with patch.object(write, "_remove_assets", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
-                                       input_stream=io.StringIO("4\ny\n"), output_stream=io.StringIO(),
+                                       input_stream=io.StringIO("3\ny\n"), output_stream=io.StringIO(),
                                        environment=self.environment, steam=self.steam, settings=self.settings,
                                        home=self.home, entry="recovery")
         _, report, output = self.script("prepare", "n\n")
@@ -479,16 +496,17 @@ class PreparedTests(LaunchFixture):
         self.assertTrue(inside.exists())
 
     def test_redo_names_the_game_and_what_is_lost_and_requests_again(self):
-        _, report, output = self.script("recovery", "2\nn\n")
+        _, report, output = self.script("recovery", "1\nn\n")
         self.assertIsNone(report)  # Cancelled: nothing to save.
         self.assertTrue(self.compatdata().exists())
         self.assertIn("対象は1本だけです: Example [ID 42]（認証がやり直しになります）", output)
         self.assertIn("『Example』[ID 42] のprefixを消します。ソフト電池の認証も、prefixの中のファイルも戻せません。消して、続けて準備を頼みますか？", output)
-        _, report, output = self.script("recovery", "2\n" + KEY + "\n")  # What 2.0.4 asked for is no yes.
+        _, report, output = self.script("recovery", "1\n" + KEY + "\n")  # What 2.0.4 asked for is no yes.
         self.assertIsNone(report)
         self.assertTrue(self.compatdata().exists())
-        _, report, output = self.script("recovery", "2\ny\n")
+        _, report, output = self.script("recovery", "1\ny\n")
         self.assertEqual(report["status"], "done", output)
+        self.assertEqual(report["mode"], "game-redo-result")
         self.assertTrue(report["strong"])
         self.assertIn("最初の起動: 準備が終わったら、続けてゲームを起動します。", output)
         self.assertFalse(self.compatdata().exists())
@@ -511,7 +529,7 @@ class ChoiceTests(LaunchFixture):
 
     def test_the_question_names_the_chosen_game(self):
         for answer, title in (("1", "Example"), ("2", "Unrelated")):
-            _, report, output = self.script("recovery", "2\n" + answer + "\nn\n")
+            _, report, output = self.script("recovery", "1\n" + answer + "\nn\n")
             self.assertIsNone(report)
             self.assertIn("番号でゲームを選んでください。", output)
             self.assertIn("『" + title + "』[ID ", output)
@@ -520,13 +538,13 @@ class ChoiceTests(LaunchFixture):
 
     def test_only_the_chosen_game_is_redone(self):
         before = self.tree(self.compatdata())
-        _, report, output = self.script("recovery", "2\n2\ny\n")
+        _, report, output = self.script("recovery", "1\n2\ny\n")
         self.assertEqual((report["status"], report["redo"]["app_id"]), ("done", "77"), output)
         self.assertFalse(self.compatdata("77").exists())
         self.assertEqual(before, self.tree(self.compatdata()))
 
     def test_anything_but_a_listed_number_cancels(self):
-        for operation in ("1", "2", "4"):
+        for operation in ("1", "3"):
             for answer in ("", "0", "3", "y", "q"):
                 with self.subTest(operation=operation, answer=answer):
                     _, report, output = self.script("recovery", operation + "\n" + answer + "\ny\n")
@@ -535,7 +553,7 @@ class ChoiceTests(LaunchFixture):
         self.assertTrue(self.place().exists() and self.place("77").exists())
 
     def test_the_withdrawal_names_the_chosen_game(self):
-        _, report, output = self.script("recovery", "4\n2\ny\n")
+        _, report, output = self.script("recovery", "3\n2\ny\n")
         self.assertIn("『Unrelated』[ID 77] の依頼を取り下げますか？", output)
         self.assertEqual(report["status"], "done", output)
         self.assertTrue(self.place().exists())
@@ -548,30 +566,24 @@ class SingleChoiceTests(LaunchFixture):
         self.place_and_adopt()
         self.script("prepare", "y\n")
 
-    def test_rereading_a_single_game_asks_nothing(self):
-        self.prepared()
-        _, report, output = self.script("recovery", "1\n")
-        self.assertEqual((report["status"], report["app_id"]), ("reported", KEY), output)
-        self.assertIn("対象は1本だけです: Example [ID 42]", output)
-
     def test_a_prefix_without_an_authentication_is_not_said_to_lose_one(self):
         self.prepare_started()
-        _, _, output = self.script("recovery", "2\nn\n")
+        _, _, output = self.script("recovery", "1\nn\n")
         self.assertIn("『Example』[ID 42] のprefixを消します。prefixの中のファイルは戻せません。消して、続けて準備を頼みますか？", output)
         self.assertNotIn("認証", output.split("対象は1本だけです")[1].replace(batch.CONSENT_TEXT, ""))
 
     def test_without_a_prefix_only_the_place_is_asked_about(self):
-        _, _, output = self.script("recovery", "2\nn\n")
+        _, _, output = self.script("recovery", "1\nn\n")
         self.assertIn("『Example』[ID 42] の依頼の置き場所とツールの記録を片付けて、続けて準備を頼みますか？", output)
         self.assertNotIn("戻せません", output)
         self.map({})  # Nothing to request with: only the removal is asked about.
-        _, _, output = self.script("recovery", "2\nn\n")
+        _, _, output = self.script("recovery", "1\nn\n")
         self.assertIn("『Example』[ID 42] の依頼の置き場所とツールの記録を片付けますか？", output)
 
     def test_a_removal_that_cannot_request_again_does_not_say_so(self):
         self.prepared()
         self.map({})
-        _, _, output = self.script("recovery", "2\nn\n")
+        _, _, output = self.script("recovery", "1\nn\n")
         self.assertIn("ソフト電池の認証も、prefixの中のファイルも戻せません。消しますか？", output)
 
 
@@ -583,7 +595,7 @@ class RetiredTests(LaunchFixture):
         self.place_and_adopt()
         self.script("prepare", "y\n")
         self.prepared()
-        _, self.report, output = self.script("recovery", "2\ny\n")
+        _, self.report, output = self.script("recovery", "1\ny\n")
         self.assertEqual(self.report["status"], "done", output)
         self.retired = self.home / ".local/state/droiddeck-prefix-preparation/tool-store/retired"
 
@@ -623,7 +635,7 @@ class LeftoverTests(LaunchFixture):
         self.prepared()
         remove = redo._remove_tree
         with patch.object(redo, "_remove_tree", side_effect=lambda path: False if "compatdata" in str(path) else remove(path)):
-            _, report, output = self.script("recovery", "2\ny\n")
+            _, report, output = self.script("recovery", "1\ny\n")
         self.assertEqual((report["status"], report["redo"]["prefix"]), ("done", "removal-incomplete"), output)
         self.redo_output = output
         (self.hidden,) = [path for path in (self.steam / "steamapps/compatdata").iterdir()
@@ -644,10 +656,10 @@ class LeftoverTests(LaunchFixture):
         self.assertNotIn("消しました。", self.redo_output)
 
     def test_a_withdrawal_says_which_version_it_shuts_out(self):
-        _, _, output = self.script("recovery", "4\nn\n")  # Removes the leftover: this version wrote last.
+        _, _, output = self.script("recovery", "3\nn\n")  # Removes the leftover: this version wrote last.
         self.assertNotIn("の版は書き込めなくなり", output)
         self.written_by("2.0.4")
-        _, report, output = self.script("recovery", "4\nn\n")
+        _, report, output = self.script("recovery", "3\nn\n")
         self.assertIsNone(report)
         self.assertLess(output.index("このあと2.0.4の版は書き込めなくなり"), output.index("の依頼を取り下げますか？"))
         self.assertEqual(self.writer(), "2.0.4")
@@ -705,7 +717,7 @@ class LeftoverTests(LaunchFixture):
     def test_its_answer_is_not_taken_for_the_operations_own_question(self):
         self.written_by("2.0.3")
         self.prepared()
-        _, report, output = self.script("recovery", "2\ny\nn\n")
+        _, report, output = self.script("recovery", "1\ny\nn\n")
         self.assertEqual(report["earlier"]["leftovers_removed"], [self.hidden.name], output)
         self.assertEqual(report["status"], "cancelled")
         self.assertTrue(self.compatdata().exists())
@@ -757,7 +769,7 @@ class OldRecordsTests(LaunchFixture):
 
     def test_a_redo_stopped_before_the_prefix_moved_leaves_no_place(self):
         with patch.object(write, "_stopped_view", side_effect=[True, False]):
-            _, report, _ = self.script("recovery", "2\ny\n")
+            _, report, _ = self.script("recovery", "1\ny\n")
         self.assertEqual(report["redo"]["reason"], "game-or-wine-running")
         self.assertTrue(report["redo"]["place_removed"])
         self.assertFalse(self.place().exists())
@@ -770,7 +782,7 @@ class OldRecordsTests(LaunchFixture):
             self.map({KEY: "proton_experimental"})
             return original(*args)
         with patch.object(write, "_again", changed):
-            _, report, _ = self.script("recovery", "2\ny\n")
+            _, report, _ = self.script("recovery", "1\ny\n")
         self.assertEqual((report["redo"]["reason"], report["redo"]["changed"]), ("changed-since-confirmation", ["assignment"]))
         self.assertEqual(self.before, self.tree(self.compatdata()))
         self.assertFalse(self.place().exists())
@@ -778,7 +790,7 @@ class OldRecordsTests(LaunchFixture):
     def test_a_redo_stopped_right_after_the_rename_goes_on(self):
         with patch.object(redo, "_fsync_directory", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
-                                       input_stream=io.StringIO("2\ny\n"), output_stream=io.StringIO(),
+                                       input_stream=io.StringIO("1\ny\n"), output_stream=io.StringIO(),
                                        environment=self.environment, steam=self.steam, settings=self.settings,
                                        home=self.home, entry="recovery")
         self.assertFalse(self.compatdata().exists())
@@ -792,7 +804,7 @@ class OldRecordsTests(LaunchFixture):
         version that wrote the store last."""
         with patch.object(write, "_carry", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
-                                       input_stream=io.StringIO("2\ny\n"), output_stream=io.StringIO(),
+                                       input_stream=io.StringIO("1\ny\n"), output_stream=io.StringIO(),
                                        environment=self.environment, steam=self.steam, settings=self.settings,
                                        home=self.home, entry="recovery")
         (self.compatdata() / "pfx/drive_c/Program Files (x86)/SoftDenchi").mkdir(parents=True)
@@ -818,7 +830,7 @@ class OldRecordsTests(LaunchFixture):
                 shutil.rmtree(self.compatdata() / "pfx/drive_c/Program Files (x86)/SoftDenchi")
 
     def test_a_redo_leaves_the_old_records(self):
-        _, report, _ = self.script("recovery", "2\ny\n")
+        _, report, _ = self.script("recovery", "1\ny\n")
         self.assertEqual(report["status"], "done", report)
         self.assertFalse(self.compatdata().exists())
         store_root = self.home / ".local/state/droiddeck-prefix-preparation/tool-store"
@@ -868,7 +880,7 @@ class OldRecordsTests(LaunchFixture):
     def test_a_redo_leaves_the_1_x_work_folder_as_it_is(self):
         work = self.work_folder()
         before = self.tree(work.parent)
-        _, report, output = self.script("recovery", "2\ny\n")
+        _, report, output = self.script("recovery", "1\ny\n")
         self.assertEqual(report["status"], "done", output)
         self.assertFalse(self.compatdata().exists())
         self.assertEqual(before, self.tree(work.parent))
@@ -877,7 +889,7 @@ class OldRecordsTests(LaunchFixture):
         """A redo stopped right after the prefix was renamed out of view; returns its journal's name."""
         with patch.object(redo, "_fsync_directory", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             batch.interactive_workflow(self.assets, CUSTOM["INSTALLER"]["render_installation"], self.config,
-                                       input_stream=io.StringIO("2\ny\n"), output_stream=io.StringIO(),
+                                       input_stream=io.StringIO("1\ny\n"), output_stream=io.StringIO(),
                                        environment=self.environment, steam=self.steam, settings=self.settings,
                                        home=self.home, entry="recovery")
         (name,) = [path.name for path in (self.store_root() / "redos").glob("redo-*.json")]
@@ -950,7 +962,7 @@ class OldRecordsTests(LaunchFixture):
 
 @unittest.skipUnless(os.uname().sysname == "Linux", "renameat2 is Linux only")
 class KeepSidTests(LaunchFixture):
-    """recovery.sh 5 and status.sh's way out of a stop at the SID step (2.0.5)."""
+    """recovery.sh 4 and status.sh's way out of a stop at the SID step (2.0.5)."""
 
     MADE_WITH = "0123456789abcdef"
     SID = "S-1-5-21-19088743-2309737967-0-1000\n"
@@ -987,7 +999,7 @@ class KeepSidTests(LaunchFixture):
                 patch.object(os, "lstat", shown(lstat)), patch.object(os, "stat", shown(stat)), \
                 patch.object(os, "fstat", os.fstat), patch.object(common, "_KERNEL_STAT", shown(stat)), \
                 patch.object(common, "_OWNER_VIEW", []):
-            _, report, output = self.script("recovery", "5\ny\n")
+            _, report, output = self.script("recovery", "4\ny\n")
             self.assertEqual(report["status"], "done", output)
             self.assertFalse(self.script("status")[1]["games"][0]["sid_stop_expected"])
         self.assertEqual(self.value.read_text(), self.SID)
@@ -1002,9 +1014,12 @@ class KeepSidTests(LaunchFixture):
         self.assertTrue(game["sid_stop_expected"])
         self.assertIn("keep-sid", game["exits"])
         self.assertLess(game["exits"].index("keep-sid"), game["exits"].index("redo"))  # redo: the fixture's dependencies
-        self.assertIn("recovery.sh の5", output)
+        self.assertIn("recovery.sh の4", output)
         before = self.tree(self.compatdata())
-        _, report, output = self.script("recovery", "5\ny\n")
+        with patch("preparation_recovery.earlier", return_value={}) as resume:
+            _, report, output = self.script("recovery", "4\ny\n")
+            resume.assert_not_called()
+        self.assertEqual(report["mode"], "keep-sid-result")
         self.assertEqual((report["status"], report["games"]), ("done", [{"app_id": KEY, "status": "written"}]), output)
         self.assertEqual(self.value.read_text(), self.SID)
         self.assertEqual(before, self.without_file(self.value))
@@ -1014,7 +1029,7 @@ class KeepSidTests(LaunchFixture):
         self.assertFalse(game["sid_stop_expected"])
         self.assertNotIn("keep-sid", game["exits"])
         self.assertEqual(game["sid_keep"], {"eligible": False, "reason": "kept"})
-        code, report, output = self.script("recovery", "5\n")
+        code, report, output = self.script("recovery", "4\n")
         self.assertEqual((code, report), (0, None))
         self.assertIn("値がすでにあるゲーム: 1本", output)
 
@@ -1030,7 +1045,7 @@ class KeepSidTests(LaunchFixture):
         _, report, output = self.script("status")
         self.assertFalse(report["games"][0]["sid_stop_expected"])
         self.assertNotIn("keep-sid", report["games"][0]["exits"])
-        _, report, output = self.script("recovery", "5\ny\n")
+        _, report, output = self.script("recovery", "4\ny\n")
         self.assertEqual(report["status"], "done", output)
         self.assertEqual(self.value.read_text(), self.SID)
 
@@ -1039,7 +1054,7 @@ class KeepSidTests(LaunchFixture):
         native = {"DDNATV_ROOT": "/r"}
         with self.assertRaises(step["Stop"]):
             step["before_session"](str(self.pfx), native, "waitforexitandrun", str(self.machine_id))
-        self.script("recovery", "5\ny\n")
+        self.script("recovery", "4\ny\n")
         self.assertIsNone(step["before_session"](str(self.pfx), native, "waitforexitandrun", str(self.machine_id)))
 
     def test_the_marker_is_the_one_the_preparation_proton_puts(self):
@@ -1052,13 +1067,13 @@ class KeepSidTests(LaunchFixture):
 
     def test_cancelled_running_and_the_wrong_user_write_nothing(self):
         before = self.tree(self.compatdata())
-        self.assertEqual(self.script("recovery", "5\nn\n")[:2], (0, None))
+        self.assertEqual(self.script("recovery", "4\nn\n")[:2], (0, None))
         with patch.object(write, "_stopped_view", return_value=False):
-            _, report, output = self.script("recovery", "5\ny\n")
+            _, report, output = self.script("recovery", "4\ny\n")
         self.assertEqual((report["status"], report["games"][0]["reason"]), ("partial", "game-or-wine-running"))
         self.assertIn("終わっていないゲームが1本", output)
         with patch.object(user_sid, "runs_as_marked", return_value=False):
-            _, report, output = self.script("recovery", "5\ny\n")
+            _, report, output = self.script("recovery", "4\ny\n")
         self.assertEqual((report["status"], report["reason"]), ("stopped", "not-native-root"))
         self.assertIn("やり直しは要りません", output)
         self.assertEqual(before, self.tree(self.compatdata()))
@@ -1071,7 +1086,7 @@ class KeepSidTests(LaunchFixture):
             self.marker.unlink()
             return original(*args)
         with patch.object(recovery, "_keep_one", changed):
-            _, report, _ = self.script("recovery", "5\ny\n")
+            _, report, _ = self.script("recovery", "4\ny\n")
         self.assertEqual(report["games"][0]["reason"], "changed-since-confirmation")
         self.assertFalse(self.value.exists())
 
@@ -1083,7 +1098,7 @@ class KeepSidTests(LaunchFixture):
             user_sid.keep_from_marker(self.pfx)
             return original(*args)
         with patch.object(recovery, "_keep_one", written):
-            _, report, output = self.script("recovery", "5\ny\n")
+            _, report, output = self.script("recovery", "4\ny\n")
         self.assertEqual((report["status"], report["games"][0]["status"]), ("done", "present"), output)
 
     def test_one_failure_does_not_keep_the_others(self):
@@ -1096,7 +1111,7 @@ class KeepSidTests(LaunchFixture):
                 raise OSError(28, "no space")
             return original(pfx)
         with patch.object(user_sid, "keep_from_marker", failing):
-            _, report, output = self.script("recovery", "5\ny\n")
+            _, report, output = self.script("recovery", "4\ny\n")
         self.assertEqual([(item["app_id"], item["status"]) for item in report["games"]], [(KEY, "stopped"), ("77", "written")])
         self.assertEqual(report["status"], "partial", output)
         self.assertIn("控えられたか確かめられません", output)
@@ -1343,7 +1358,7 @@ class FolderShapeTests(LaunchFixture):
         (self.place() / "request.json").write_text("{}")
         row = self.row()
         self.assertEqual((row["state"], row["exits"]), ("link", ["withdraw"]))
-        _, report, output = self.script("recovery", "4\ny\n")
+        _, report, output = self.script("recovery", "3\ny\n")
         self.assertEqual(report["status"], "done", (report, output))
         self.assertTrue(self.compatdata().is_symlink())
         self.assertEqual(list(target.iterdir()), [])

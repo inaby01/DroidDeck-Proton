@@ -43,13 +43,12 @@ EXIT_TEXT = {
     "choose": "画面でこの束の準備用Proton（{slot}）を選び、Steamを1回起動して閉じてください。そのあと、もう一度 status.sh を見てください",
     "choose-pending": "画面では選んであります。Steamを1回起動して閉じてください。そのあと、もう一度 status.sh を見てください",
     "steam-once": "Steamを1回起動して閉じてください（本体が取り込みます）。そのあと、もう一度 status.sh を見てください",
-    "replace": "準備用Protonを置き直してください（置いていないときは prepare.sh、置いてあって配布物と違うときは recovery.sh の3）",
+    "replace": "準備用Protonを置き直してください（置いていないときは prepare.sh、置いてあって配布物と違うときは recovery.sh の2）",
     "request": "prepare.sh で準備を頼んでください",
-    "withdraw": "recovery.sh の4（依頼の取り下げ）で、依頼を片付けられます",
+    "withdraw": "recovery.sh の3（依頼の取り下げ）で、依頼を片付けられます",
     "other-proton": "このまま使うなら、画面でほかのProtonを選んでください（印と置き場所を見るのは、準備用Protonだけです）",
-    "reread": "recovery.sh の1（依存の読み直し）で、もう一度確かめられます",
-    "keep-sid": "recovery.sh の5（SIDの値を控える）で、今のprefixのまま起動できるようになります（認証は消えません）",
-    "redo": "準備し直すには、recovery.sh の2（やり直し。prefixを消します）",
+    "keep-sid": "recovery.sh の4（SIDの値を控える）で、今のprefixのまま起動できるようになります（認証は消えません）",
+    "redo": "準備し直すには、recovery.sh の1（やり直し。prefixを消します）",
     "game-outside": "ツールは、ゲームの入ったprefixを消しません。準備するには、ゲームをprefixの外へ移して登録し直してください",
     "tidy-one": "ツールは、どちらのフォルダーも扱いません。片方を片付けてから、もう一度 status.sh を見てください",
     "fix-running": "ゲームを閉じてから、もう一度 status.sh を見てください",
@@ -130,7 +129,7 @@ UNKNOWN_TEXT = {
     "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
     "prefix-unreadable": "prefixがあるか確かめられません",
     "settings-unreadable": "DroidDeckの割り当て（config.vdf）を読めません",
-    "journal-unfinished": "このゲームの依頼・やり直しが途中で止まっています（prepare.sh か recovery.sh を開くと続きを行います）",
+    "journal-unfinished": "このゲームの依頼・やり直しが途中で止まっています（prepare.sh か recovery.sh の1・3で続きを行います）",
 }
 
 
@@ -369,7 +368,7 @@ def _state_row(ctx, view, game, judged, version, finish):
         if deps["state"] == "running":
             return finish("unknown", None, ["fix-running"], "running")
         state = "ready" if deps["state"] == "verified" else "not-verified"
-        exits = [] if state == "ready" else ["nothing", "reread", "redo"]
+        exits = [] if state == "ready" else ["nothing", "redo"]
         text = LAUNCH_TEXT["proceeds" if state == "ready" else "not-verified"]
         if _sid_stop(ctx, view):
             text = LAUNCH_TEXT["sid"]
@@ -436,8 +435,6 @@ def exit_lines(row_found, slot, redo):
             text += "（作りかけのprefixは消します）"
         if name == "withdraw":
             text += "（prefixには触れません）"
-        if name == "reread":
-            text += "（読むだけです）"
         if name == "redo":
             notes = []
             if redo.get("strong"):
@@ -527,7 +524,7 @@ def _print_slots(output, rows, bundle_found):
                     str(error.get("reason") or error.get("error_class"))
                 if "differing_objects" in detail:
                     why += f"。違うもの{detail['differing_objects']}件・ないもの{detail.get('missing_objects', 0)}件"
-                print("  中身: 確かめられないか違います（" + _note(why) + "）。recovery.sh の3で置き直せます", file=output)
+                print("  中身: 確かめられないか違います（" + _note(why) + "）。recovery.sh の2で置き直せます", file=output)
         pointing = "、".join(item["titles"]) or "なし"
         print("  指している登録: " + _note(pointing) + ("（既定の割り当て）" if item["default"] else ""), file=output)
 

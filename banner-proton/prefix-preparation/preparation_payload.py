@@ -301,7 +301,7 @@ def _adopted_file(directory_fd, entry_name, name, inventory, adopted, differs):
 def _require_adopted_registration(root, adopted):
     """Files DroidDeck rewrote are accepted by their shape only when they register this folder's tool as
     DroidDeck uses it (its wrapper, windows, the folder's tool ID): rewrites that do not are a difference the
-    replacement (recovery.sh 3) can repair (Codex review, medium 3)."""
+    replacement (recovery.sh 2) can repair (Codex review, medium 3)."""
     if not (adopted["adopted"] and adopted["rewritten"]):
         return
     try:

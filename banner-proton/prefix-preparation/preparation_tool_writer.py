@@ -230,7 +230,7 @@ def _write_installation_tree(plan, refresh, store, settings, check_ready, privat
     The caller (apply_static_placement) requires an explicitly approved, absent preparation
     slot and a confirmation registration; it never authorizes a launch, prefix write or binding.
 
-    ``replacing`` (recovery.sh 3, preparation_slot_cleanup) publishes over a slot that does not
+    ``replacing`` (recovery.sh 2, preparation_slot_cleanup) publishes over a slot that does not
     match the payload, which must stay in place: it names the installation record in advance,
     and its ``staged``, ``exchange`` and ``set_aside`` steps run in place of the non-replacing
     publication. The record then follows the same states.

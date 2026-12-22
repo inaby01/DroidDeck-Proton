@@ -71,7 +71,7 @@ def verify_slot(directory, inventory, overlays, collect=False):
 
 
 def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, replacing=False):
-    """``replacing`` (recovery.sh 3) plans a new tree for a destination that holds a slot which does not
+    """``replacing`` (recovery.sh 2) plans a new tree for a destination that holds a slot which does not
     match; nothing here compares or changes that slot."""
     require(mode == "cleanup", "unsupported installation mode")
     steam = safe_path(steam)

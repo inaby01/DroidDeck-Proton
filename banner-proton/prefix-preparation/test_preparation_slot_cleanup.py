@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""recovery.sh 3 (2.0.0): delete unused preparation Protons, replace the bundle slot, remove leftovers;
+"""recovery.sh 2 (2.0.5): delete unused preparation Protons, replace the bundle slot, remove leftovers;
 without proot and without DroidDeck's wrapper."""
 
 import os
@@ -45,7 +45,7 @@ class CleanupTests(LAUNCH["LaunchFixture"]):
         return folder
 
     def tidy(self, answers):
-        return self.script("recovery", "3\n" + answers)
+        return self.script("recovery", "2\n" + answers)
 
     def test_an_unused_old_slot_is_deleted_after_one_confirmation(self):
         _, report, output = self.tidy("n\n")

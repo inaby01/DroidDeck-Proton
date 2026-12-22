@@ -1,12 +1,11 @@
-"""recovery.sh (2.0.0, design 7.4): operations used rarely.
+"""recovery.sh (2.0.5, design 7.4): operations used rarely.
 
-1. Read a prepared game's dependencies again (read-only).
-2. Prepare a game again: remove its prefix (renamed out of view first) with the tool's records and the
+1. Prepare a game again: remove its prefix (renamed out of view first) with the tool's records and the
    request place's history, then request again when the game is assigned to this bundle's preparation
    Proton, else stop there. The last question names the game and says whether the authentication is lost.
-3. Tidy up the preparation Protons (preparation_slot_cleanup).
-4. Withdraw a request and clear its place; the prefix and its mark are not touched.
-5. Keep the SID each prefix was made with (2.0.5): one small file in every prepared prefix that lacks it, taken from
+2. Tidy up the preparation Protons (preparation_slot_cleanup).
+3. Withdraw a request and clear its place; the prefix and its mark are not touched.
+4. Keep the SID each prefix was made with (2.0.5): one small file in every prepared prefix that lacks it, taken from
    the prefix's own marker, so that a new Linux runtime (another /etc/machine-id) does not stop its launch.
 
 Where one game (or one folder) is all there is to choose from, no number is asked (2.0.5). Until 2.0.4 a
@@ -40,7 +39,7 @@ WITHDRAW_REFUSED_TEXT = {
     "place-unsafe": "依頼の置き場所が、この利用者だけのフォルダーではありません",
     "journal-unfinished": "前の依頼・やり直しの続きが終わっていません",
 }
-KEEP_REFUSED_TEXT = {  # What recovery.sh 5 does not write a value for.
+KEEP_REFUSED_TEXT = {  # What recovery.sh 4 does not write a value for.
     "value-unusable": "SIDの値のファイルが正しくないか、読めません",
     "journal-unfinished": "前の依頼・やり直しの続きが終わっていません。prepare.sh を開くと続きを行います",
     "no-marker": "prefixを作ったときの目印がないか正しくないので、元のSIDが分かりません",
@@ -62,8 +61,8 @@ def _named(item):
 
 
 def _choose(ctx, items):
-    """The chosen item, or None when cancelled. A single one is named and taken without a question: what
-    follows either only reads or asks by name."""
+    """The chosen item, or None when cancelled. A single one is named and taken without a question: the
+    confirmation that follows names it again."""
     if len(items) == 1:
         (item,) = items
         print("対象は1本だけです: " + _text(item["title"]) + f" [ID {item['app_id']}]" + item.get("suffix", ""), file=ctx.output)
@@ -90,35 +89,7 @@ def _views(ctx, games):
     return found
 
 
-# ---- 1: reading the dependencies again --------------------------------------------------------------
-
-def reread(ctx, games, report):
-    from preparation_status import read_dependencies
-    items = [item for item in _views(ctx, games) if view_of.registry(item["compat"]) == "present" and
-             item["compat"]["folder"] == "dir" and item["prepared"]]
-    if not items:
-        print("依存を読み直せるゲーム（準備済みのゲーム）はありません。", file=ctx.output)
-        report["status"] = "nothing"
-        return
-    print("依存を読み直します（読むだけで、何も変更しません）。", file=ctx.output)
-    chosen = _choose(ctx, [{"app_id": item["app_id"], "title": item["title"], "view": item} for item in items])
-    if chosen is None:
-        report["status"] = "cancelled"
-        print("取り消しました。", file=ctx.output)
-        return
-    deps = read_dependencies(ctx, chosen["view"], games[chosen["app_id"]])
-    report.update(status="reported", app_id=chosen["app_id"], dependencies=deps)
-    if deps["state"] == "running":
-        print("ゲームかWineが動いているので読めません。ゲームを閉じてから、もう一度実行してください。", file=ctx.output)
-        return
-    for item in deps["items"]:
-        print("  " + _text(item["dependency_id"]) + ": " + _text(item["state"]) +
-              ("（" + _text(str(item["reason"])) + "）" if item.get("reason") else ""), file=ctx.output)
-    print("すべて検証済みです。" if deps["state"] == "verified" else "検証済みでないものがあります。準備し直すには、recovery.sh の2（やり直し）。",
-          file=ctx.output)
-
-
-# ---- 2: preparing again ------------------------------------------------------------------------------
+# ---- 1: preparing again ------------------------------------------------------------------------------
 
 def redo_list(ctx, games):
     """(eligible, refused): registrations with a compatdata folder, a mark, a place or the tool's records, each
@@ -232,7 +203,7 @@ def redo(ctx, games, report):
               file=ctx.output)
 
 
-# ---- 4: withdrawing a request ------------------------------------------------------------------------
+# ---- 3: withdrawing a request ------------------------------------------------------------------------
 
 UNREGISTERED = "（登録なし）"
 
@@ -290,7 +261,7 @@ def withdraw(ctx, games, report):
     print("取り下げました。" if result["status"] == "done" else outcome_text(result) + "。", file=ctx.output)
 
 
-# ---- 5: keeping the SID ------------------------------------------------------------------------------
+# ---- 4: keeping the SID ------------------------------------------------------------------------------
 
 def _keep_one(ctx, key, title):
     """Write the value for one game under its lock, after looking at it again."""
@@ -376,31 +347,36 @@ def recovery(directory, renderer, config, **options):
     ctx = Context(directory, renderer, config, runtime_root=options.get("runtime_root", Path("/")), **output_options)
     output = ctx.output
     print("めったに使わない操作です。ふだんの準備は prepare.sh で行います。", file=output)
-    print("1. 依存を読み直す（準備したゲームのソフト電池・MFC42を確かめます。読むだけです）", file=output)
-    print("2. ゲームの準備をやり直す（同じ登録のまま、prefixを消して、続けて準備を頼みます）", file=output)
-    print("3. 準備用Protonを整理する（使っていないものを消す・中身が合わないものを置き直す）", file=output)
-    print("4. 依頼を取り下げる（依頼の置き場所を片付けます。prefixには触れません）", file=output)
-    print("5. SIDの値を控える（ランタイムの入れ替わりで、準備済みのゲームが止まらないようにします。prefixは消しません）", file=output)
+    print("2.0.5で番号が変わりました。依存の確認は status.sh で行います。", file=output)
+    print("1. ゲームの準備をやり直す（prefixを消します。続けて準備を頼めるかは確認画面に出ます）", file=output)
+    print("2. 準備用Protonを整理する（使っていないものを消す・中身が合わないものを置き直す）", file=output)
+    print("3. 依頼を取り下げる（依頼の置き場所を片付けます。prefixには触れません）", file=output)
+    print("4. SIDの値を控える（ランタイムの入れ替わりで、準備済みのゲームが止まらないようにします。prefixは消しません）", file=output)
     print("q. 取消", file=output)
     answer = ctx.stream.readline(32).strip()
-    if answer == "3":
+    if answer == "2":
         from preparation_slot_cleanup import interactive_cleanup
         return interactive_cleanup(directory, renderer, config, **options)
-    if answer not in ("1", "2", "4", "5"):
+    operations = {
+        "1": (redo, "game-redo-result"),
+        "3": (withdraw, "request-withdraw-result"),
+        "4": (keep_sid, "keep-sid-result"),
+    }
+    if answer not in operations:
         print("取り消しました。", file=output)
         return 0, None
+    operation, mode = operations[answer]
     protected = [ctx.steam, ctx.settings]
-    report = {"mode": {"1": "dependency-reread-result", "2": "game-redo-result", "4": "request-withdraw-result",
-                       "5": "keep-sid-result"}[answer],
-              "tool_version": VERSION, "wine_executed": False, "settings_written": False, "preparation_complete": False}
+    report = {"mode": mode, "tool_version": VERSION, "wine_executed": False,
+              "settings_written": False, "preparation_complete": False}
     try:
         _, _, games = selection.registration_catalog(ctx.environment)
         protected.extend(Path(game["exe"]).parent for game in games.values())
-        if answer not in ("1", "5"):  # 5 writes one file into prefixes no run is working on; nothing to tidy first.
+        if operation in (redo, withdraw):
             found = earlier(ctx)
             if found:
                 report["earlier"] = found
-        {"1": reread, "2": redo, "4": withdraw, "5": keep_sid}[answer](ctx, games, report)
+        operation(ctx, games, report)
     except FAILURES as error:
         report.update(status="stopped", **selection.describe_error(error, "recovery-" + answer))
         print("検査停止: " + _text(report["check"]) + " / " + _text(str(report["reason"] or report["error_class"])), file=output)
