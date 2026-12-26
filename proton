@@ -270,7 +270,7 @@ def softdenchi_sid_step(step, prep=None):
         else:
             done = softdenchi_sid.before_prefix_write(g_compatdata.prefix_dir, g_session.env, verb)
     except softdenchi_sid.Stop as exc:
-        log("SoftDenchi user SID: " + str(exc) + "; not starting Wine")
+        log("SoftDenchi user SID: " + str(exc).rstrip(".") + "; not starting Wine")
         if prep is not None:
             prep.fail("SoftDenchi user SID: " + str(exc))
         sys.exit(1)
@@ -3223,7 +3223,8 @@ class Session:
                 # Code a game's own JIT writes rarely matches at the next launch, so its entries only
                 # pile up, and every process of the game loads the whole index into memory.
                 self.env["FEX_DISKCACHEANONCACHING"] = "0"
-                # runinprefix has not reached its pre-write SID step yet.
+                # Skip removal for runinprefix: its pre-write SID step comes later.
+                # A subsequent launch that updates the prefix can clear the cache.
                 if update_prefix_files:
                     g_compatdata.drop_fex_cache_with_runtime_code()
             if os.environ.get("SteamGameId", 0) == "1167630": # Teardown
@@ -3336,7 +3337,7 @@ class Session:
         # SdProxy cleanup is on unless PROTON_SOFTDENCHI_CLEANUP is "0"; with it off, the observer
         # still runs when PROTON_SOFTDENCHI_OBSERVE or PROTON_SOFTDENCHI_DIAG is "1"
         # (softdenchi_observer.observer_wanted).
-        # Under DroidDeck's handoff (0.8.0 and later) it puts this launch's value into self.env,
+        # Under DroidDeck's handoff (0.8.0 and later) Observer puts this launch's value into self.env,
         # which run_proc then gives the Wine launcher (softdenchi_observer.mark_launch).
         try:
             import softdenchi_observer

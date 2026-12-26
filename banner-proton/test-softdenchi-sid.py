@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SOURCE = Path(__file__).resolve().parent.parent
 DIST = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else SOURCE
@@ -147,7 +148,11 @@ class BeforeSessionTests(Fixture):
         for make in (lambda p: p.write_text("hello"), lambda p: p.mkdir(), lambda p: os.mkfifo(p),
                      lambda p: p.symlink_to(self.machine_id), lambda p: p.write_text(SID + "0" * 60)):
             with self.subTest(make=make):
-                self.stop_with_entry(SID_FILE, make)
+                reason = self.stop_with_entry(SID_FILE, make)
+                self.assertIn("Keep this prefix", reason)
+                self.assertIn("status.sh", reason)
+                self.assertIn("Do not reset or redo", reason)
+                self.assertNotIn("recovery.sh", reason)
 
     def test_hard_linked_value_stops(self):
         self.existing()
@@ -173,7 +178,7 @@ class BeforeSessionTests(Fixture):
         (self.pfx / "system.reg").write_text("x")
         self.machine_id.write_text("fedcba9876543210" + "0" * 16)
         reason = self.stops(WITHOUT)
-        self.assertIn("machine-id", reason)
+        self.assertIn("does not match /etc/machine-id", reason)
         self.assertIn("recovery.sh option 4", reason)
 
     def test_unreadable_or_odd_marker_stops(self):
@@ -194,7 +199,9 @@ class BeforeSessionTests(Fixture):
                     self.machine_id.unlink()
                 else:
                     self.machine_id.write_text(content)
-                self.stops(WITHOUT)
+                reason = self.stops(WITHOUT)
+                self.assertIn("machine-id is unavailable or invalid", reason)
+                self.assertIn("recovery.sh option 4", reason)
 
     def test_new_prefix_with_unreadable_machine_id_stops_unless_value(self):
         self.machine_id.write_text("short")
@@ -279,6 +286,22 @@ class ProtonCallTests(unittest.TestCase):
                     found.append((item.lineno, item.col_offset, ast.unparse(item)))
         # In source order: ast.walk is breadth first.
         return [text for _, _, text in sorted(found)]
+
+    def test_stop_logs_one_separator_and_keeps_the_reason(self):
+        step = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "softdenchi_sid_step")
+        log, prep = mock.Mock(), mock.Mock()
+        scope = {"sys": sys, "softdenchi_sid": softdenchi_sid, "g_compatdata": mock.Mock(),
+                 "g_session": mock.Mock(), "log": log}
+        exec(compile(ast.Module(body=[step], type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
+        for reason in ("stop", "stop."):
+            with mock.patch.object(softdenchi_sid, "before_session", side_effect=Stop(reason)), \
+                    self.assertRaises(SystemExit) as caught:
+                scope["softdenchi_sid_step"]("before-session", prep)
+            self.assertEqual(caught.exception.code, 1)
+            log.assert_called_once_with("SoftDenchi user SID: stop; not starting Wine")
+            prep.fail.assert_called_once_with("SoftDenchi user SID: " + reason)
+            log.reset_mock()
+            prep.reset_mock()
 
     def test_main_order(self):
         main = next(node for node in self.tree.body if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test))

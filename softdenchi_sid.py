@@ -4,7 +4,8 @@ Wine's wineserver makes the user SID from /etc/machine-id and getuid(). DroidDec
 proot ("NativeGuest", DDNATV_ROOT in the environment) reports getuid() as 0, so an existing
 prefix would get another SID. This Proton's wineserver uses the SID kept in the prefix's
 .softdenchi-user-sid when the file is there (and stops when it is there but not valid). The
-prefix preparation tool can write it from the marker without proot (recovery.sh 4 in 2.0.5).
+prefix preparation tool writes it from the marker without proot (recovery.sh option 4 in
+2.0.5). The older 1.x tool computed it under proot.
 
 This module stops a launch without proot that would silently use another SID: an existing prefix
 (system.reg is there) with neither a valid SID file nor a "created without proot" marker made for
@@ -19,6 +20,8 @@ import stat
 SID_FILE = ".softdenchi-user-sid"
 MARKER = ".softdenchi-created-without-proot"
 MACHINE_ID = "/etc/machine-id"
+KEEP_PREFIX = ("Keep this prefix. Check bash status.sh and ask for help before making changes. "
+               "Do not reset or redo.")
 # The verbs that start Wine (proton's main). Others never reach the checks.
 WINE_VERBS = frozenset({"run", "waitforexitandrun", "runinprefix", "getcompatpath", "getnativepath"})
 SID_LIMIT = 64
@@ -105,7 +108,7 @@ def machine_prefix(path=MACHINE_ID):
 
 
 def marker_state(prefix, machine):
-    """Distinguish a changed machine ID from a missing or unusable marker for recovery advice."""
+    """Return "absent", "invalid", "current" or "other" (valid but the machine ID differs or is unavailable)."""
     state, data = _read_regular(prefix, MARKER, 64)
     if state == "absent":
         return "absent"
@@ -176,12 +179,13 @@ def before_session(prefix, env, verb, machine_id=MACHINE_ID):
     if marker == "current":
         return None
     if sid == "invalid":
-        raise Stop(SID_FILE + " is not a valid user SID file")
+        raise Stop(SID_FILE + " is not a valid user SID file. " + KEEP_PREFIX)
     if marker == "other":
-        raise Stop(MARKER + " does not match /etc/machine-id (the SID would change). Keep this prefix. "
+        reason = ("/etc/machine-id is unavailable or invalid" if machine is None
+                  else MARKER + " does not match /etc/machine-id")
+        raise Stop(reason + " (the SID would change). Keep this prefix. "
                    "After closing Wine, use bash recovery.sh option 4 in tool 2.0.5 if this game is listed.")
-    raise Stop("no usable " + MARKER + " or " + SID_FILE + " (the SID would change). "
-               "Keep this prefix. Check bash status.sh and ask for help before making changes. Do not reset or redo.")
+    raise Stop("no usable " + MARKER + " or " + SID_FILE + " (the SID would change). " + KEEP_PREFIX)
 
 
 def before_prefix_write(prefix, env, verb):

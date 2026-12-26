@@ -902,7 +902,7 @@ class ProtonCallTests(unittest.TestCase):
             wait = [mock.call.run_proc(["server", "-w"])] if verb == "waitforexitandrun" else []
             self.assertEqual(calls.method_calls, wait + [mock.call.setup_known_dlls(), mock.call.run()])
 
-    def test_runinprefix_defers_fex_cache_removal(self):
+    def test_runinprefix_skips_fex_cache_removal(self):
         session = next(c for c in self.tree.body if isinstance(c, ast.ClassDef) and c.name == "Session")
         init = next(f for f in session.body if isinstance(f, ast.FunctionDef) and f.name == "init_session")
         fex = next(n for n in ast.walk(init) if isinstance(n, ast.If) and "FEX_DISKCACHEANONCACHING" in ast.unparse(n.test))
