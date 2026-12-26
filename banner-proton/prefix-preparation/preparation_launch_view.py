@@ -582,7 +582,7 @@ def withdraw_target(view):
 
 
 def sid_stop_expected(compat, environment=None):
-    """Whether the preparation Proton's SID step (r3 and later, softdenchi_sid) stops a launch of this prefix:
+    """Whether the SID step in softdenchi_sid (since 11-12.8-softdenchi-r2) stops a launch of this prefix:
     pfx/system.reg is there, the prefix holds no valid SID value and no marker of the current machine-id
     (design 7.3). A value that is there but not valid stops it whatever the marker says: the wineserver
     refuses it (2.0.5). The tool's own record of a SID is not used here."""
