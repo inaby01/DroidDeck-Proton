@@ -90,6 +90,17 @@ class Fixture(unittest.TestCase):
 
 
 class BeforeSessionTests(Fixture):
+    def stop_with_entry(self, name, make):
+        path = self.pfx / name
+        make(path)
+        try:
+            return self.stops(WITHOUT)
+        finally:
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            else:
+                path.unlink(missing_ok=True)
+
     def test_under_proot_nothing_is_checked_or_changed(self):
         before = tree(self.root)
         self.assertIsNone(self.before(UNDER))
@@ -136,13 +147,7 @@ class BeforeSessionTests(Fixture):
         for make in (lambda p: p.write_text("hello"), lambda p: p.mkdir(), lambda p: os.mkfifo(p),
                      lambda p: p.symlink_to(self.machine_id), lambda p: p.write_text(SID + "0" * 60)):
             with self.subTest(make=make):
-                path = self.pfx / SID_FILE
-                make(path)
-                self.stops(WITHOUT)
-                if path.is_dir() and not path.is_symlink():
-                    path.rmdir()
-                else:
-                    path.unlink()
+                self.stop_with_entry(SID_FILE, make)
 
     def test_hard_linked_value_stops(self):
         self.existing()
@@ -176,15 +181,9 @@ class BeforeSessionTests(Fixture):
         for make in (lambda p: p.write_text("not hex\n"), lambda p: p.write_text(MACHINE), lambda p: p.mkdir(),
                      lambda p: p.symlink_to(self.machine_id)):
             with self.subTest(make=make):
-                path = self.pfx / MARKER
-                make(path)
-                reason = self.stops(WITHOUT)
+                reason = self.stop_with_entry(MARKER, make)
                 self.assertIn("status.sh", reason)
                 self.assertNotIn("recovery.sh", reason)
-                if path.is_dir() and not path.is_symlink():
-                    path.rmdir()
-                else:
-                    path.unlink()
 
     def test_unreadable_machine_id_stops(self):
         self.before(WITHOUT)
