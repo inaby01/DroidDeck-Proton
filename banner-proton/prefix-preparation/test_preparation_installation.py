@@ -68,6 +68,31 @@ class InstallationTests(unittest.TestCase):
     def plan(self, **changes):
         return plan_installation(**(self.options | changes))
 
+    def test_appconfig_checked_before_placement_or_replacement(self):
+        import preparation_status as status
+        path = payload.FEX_RUNTIME_DIRECTORY
+        extra = {"files": None, "files/share": None, payload.FEX_FOLDER: None, path: None}
+        self.source.make_archive(extra=extra)
+        for replacing in (False, True):
+            with self.assertRaises(Invalid) as caught:
+                self.plan(sha512=self.source.sha, replacing=replacing)
+            self.assertEqual(caught.exception.preparation_check, "payload-archive")
+            self.assertFalse(hasattr(caught.exception, "installed_tree_diagnostic"))
+        ctx = SimpleNamespace(config={}, directory=self.source.root)
+        with patch.object(status.view_of, "bundle_slot", return_value="slot"), \
+                patch("preparation_selection.read_payload_inventory", return_value=self.source.inventory):
+            report = status.bundle_slot_check(ctx)
+            self.assertEqual(report["payload"], "unverified")
+            self.assertEqual(report["error"]["reason"], "unsupported FEX AppConfig payload")
+        self.source.make_archive(extra={**extra, path + "/one.json": b"{}"})
+        parent = self.game.steam / "compatibilitytools.d"
+        parent.mkdir(exist_ok=True)
+        parent.chmod(0o755)
+        with self.assertRaisesRegex(Invalid, "private 0700"):
+            self.plan(sha512=self.source.sha)
+        parent.chmod(0o700)
+        self.assertEqual(self.plan(sha512=self.source.sha).summary()["runtime_contract"], "fex-appconfig-shipped-json-v1")
+
     def snapshot(self):
         result = {}
         for root in (self.source.root, self.game.root):

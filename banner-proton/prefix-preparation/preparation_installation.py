@@ -14,8 +14,10 @@ from preparation_common import Invalid, checked, require, safe_path
 from preparation_customization import plan_customizations
 from preparation_payload import (
     FEX_FOLDER,
-    FEX_RUNTIME_CONTRACT,
+    FEX_PAYLOAD_CONTRACT,
+    fex_contract,
     inspect_archive,
+    require_private_fex_parent,
     runtime_writes,
     verify_fex_runtime_tree,
     verify_published_tree,
@@ -63,8 +65,7 @@ def verify_slot(directory, inventory, overlays, collect=False):
     """A published preparation slot: the FEX runtime contract for a payload with FEX's folder, else the plain check.
 
     The contract is used whether or not FEX made its AppConfig yet: DroidDeck's redist step in the template
-    runs on the Steam start that adopts the slot, before the slot's first game launch makes AppConfig. A
-    payload that holds AppConfig itself is refused by the contract (``fex_runtime_layout``), as in 2.0.0."""
+    runs on the Steam start that adopts the slot. If the payload ships AppConfig, it must match exactly."""
     if inventory.entries.get(FEX_FOLDER, {}).get("kind") == "directory":
         return verify_fex_runtime_tree(directory, inventory, overlays, collect=collect)
     return verify_published_tree(directory, inventory, overlays, collect=collect)
@@ -77,9 +78,12 @@ def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, r
     steam = safe_path(steam)
     require(steam.is_dir(), "existing Steam folder required")
     inventory = checked("payload-archive", inspect_archive, archive, sha512, archive_root, capture=CAPTURE)
+    contract = checked("payload-archive", fex_contract, inventory)
     require(inventory.external_links == 0, "external payload links require separate policy")
     customization = checked("expected-customizations", plan_customizations, inventory, safe_path(archive).name, mode, renderer)
     destination = safe_path(steam / "compatibilitytools.d" / customization.directory, steam)
+    if contract == FEX_PAYLOAD_CONTRACT and destination.parent.exists():
+        require_private_fex_parent(destination.parent)
     action, tool_writes = "install-new", None
     if replacing:
         require(destination.is_dir(), "no slot to replace")
@@ -100,7 +104,7 @@ def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, r
     report = {"input_digest": digest, "action": action, "destination": str(destination), "mode": mode,
               "tool_slot": "preparation", "tool_runtime_writes": tool_writes, "payload": inventory.summary(),
               "customization": customization.summary(), "capacity": capacity,
-              "runtime_contract": FEX_RUNTIME_CONTRACT,
+              "runtime_contract": contract,
               "planned_writes": [] if action == "reuse-verified-tree" else [
                   {"path": str(destination.parent / ".prefix-preparation-staging-<random>"), "action": "create-private-staged-tree"},
                   {"path": str(destination), "action": "publish-new-tree-without-replacement"}],

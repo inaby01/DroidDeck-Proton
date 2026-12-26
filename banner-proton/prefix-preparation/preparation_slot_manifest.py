@@ -14,20 +14,18 @@ import time
 from preparation_common import SHA256, VERSION, Invalid, fields, require
 from preparation_payload import (
     DROIDDECK_REDIST_CONTRACT,
-    FEX_RUNTIME_CONTRACT,
     OVERLAY_NAMES,
     PYTHON_CACHE_CONTRACT,
     REWRITTEN,
     PayloadInventory,
     check_overlay,
+    fex_contract,
 )
 
 DIRECTORY = "slot-manifests"
 SCHEMA = 1
 LIMIT = 32 * 1024 * 1024
 SLOT_PREFIX = "SoftDenchi-Prep-Proton "
-CONTRACTS = {"fex": FEX_RUNTIME_CONTRACT, "redist": DROIDDECK_REDIST_CONTRACT, "pycache": PYTHON_CACHE_CONTRACT,
-             "manifest": SCHEMA}
 
 
 def slot_name(value):
@@ -50,7 +48,9 @@ def build(directory, tool_id, inventory, overlays, version_value):
     require(type(tool_id) is str and 0 < len(tool_id) <= 128, "invalid tool ID")
     require(type(version_value) is str and 0 < len(version_value) <= 256, "invalid Proton version value")
     return {"schema_version": SCHEMA, "kind": "slot-manifest", "tool_version": VERSION, "directory": slot_name(directory),
-            "tool_id": tool_id, "version_value": version_value, "contracts": dict(CONTRACTS),
+            "tool_id": tool_id, "version_value": version_value,
+            "contracts": {"fex": fex_contract(inventory), "redist": DROIDDECK_REDIST_CONTRACT,
+                          "pycache": PYTHON_CACHE_CONTRACT, "manifest": SCHEMA},
             "inventory": {"root": inventory.root, "archive_sha512": inventory.archive_sha512,
                           "root_mode": inventory.root_mode, "entries": inventory.entries, "digest": inventory.digest,
                           "expanded_bytes": inventory.expanded_bytes, "external_links": inventory.external_links},
@@ -96,8 +96,8 @@ def validate(record, directory):
 def state(store, directory, expected=None):
     """(state, record): "missing", "same", "mismatch", "rules-differ" or "broken" (design 4.7).
 
-    Without ``expected`` an intact record is "same" (usable as saved; ``usable`` checks the
-    rule versions). With ``expected``, the same contents saved under other verification rule
+    Without ``expected`` an intact record is "same" (shape check only).
+    With ``expected``, the same contents saved under other verification rule
     versions are "rules-differ". Read-only.
     """
     try:
@@ -136,10 +136,12 @@ def save(store, directory, record):
 
 
 def inventory_of(record):
-    """The saved payload inventory as an object ``verify_fex_runtime_tree`` accepts."""
+    """Reconstruct the inventory only under the FEX rule supported for those saved entries."""
     saved = record["inventory"]
-    return PayloadInventory(saved["root"], saved["archive_sha512"], saved["root_mode"], saved["entries"], saved["digest"],
-                            saved["expanded_bytes"], saved["external_links"])
+    inventory = PayloadInventory(saved["root"], saved["archive_sha512"], saved["root_mode"], saved["entries"],
+                                 saved["digest"], saved["expanded_bytes"], saved["external_links"])
+    require(record["contracts"]["fex"] == fex_contract(inventory), "saved FEX contract differs")
+    return inventory
 
 
 def placed_slots(store):

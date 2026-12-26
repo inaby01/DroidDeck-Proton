@@ -47,6 +47,10 @@ class CustomizationTests(unittest.TestCase):
             package.addfile(root)
             for name,raw in contents.items():
                 info = tarfile.TarInfo(ROOT+"/"+name)
+                if raw is None:
+                    info.type, info.mode = tarfile.DIRTYPE, 0o755
+                    package.addfile(info)
+                    continue
                 info.size,info.mode = len(raw),0o755 if name=="proton" else 0o644
                 package.addfile(info,io.BytesIO(raw))
         self.sha = hashlib.sha512(self.archive.read_bytes()).hexdigest()

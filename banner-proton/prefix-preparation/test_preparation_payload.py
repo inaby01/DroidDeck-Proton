@@ -92,8 +92,9 @@ class PayloadTests(unittest.TestCase):
         directory, inventory = self.fex_fixture()
         file = directory / 'DUMMY_PRIVATE.json'
         file.write_text('{"DUMMY_SECRET": true}')
-        with self.assertRaises(Invalid):
+        with patch.object(payload, '_verify_tree') as walk, self.assertRaises(Invalid):
             payload.verify_fex_runtime_tree(self.installed, inventory)
+        walk.assert_not_called()
         self.assertIn('DUMMY_SECRET', file.read_text())
 
     def test_fex_contract_refuses_wrong_modes_and_symlink(self):
@@ -133,7 +134,7 @@ class PayloadTests(unittest.TestCase):
             b'\n[Software\\\\Wow6432Node\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes\\\\x86] 1795176401\n'
             b'"Installed"=dword:00000001\n"Version"="v14.51.36247.00"\n')
 
-    def redist_fixture(self):
+    def redist_fixture(self, shipped=False):
         """FEX contract tree plus a default prefix template, as DroidDeck sees the preparation slot."""
         self.installed.chmod(0o755)
         template = self.installed / payload.REDIST_TEMPLATE
@@ -141,11 +142,19 @@ class PayloadTests(unittest.TestCase):
         (template / 'system.reg').write_bytes(self.REG)
         (template / 'system.reg').chmod(0o644)
         (self.installed / 'files/share/fex-emu').mkdir()
+        path = payload.FEX_RUNTIME_DIRECTORY
+        directory = self.installed / path
+        directory.mkdir(mode=0o700)
+        extra = []
+        if shipped:
+            directory.chmod(0o755)
+            (directory / 'one.json').write_bytes(b'{}')
+            (directory / 'one.json').chmod(0o644)
+            extra = [(path, 'directory', None, 0o755), (path + '/one.json', 'file', b'{}', 0o644)]
         self.make_archive(MEMBERS + [('files/share', 'directory', None, 0o755),
                                     ('files/share/fex-emu', 'directory', None, 0o755),
                                     ('files/share/default_pfx_arm64', 'directory', None, 0o755),
-                                    (payload.REDIST_REGISTRY, 'file', self.REG, 0o644)])
-        (self.installed / payload.FEX_RUNTIME_DIRECTORY).mkdir(mode=0o700)
+                                    (payload.REDIST_REGISTRY, 'file', self.REG, 0o644)] + extra)
         return template, self.inspect()
 
     def droiddeck_redist_step(self, template, tail=None):
@@ -219,7 +228,109 @@ class PayloadTests(unittest.TestCase):
                 verify_slot(self.installed, inventory, None)
             directory.rmdir() if not present else directory.mkdir(mode=0o700)
 
-    def test_slot_check_refuses_a_payload_that_holds_appconfig(self):
+    def test_shipped_appconfig_matches_the_archive_before_and_after_redist(self):
+        from preparation_installation import verify_slot
+        template, inventory = self.redist_fixture(shipped=True)
+        payload.verify_tree(self.installed, inventory)
+        result = verify_slot(self.installed, inventory, None)
+        self.assertEqual(result['runtime_contract'], 'fex-appconfig-shipped-json-v1')
+        self.assertTrue(result['runtime_directory_present'])
+        self.assertFalse(result['runtime_directory_empty'])
+        self.assertIsNone(result['droiddeck_redist'])
+        self.droiddeck_redist_step(template)
+        self.assertTrue(verify_slot(self.installed, inventory, None, collect=True)['droiddeck_redist'])
+        with self.assertRaises(Invalid):
+            payload.verify_tree(self.installed, inventory)
+
+    def test_shipped_appconfig_rejects_changes(self):
+        from preparation_installation import verify_slot
+        _, inventory = self.redist_fixture(shipped=True)
+        directory = self.installed / payload.FEX_RUNTIME_DIRECTORY
+        file = directory / 'one.json'
+
+        def rejected():
+            with self.assertRaises(Invalid) as caught:
+                verify_slot(self.installed, inventory, None, collect=True)
+            return caught.exception
+
+        self.installed.parent.chmod(0o755)
+        rejected()
+        self.installed.parent.chmod(0o700)
+        directory.chmod(0o700)
+        self.assertEqual(rejected().tree_diagnostic['differing_fields'], ['mode'])
+        directory.chmod(0o755)
+        cache = directory / '__pycache__'
+        cache.mkdir()
+        with patch.object(payload, '_python_cache', return_value={'bytes': 0}) as check:
+            rejected()
+            check.assert_not_called()
+        cache.rmdir()
+        extra = directory / 'two.json'
+        extra.write_bytes(b'{}')
+        rejected()
+        extra.unlink()
+        file.chmod(0o600)
+        rejected()
+        file.chmod(0o644)
+        file.write_bytes(b'[]')
+        self.assertEqual(rejected().tree_diagnostic['differing_fields'], ['sha256'])
+        file.write_bytes(b'{}')
+        other = self.root / 'outside'
+        os.link(file, other)
+        rejected()
+        file.unlink()
+        file.symlink_to(other)
+        rejected()
+        file.unlink()
+        rejected()
+        directory.rmdir()
+        rejected()
+
+    def test_shipped_appconfig_detects_replacement_after_walk(self):
+        _, inventory = self.redist_fixture(shipped=True)
+        directory = self.installed / payload.FEX_RUNTIME_DIRECTORY
+        walk = payload._verify_tree
+
+        def replace(*args, **kwargs):
+            result = walk(*args, **kwargs)
+            directory.rename(self.root / 'original')
+            directory.mkdir()
+            return result
+
+        with patch.object(payload, '_verify_tree', replace), self.assertRaises(Invalid):
+            payload.verify_fex_runtime_tree(self.installed, inventory)
+
+    def test_unsupported_appconfig_payloads(self):
+        path = payload.FEX_RUNTIME_DIRECTORY
+        base = MEMBERS + [('files/share', 'directory', None, 0o755), (payload.FEX_FOLDER, 'directory', None, 0o755)]
+        valid = (path + '/one.json', 'file', b'{}', 0o644)
+        for mode, children in [(0o700, [valid]), (0o755, []), (0o755, [valid, (path + '/dir', 'directory', None, 0o755)]),
+                               (0o755, [(path + '/one.json', 'file', b'{}', 0o600)]),
+                               (0o755, [(path + '/one.ini', 'file', b'{}', 0o644)]),
+                               (0o755, [valid, (path + '/link.json', 'symlink', 'one.json', 0o777)]),
+                               (0o755, [valid, (path + '/link.json', 'hardlink', ROOT + '/' + valid[0], 0o644)])]:
+            with self.subTest(mode=mode, children=children):
+                self.make_archive(base + [(path, 'directory', None, mode)] + children)
+                inventory = self.inspect()
+                with self.assertRaises(Invalid):
+                    payload.fex_contract(inventory)
+
+    def test_saved_fex_rule_must_match_the_inventory(self):
+        import preparation_slot_manifest as manifest
+        _, inventory = self.redist_fixture(shipped=True)
+        slot = 'SoftDenchi-Prep-Proton test'
+        record = manifest.build(slot, 't', inventory, {}, 'v')
+        self.assertEqual(record['contracts']['fex'], 'fex-appconfig-shipped-json-v1')
+        payload.verify_fex_runtime_tree(self.installed, manifest.inventory_of(record))
+        record['contracts']['fex'] = 'fex-appconfig-empty-owned-0700-v1'
+        with self.assertRaises(Invalid):
+            manifest.inventory_of(record)
+        self.make_archive(MEMBERS + [('files/share', 'directory', None, 0o755), (payload.FEX_FOLDER, 'directory', None, 0o755)])
+        old = manifest.build(slot, 't', self.inspect(), {}, 'v')
+        self.assertEqual(old['contracts']['fex'], 'fex-appconfig-empty-owned-0700-v1')
+        manifest.inventory_of(old)
+
+    def test_slot_check_refuses_an_empty_shipped_appconfig(self):
         from preparation_installation import verify_slot
         self.fex_fixture()
         self.make_archive(MEMBERS + [('files/share', 'directory', None, 0o755),

@@ -425,7 +425,8 @@ def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None
         check_overlay(entry)
         expected[name] = dict(entry)
     if runtime_entry is not None:
-        expected["files/share/fex-emu/AppConfig"] = runtime_entry
+        require(FEX_RUNTIME_DIRECTORY not in expected, "cannot replace shipped FEX AppConfig")
+        expected[FEX_RUNTIME_DIRECTORY] = runtime_entry
     seen, identities, total = {}, {}, 0
     # Objects that differ are all listed (the first raises after the walk); other checks raise at once.
     # With ``collect``, objects that differ are all listed (the first raises after the walk; other checks
@@ -445,7 +446,8 @@ def _verify_tree(root, inventory, overlays=None, runtime_entry=None, redist=None
             for child in children:
                 require(len(seen) < MAX_MEMBERS, "too many installed payload objects")
                 name = _relative(relative + child.name)
-                if redist is not None and caches and child.name == PYCACHE and name not in expected and name not in seen:
+                if (redist is not None and caches and child.name == PYCACHE and name not in expected and
+                        name not in seen and not relative.startswith(FEX_RUNTIME_DIRECTORY + "/")):
                     cache = _python_cache(directory_fd, relative, expected)
                     total += cache.pop("bytes")
                     require(total <= MAX_EXPANDED, "installed payload too large")
@@ -658,21 +660,35 @@ def _redist_marker(directory_fd, name):
 
 
 FEX_RUNTIME_CONTRACT = "fex-appconfig-empty-owned-0700-v1"
+FEX_PAYLOAD_CONTRACT = "fex-appconfig-shipped-json-v1"
 FEX_FOLDER = "files/share/fex-emu"
 FEX_RUNTIME_DIRECTORY = FEX_FOLDER + "/AppConfig"
 
 
-def fex_runtime_layout(inventory):
-    """The payload has FEX's folder but not its AppConfig (FEX creates that on the slot's first game launch)."""
-    return (inventory.entries.get(FEX_FOLDER, {}).get("kind") == "directory" and
-            FEX_RUNTIME_DIRECTORY not in inventory.entries)
+def fex_contract(inventory):
+    """Select by payload only. Preserve the old rule ID also for payloads without FEX."""
+    entries = inventory.entries
+    if FEX_RUNTIME_DIRECTORY not in entries:
+        return FEX_RUNTIME_CONTRACT
+    prefix = FEX_RUNTIME_DIRECTORY + "/"
+    files = [(name[len(prefix):], entry) for name, entry in entries.items() if name.startswith(prefix)]
+    require(isinstance(entries.get(FEX_FOLDER), dict) and entries[FEX_FOLDER].get("kind") == "directory" and
+            entries[FEX_RUNTIME_DIRECTORY] == {"kind": "directory", "mode": 0o755} and files and
+            all("/" not in name and name.endswith(".json") and isinstance(entry, dict) and entry.get("kind") == "file" and
+                entry.get("mode") == 0o644 for name, entry in files), "unsupported FEX AppConfig payload")
+    return FEX_PAYLOAD_CONTRACT
+
+
+def require_private_fex_parent(parent):
+    info = safe_path(parent).stat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            "private 0700 tool parent required for FEX runtime contract")
 
 
 def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
-    """One source-reviewed empty directory and DroidDeck's redist markers; ordinary verify_tree stays strict.
+    """Check shipped AppConfig exactly, or allow one empty runtime directory when the payload has none.
 
-    No configuration file, symlink, other mode/owner or arbitrary ignore-list can
-    enter this envelope. The only other tolerated changes are DroidDeck's one-time
+    No added configuration is accepted. The only other tolerated changes are DroidDeck's one-time
     redist step in the default prefix template (a bounded registry tail of two key
     families and two marker files), reported as ``droiddeck_redist``, and CPython's
     ``__pycache__`` beside reviewed sources (timestamp pycs matching each source),
@@ -681,7 +697,9 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
     chmodded or adopted. ``collect`` lists every difference (``verify_published_tree``).
     """
     root = safe_path(root)
-    require(fex_runtime_layout(inventory), "unsupported FEX runtime layout")
+    require(inventory.entries.get(FEX_FOLDER, {}).get("kind") == "directory", "unsupported FEX runtime layout")
+    contract = fex_contract(inventory)
+    shipped = contract == FEX_PAYLOAD_CONTRACT
     parent = safe_path(root.parent)
 
     def observe():
@@ -697,10 +715,12 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
             # without this contract). Only DroidDeck's redist step, which runs on the Steam start before the
             # first launch, is accepted then; Python caches only with AppConfig, as in 2.0.0.
             return None
-        info = parent.stat()
-        require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
-                "private 0700 tool parent required for FEX runtime contract")
+        require_private_fex_parent(parent)
         before = directory.lstat()
+        if shipped:
+            # The walk compares kind, mode and all contents, with its usual difference report.
+            require(before.st_uid == os.getuid(), "shipped FEX AppConfig must be owned")
+            return (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
         require(stat.S_ISDIR(before.st_mode) and before.st_uid == os.getuid() and
                 stat.S_IMODE(before.st_mode) == 0o700, "FEX AppConfig must be owned empty 0700 directory")
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -717,15 +737,16 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
     before = observe()
     redist = {"markers": {}}
     adopted = {"wrapper": False, "original": False, "rewritten": {}} if _adoptable(overlays) else None
-    result = _verify_tree(root, inventory, overlays, None if before is None else {"kind": "directory", "mode": 0o700}, redist,
+    runtime_entry = {"kind": "directory", "mode": 0o700} if before is not None and not shipped else None
+    result = _verify_tree(root, inventory, overlays, runtime_entry, redist,
                           hook=True, collect=collect, adopted=adopted, caches=before is not None)
     if adopted is not None:
         _require_adopted_registration(root, adopted)
         result["adopted"] = adopted
-    require(observe() == before, "FEX runtime directory changed during verification")
+    require(observe() == before and (not shipped or before is not None), "FEX runtime directory changed during verification")
     caches = redist.pop("python_caches", None)
-    result.update(runtime_contract=FEX_RUNTIME_CONTRACT, runtime_directory_present=before is not None,
-                  runtime_directory_empty=before is not None, execution_authorized=False,
+    result.update(runtime_contract=contract, runtime_directory_present=before is not None,
+                  runtime_directory_empty=runtime_entry is not None, execution_authorized=False,
                   droiddeck_redist={"contract": DROIDDECK_REDIST_CONTRACT, **redist}
                   if redist["markers"] or "registry_sections" in redist else None,
                   python_caches=None if caches is None else {"contract": PYTHON_CACHE_CONTRACT, "directories": caches})

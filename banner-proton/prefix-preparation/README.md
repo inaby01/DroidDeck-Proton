@@ -20,7 +20,7 @@ continued, a request place it made and left right away is removed, and what runs
 could not remove is removed too; when an earlier version of the tool wrote the store last, this is asked
 first (2.0.5).
 
-Current version: 2.0.5 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
+Current version: 2.0.6 (`VERSION` in `preparation_common.py`). The on-screen text is Japanese. Every
 script shows the version and the bundle (payload archive name and the first 12 digits of its
 SHA-512) first, and every result JSON carries them as `bundle_identity`.
 
@@ -91,10 +91,14 @@ A bundle produces three scripts. Each embeds the same sources and the bundle, an
   before adoption everything is as placed; after it the wrapper (this user's single-link executable
   file, at most 1 MiB) and the copy of the manifest (the archive's bytes) are there, and the two
   rewritten files are judged by their shape only. Rewritten files without the wrapper or the copy are
-  differences. DroidDeck's redist markers, `__pycache__`, the empty FEX `AppConfig` and the hook's
-  rewrite of a static program are accepted as before. Since 2.0.1 the redist markers are accepted also
-  before FEX makes `AppConfig`: DroidDeck's redist step runs on the Steam start that adopts the folder,
-  `AppConfig` only on its first game launch (2.0.0 reported that slot as differing in between).
+  differences. The checks for DroidDeck's redist markers, Python caches and hook rewrites still apply.
+- Use 2.0.6 for 11-19.9. It ships FEX `AppConfig` (0755) with one or more regular `.json` files
+  (0644) directly inside. Their names and bytes must match the verified archive exactly. Extra files
+  and subdirectories are rejected. For older payloads without this directory the previous rule
+  remains in effect. FEX may create an empty, user-owned 0700 directory at first launch. DroidDeck's
+  redist step can run before that. Both forms of `AppConfig` require a private, user-owned 0700
+  `compatibilitytools.d`. You can keep the older Proton alongside 11-19.9. After 2.0.6 updates
+  the store's writer version, earlier scripts can no longer write to that store.
 - "Placed" and "usable" are told apart: usable means adopted (the wrapper is there, the manifest names
   it, the catalog registers the folder's tool ID for windows, the entry points are executable). Only a
   usable preparation Proton can be chosen for a request. A game whose `config.vdf` entry names a folder

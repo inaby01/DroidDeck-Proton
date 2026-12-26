@@ -460,9 +460,11 @@ def bundle_slot_check(ctx, collect=True):
     import preparation_selection as selection
     from preparation_customization import plan_customizations
     from preparation_installation import verify_slot
+    from preparation_payload import fex_contract
     found = {"payload": "unverified", "slot": "unverified", "directory": view_of.bundle_slot(ctx.config)}
     try:
         inventory = selection.read_payload_inventory(ctx.config, ctx.directory)
+        fex_contract(inventory)
         found["payload"] = "verified"
         custom = plan_customizations(inventory, ctx.config["payload"]["archive"], ctx.config["payload"]["mode"],
                                      ctx.renderer)

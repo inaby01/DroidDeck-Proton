@@ -564,7 +564,7 @@ file `softdenchi_user_sid_support` in the distribution tells the tool this. With
 valid SID file nor a `pfx/.softdenchi-created-without-proot` marker for the current
 `/etc/machine-id`; it puts that marker in a prefix it is about to create without proot, and a launch
 under proot removes it. If the machine ID changes and the original marker is valid, close Wine
-and use `bash recovery.sh` option 4 in tool 2.0.5 if it lists the game. If both the marker and
+and use `bash recovery.sh` option 4 (since tool 2.0.5) if it lists the game. If both the marker and
 saved SID are missing or unusable, keep the prefix and check `bash status.sh` before seeking help.
 Resetting or redoing the prefix would erase its authentication state.
 
@@ -646,7 +646,7 @@ links covers direct entries in system32 and syswow64 and can miss alternate path
 preparation tool (`render_installation`); it installs nothing itself. The earlier manual installer
 and selection helpers were removed in prefix preparation 1.0.0.
 
-The separate [prefix preparation tool](banner-proton/prefix-preparation/README.md) (2.0.5) places
+The separate [prefix preparation tool](banner-proton/prefix-preparation/README.md) (2.0.6) places
 this Proton as a preparation Proton (without DroidDeck's wrapper; DroidDeck adopts it on its next
 Steam start), writes the launch preparation requests described above for games assigned to it on
 DroidDeck's screen, shows each game's state and removes a prefix to prepare it again. It starts no
