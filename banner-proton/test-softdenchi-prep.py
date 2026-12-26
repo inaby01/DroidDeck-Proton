@@ -30,7 +30,7 @@ import preparation_launch as launch
 
 import softdenchi_prep as prep
 
-VERSION = "11-14.8-softdenchi-r6"
+VERSION = "11-19.9-softdenchi-r1"
 LIB = "files/lib/"
 PREFIX_VERSION = "11.0-100"
 # An added game's registration ID (from 2^31 up), never written as a literal.
@@ -299,6 +299,16 @@ class DecisionTests(Base):
         self.assertEqual(tree(self.root), before)
         shutil.rmtree(place)
         self.assertIsNone(self.decide(compat)[0])
+
+    def test_a_done_prefix_from_the_previous_build_is_not_prepared_again(self):
+        compat = self.compat()
+        self.make_prefix(compat, lib_dir="/previous/files/lib/")
+        self.mark(compat, "done")
+        self.result(self.request(compat), "done", proton="11-14.8-softdenchi-r6")
+        (compat / "pfx/.softdenchi-user-sid").write_text("S-1-5-21-1-2-0-1000\n")
+        before = tree(self.root)
+        self.assertIsNone(self.decide(compat)[0])
+        self.assertEqual(tree(self.root), before)
 
     def test_done_without_a_prefix_stops(self):
         compat = self.compat()
@@ -852,6 +862,69 @@ class ProtonCallTests(unittest.TestCase):
         self.assertLess(sid, init)
         self.assertLess(init, after)
         self.assertLess(after, fixes)
+
+
+    @staticmethod
+    def execute(nodes, scope):
+        # Only run selected nodes from the trusted checkout or the packaged launcher.
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
+
+    def test_known_dll_setup_before_launch_and_after_wait(self):
+        main = next(node for node in self.tree.body if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test))
+        dispatch = next(node for node in main.body if isinstance(node, ast.If)
+                        and ast.unparse(node.test) == "sys.argv[1] == 'run'")
+        for verb in ("run", "waitforexitandrun"):
+            calls = mock.Mock()
+            scope = {"sys": sys, "g_session": calls, "g_compatdata": calls,
+                     "g_proton": mock.Mock(wineserver_bin="server"), "setup_game_dir_drive": mock.Mock(),
+                     "setup_steam_dir_drive": mock.Mock()}
+            with mock.patch.object(sys, "argv", ["proton", verb]):
+                self.execute([dispatch], scope)
+            wait = [mock.call.run_proc(["server", "-w"])] if verb == "waitforexitandrun" else []
+            self.assertEqual(calls.method_calls, wait + [mock.call.setup_known_dlls(), mock.call.run()])
+
+    def test_runinprefix_defers_fex_cache_removal(self):
+        session = next(c for c in self.tree.body if isinstance(c, ast.ClassDef) and c.name == "Session")
+        init = next(f for f in session.body if isinstance(f, ast.FunctionDef) and f.name == "init_session")
+        fex = next(n for n in ast.walk(init) if isinstance(n, ast.If) and "FEX_DISKCACHEANONCACHING" in ast.unparse(n.test))
+        for update in (False, True):
+            compat = mock.Mock()
+            scope = {"self": mock.Mock(env={}), "update_prefix_files": update, "g_compatdata": compat}
+            self.execute([fex], scope)
+            self.assertEqual(compat.drop_fex_cache_with_runtime_code.call_count, int(update))
+
+    def test_builtin_links_recognize_an_alias_but_not_a_different_install(self):
+        compat = next(c for c in self.tree.body if isinstance(c, ast.ClassDef) and c.name == "CompatData")
+        functions = [f for f in self.tree.body if isinstance(f, ast.FunctionDef)
+                     and f.name in ("file_exists", "file_is_wine_builtin_dll", "path_is_inside")]
+        functions.append(next(f for f in compat.body if isinstance(f, ast.FunctionDef)
+                              and f.name == "replace_foreign_builtin_links"))
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lib = base / "current/lib"
+            alias = base / "alias"
+            old = base / "previous/lib"
+            arch = "wine/i386-windows"
+            for root in (lib, old):
+                (root / arch).mkdir(parents=True)
+            alias.symlink_to(lib.parent, target_is_directory=True)
+            windows = base / "pfx/drive_c/windows/system32"
+            windows.mkdir(parents=True)
+            (lib / arch / "local.dll").write_bytes(b"current")
+            (windows / "local.dll").symlink_to(alias / "lib" / arch / "local.dll")
+            (old / arch / "foreign.dll").write_bytes(b"previous")
+            (lib / arch / "foreign.dll").write_bytes(b"replacement")
+            (windows / "foreign.dll").symlink_to(old / arch / "foreign.dll")
+            (windows / "native.dll").write_bytes(b"native")
+            scope = {"os": os, "log": mock.Mock(), "g_proton": mock.Mock(lib_dir=str(lib)),
+                     "try_copyfile": shutil.copyfile}
+            self.execute(functions, scope)
+            scope["replace_foreign_builtin_links"](mock.Mock(prefix_dir=str(base / "pfx")))
+            self.assertTrue((windows / "local.dll").is_symlink())
+            self.assertEqual((windows / "local.dll").read_bytes(), b"current")
+            self.assertFalse((windows / "foreign.dll").is_symlink())
+            self.assertEqual((windows / "foreign.dll").read_bytes(), b"replacement")
+            self.assertEqual((windows / "native.dll").read_bytes(), b"native")
 
 
 class TemplateRecordTests(unittest.TestCase):

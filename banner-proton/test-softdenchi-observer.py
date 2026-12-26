@@ -1718,12 +1718,16 @@ class WithoutProotIdentityTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
-    def run_launcher(self, enabled, run_proc, cleanup="0", real_log=False, stderr=None, extra=None):
+    def run_launcher(self, enabled, run_proc, cleanup="0", real_log=False, stderr=None, extra=None,
+                     threads=1, debugger=None):
         """cleanup None leaves PROTON_SOFTDENCHI_CLEANUP out of the environment."""
         tree = ast.parse((DIST / "proton").read_text())
         session = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Session")
         method = next(node for node in session.body if isinstance(node, ast.FunctionDef) and node.name == "run")
+        self.become = unittest.mock.Mock(side_effect=SystemExit(0))
         scope = {"os": os, "shutil": SimpleNamespace(which=lambda _: None), "sys": sys,
+                 "threading": SimpleNamespace(active_count=lambda: threads),
+                 "subprocess": SimpleNamespace(Popen=lambda *a, **kw: debugger),
                  "g_proton": SimpleNamespace(host_pe_arch="aarch64-windows", wine_bin="wine", wineserver_bin="wineserver"),
                  "log": lambda _: None, "PFX": "Proton: "}
         if real_log:
@@ -1735,17 +1739,61 @@ class LauncherTests(unittest.TestCase):
         if cleanup is not None:
             env["PROTON_SOFTDENCHI_CLEANUP"] = cleanup
         self.session_env = env
-        session = SimpleNamespace(env=env,
-                                  remote_debug_cmd=None, log_file=io.StringIO(), cmdlineappend=[], run_proc=run_proc)
+        session = SimpleNamespace(env=env, become=self.become, remote_debug_cmd=["/debug"] if debugger else None,
+                                  log_file=io.StringIO(), cmdlineappend=[], run_proc=run_proc)
         self.log = session.log_file
         with patch.dict(os.environ, {}, clear=True), \
                 patch.object(sys, "argv", ["proton", "run", "/games/launch.exe"]), \
                 patch.object(sys, "stderr", session.log_file if stderr is None else stderr):
             return scope["run"](session)
 
-    def test_disabled_observer_is_not_constructed(self):
+    def test_only_an_unobserved_single_thread_can_exec(self):
+        run = unittest.mock.Mock(return_value=7)
         with patch("softdenchi_observer.Observer", side_effect=AssertionError("must stay disabled")):
-            self.assertEqual(self.run_launcher("0", lambda _: 7), 7)
+            with self.assertRaises(SystemExit):
+                self.run_launcher("0", run)
+            command = ["wine", r"c:\windows\system32\steam.exe", "/games/launch.exe"]
+            self.become.assert_called_once_with(command)
+            run.assert_not_called()
+            self.assertEqual(self.run_launcher("0", run, threads=2), 7)
+            run.assert_called_once_with(command)
+            self.become.assert_not_called()
+
+    def test_debugger_keeps_parent_and_is_reaped(self):
+        debugger = unittest.mock.Mock()
+        self.assertEqual(self.run_launcher("0", lambda _: 23, debugger=debugger), 23)
+        self.become.assert_not_called()
+        debugger.kill.assert_called_once_with()
+        debugger.communicate.assert_called_once_with(timeout=2)
+
+    def test_become_falls_back_only_before_changing_process_state(self):
+        tree = ast.parse((DIST / "proton").read_text())
+        session = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Session")
+        method = next(node for node in session.body if isinstance(node, ast.FunctionDef) and node.name == "become")
+        streams = SimpleNamespace(stdout=io.StringIO(), stderr=None)
+        system = unittest.mock.Mock()
+        signals = unittest.mock.Mock()
+        scope = {"sys": streams, "os": system, "signal": signals}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "proton", "exec"), scope)  # noqa: S102
+        run = unittest.mock.Mock(return_value=19)
+        target = SimpleNamespace(env={}, log_file=None, run_proc=run)
+        closed = io.StringIO()
+        closed.close()
+        broken = unittest.mock.Mock(closed=False)
+        broken.flush.side_effect = BrokenPipeError
+        for stream in (None, closed, broken):
+            streams.stderr = stream
+            self.assertEqual(scope["become"](target, ["wine"]), 19)
+            run.assert_called_once_with(["wine"])
+            run.reset_mock()
+        signals.signal.assert_not_called()
+        system.execvpe.assert_not_called()
+        streams.stderr = io.StringIO()
+        system.execvpe.side_effect = OSError("exec failed")
+        with self.assertRaisesRegex(OSError, "exec failed"):
+            scope["become"](target, ["wine"])
+        system.execvpe.assert_called_once_with("wine", ["wine"], target.env)
+        run.assert_not_called()
 
     def test_cleanup_is_on_without_the_flag(self):
         observer = unittest.mock.MagicMock()

@@ -9,12 +9,14 @@ import filecmp
 import os
 import re
 import shutil
+import signal
 import errno
 import platform
 import resource
 import stat
 import subprocess
 import sys
+import threading
 import shlex
 import uuid
 import json
@@ -311,6 +313,32 @@ def log(msg):
         # There's not much we can usefully do about this: printing a
         # warning to stderr isn't going to work any better the second time
         pass
+
+def path_is_inside(path, dir_id, known):
+    """Whether a folder above path has the (st_dev, st_ino) dir_id; known caches answers by folder."""
+    walked = []
+    folder = os.path.dirname(path)
+    while True:
+        if folder in known:
+            result = known[folder]
+            break
+        try:
+            st = os.stat(folder)
+        except OSError:
+            result = False
+            break
+        walked.append(folder)
+        if (st.st_dev, st.st_ino) == dir_id:
+            result = True
+            break
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            result = False
+            break
+        folder = parent
+    for folder in walked:
+        known[folder] = result
+    return result
 
 def file_is_wine_builtin_dll(path):
     if os.path.islink(path):
@@ -906,6 +934,20 @@ class CompatData:
     def path(self, d):
         return self.base_dir + d
 
+    def drop_fex_cache_with_runtime_code(self):
+        user_dir = self.prefix_dir + "drive_c/users/steamuser"
+        cache_dir = user_dir + "/AppData/Local/fex-emu/DiskCache"
+        marker = cache_dir + "/no-runtime-code"
+        try:
+            if not os.path.isdir(user_dir) or os.path.exists(marker):
+                return
+            if os.path.isdir(cache_dir):
+                shutil.rmtree(cache_dir)
+            os.makedirs(cache_dir)
+            open(marker, "w").close()
+        except OSError as e:
+            log("Could not clear the FEX code cache: " + str(e))
+
     def remove_tracked_files(self):
         if not file_exists(self.tracked_files_file, follow_symlinks=True):
             log("Prefix has no tracked_files??")
@@ -1093,9 +1135,7 @@ class CompatData:
                 os.sync()
 
             stale_builtins = [self.prefix_dir + "/drive_c/windows/system32/amd_ags_x64.dll",
-                              self.prefix_dir + "/drive_c/windows/syswow64/amd_ags_x64.dll",
-                              self.prefix_dir + "/drive_c/windows/system32/ir50_32.dll",
-                              self.prefix_dir + "/drive_c/windows/syswow64/ir50_32.dll" ]
+                              self.prefix_dir + "/drive_c/windows/syswow64/amd_ags_x64.dll" ]
             for builtin in stale_builtins:
                 if file_exists(builtin, follow_symlinks=False) and file_is_wine_builtin_dll(builtin):
                     log("Removing stale builtin " + builtin)
@@ -1222,7 +1262,11 @@ class CompatData:
         # library of the same name, or of the old target if we don't ship one.
         builtin_arch_dirs = ('i386-unix', 'i386-windows', 'x86_64-unix', 'x86_64-windows',
                              'aarch64-unix', 'aarch64-windows')
-        own_lib_dir = os.path.realpath(g_proton.lib_dir) + "/"
+        # The links are written with the host path of our install and read back with the guest
+        # path, so the two spellings never match as strings: compare folders by inode instead.
+        own_lib = os.stat(g_proton.lib_dir)
+        own_lib = (own_lib.st_dev, own_lib.st_ino)
+        inside = {}
         replaced = 0
         for dir_, _, files in os.walk(self.prefix_dir + "/drive_c/windows"):
             for file_ in files:
@@ -1230,7 +1274,7 @@ class CompatData:
                 if not os.path.islink(path) or not file_is_wine_builtin_dll(path):
                     continue
                 target = os.path.normpath(os.path.join(dir_, os.readlink(path)))
-                if os.path.realpath(target).startswith(own_lib_dir):
+                if path_is_inside(target, own_lib, inside):
                     continue
                 arch_dir = os.path.basename(os.path.dirname(target))
                 ours = os.path.normpath(os.path.join(g_proton.lib_dir, "wine", arch_dir, os.path.basename(target)))
@@ -1276,7 +1320,61 @@ class CompatData:
         if file_exists(path + ".debug", follow_symlinks=False):
             os.remove(path + ".debug")
 
+    def set_known_dll(self, name, enable):
+        """Add a DLL to the prefix's KnownDLLs list, or take it off the list.
+
+        Wine loads the DLLs on this list from the system directory, also when the
+        game has a file of the same name in its own folder. wineboot reads the list
+        when the wineserver of the prefix starts, so the registry file is changed
+        directly, before that."""
+        reg = self.prefix_dir + "system.reg"
+        key = b"[System\\\\ControlSet001\\\\Control\\\\Session Manager\\\\KnownDLLs]"
+        entry = ('"%s"=' % name).encode()
+        try:
+            with open(reg, "rb") as reg_in:
+                lines = reg_in.readlines()
+        except OSError:
+            return
+
+        start = None
+        for i, line in enumerate(lines):
+            if line.startswith(key):
+                start = i + 1
+                break
+        if start is None:
+            return
+        if start < len(lines) and lines[start].startswith(b"#time="):
+            start += 1
+
+        found = None
+        for i in range(start, len(lines)):
+            if lines[i].startswith(b"["):
+                break
+            if lines[i].lower().startswith(entry):
+                found = i
+                break
+
+        if enable == (found is not None):
+            return
+        if enable:
+            lines.insert(start, ('"%s"="%s.dll"\n' % (name, name)).encode())
+        else:
+            del lines[found]
+
+        try:
+            with open(reg + ".new", "wb") as reg_out:
+                reg_out.writelines(lines)
+            os.replace(reg + ".new", reg)
+        except OSError:
+            log("Unable to update KnownDLLs in " + reg)
+
+    def setup_known_dlls(self):
+        # A ddraw.dll that the game ships in its own folder (GOG's DDrawCompat
+        # for example) would be loaded in front of D7VK and can't work with it.
+        self.set_known_dll("ddraw", self.use_d7vk_ddraw)
+
     def setup_ddraw(self, use_d7vk):
+        self.use_d7vk_ddraw = False
         wine_ddraw64 = g_proton.arch_pe_dir("wine", False) + "ddraw.dll"
         wine_ddraw32 = g_proton.arch_pe_dir("wine", True) + "ddraw.dll"
         d7vk_ddraw = g_proton.arch_pe_dir("wine/d7vk", True) + "ddraw.dll"
@@ -1306,6 +1404,7 @@ class CompatData:
         try_copy(wine_ddraw32, syswow64_wine_ddraw, prefix=self.prefix_dir, link_debug=True)
         try_copy(d7vk_ddraw, syswow64_ddraw, prefix=self.prefix_dir, link_debug=True)
         append_to_env_str(g_session.env, "WINEDLLOVERRIDES", "ddraw=n,b", ";")
+        self.use_d7vk_ddraw = True
 
     def migrate_user_paths(self):
         #move winxp-style paths to vista+ paths. we can't do this in
@@ -1788,11 +1887,12 @@ def default_compat_config():
                 "1180660", #Tell Me Why
                 "1238430", #Tell Me Why Chapter 2
                 "1266670", #Tell Me Why Chapter 3
-                # Other issues arising from OWPR code path in apps, e. g., hitting unimplemented bits in
-                # d3dcompiler.
                 "230410", #Warframe
                 "3513350", #Wuthering Waves
                 "3728370",
+                "4520000",
+                "5187730",
+                "5270630", 
                 ]:
             ret.add("noopwr")
 
@@ -1909,6 +2009,7 @@ def default_compat_config():
                 "3513350", #Wuthering Waves
                 "3837340", #FINAL FANTASY VII
                 "3285880", #MONOMOOON
+                "356500", #STAR WARS Galactic Battlegrounds Saga (Xalia covers the name prompt on X11)
                 ]:
             ret.add("noxalia")
 
@@ -1954,6 +2055,8 @@ default_cpu_limit = {
     "115320"    :  "8",   # Prototype 2
     "65540"     :  "16",  # Gothic 1 Classic
     "1038250"   :  "P",   # DIRT 5
+    "607890"    :  "16",  # Sword Art Online: Hollow Realization Deluxe Edition
+    "4084710"   :  "16",  # Rayman Legends Retold    
 }
 
 fex_application_profiles = {
@@ -2059,6 +2162,9 @@ class Session:
                 "1580240",  # Rune Factory 4 Special (#843)
                 "3564740",  # Where Winds Meet (#829)
                 "4125930",  # Punishing: Gray Raven (#616)
+                "447040",  # Watch_Dogs 2 (#1011)
+                "3357650",  # PRAGMATA (#1015)
+                "3764200",  # Resident Evil Requiem (#1102)
                 ]:
             self.env.setdefault("PROTON_SONY_AUTO_XINPUT", "0")
 
@@ -2095,8 +2201,9 @@ class Session:
                 "606880",  # Greedfall
                 "570940",  # Dark Souls Remastered
                 "278080", # Dynasty Wariors 8: Xtreme Legends Complete Edition
+                "447040",  # Watch_Dogs 2 (#1011)
                 ]:
-            self.env["PROTON_SONY_DUALSENSE_AS_DUALSHOCK4"] = "1"
+            self.env.setdefault("PROTON_SONY_DUALSENSE_AS_DUALSHOCK4", "1")
 
         # Some games only support DS4 v1
         if appid in [
@@ -2112,9 +2219,13 @@ class Session:
                 ]:
             self.env["WINE_DISABLE_EXE_ASLR"] = "1"
 
-        # Work around MH Wilds audio device quirk
+        # Work around MH Wilds audio device quirk. Other RE Engine games look
+        # for the same USB audio entries before opening the DualSense haptics
+        # endpoint. (#1015)
         if appid in [
                 "2246340", # Monster Hunter Wilds
+                "3357650", # PRAGMATA
+                "3764200", # Resident Evil Requiem (#1102)
                 ]:
             self.env["PROTON_ENABLE_MHWILDS_USB_AUDIO"] = "1"
 
@@ -2139,6 +2250,8 @@ class Session:
                 "2909400",  # Final Fantasy VII Rebirth
                 "2420110",  # Horizon Forbidden West Complete Edition
                 "2561580",  # Horizon Zero Dawn Remastered
+                "3357650",  # PRAGMATA (#1015)
+                "3764200",  # Resident Evil Requiem (#1102)
                 ]:
             self.env.setdefault("PROTON_SONY_WINDOWS_DEVICE_NAMES", "1")
 
@@ -2205,6 +2318,8 @@ class Session:
             if self.env["SteamGameId"] in [
                     "747920", # Hero Plus
                     "4005300", # Dating 4 Girls
+                    "518920", # Surgeon Simulator: Experience Reality
+                    "457420", # Surgeon Simulator VR: Meet The Medic
                     ]:
                 self.env["PROTON_USE_WOW64"] = "1"
 
@@ -2834,6 +2949,40 @@ class Session:
                     "VK_IMPLICIT_LAYER_PATH",
                     g_proton.dist_dir + "share/steam-overlay-wayland/implicit_layer.d",
                     ":")
+                # Steam draws the overlay of OpenGL games, and takes their
+                # screenshots, when a game swaps a frame through GLX. A game
+                # on winewayland swaps through EGL, so the overlay bridge
+                # calls Steam's swap hook on the game's frame itself. This
+                # library answers what the hook asks GLX, and passes everything
+                # else through. It has to come directly after Steam's in the
+                # preload list: Steam's hook calls the next library that has
+                # the function, and other preloaded hooks, such as MangoHud's,
+                # go to libGL from there without calling what follows them.
+                # PROTON_WAYLAND_GL_OVERLAY_WINDOW=1 goes back to showing the
+                # overlay in the bridge's own window above the game, which
+                # Steam's screenshots do not see. Not used for umu launches,
+                # which keep that window.
+                glx_standin = "liblsteamclient_overlay_glx.so.1"
+                if (not nonzero(self.env.get("PROTON_WAYLAND_GL_OVERLAY_WINDOW", "0")) and
+                        "UMU_ID" not in os.environ and
+                        "gameoverlayrenderer.so" in self.env.get("LD_PRELOAD", "") and
+                        any(os.path.exists(g_proton.lib_dir + arch + "/" + glx_standin)
+                            for arch in ("x86_64-linux-gnu", "i386-linux-gnu"))):
+                    # found through LD_LIBRARY_PATH for either architecture
+                    preload = self.env["LD_PRELOAD"]
+                    renderer_end = (preload.rindex("gameoverlayrenderer.so") +
+                                    len("gameoverlayrenderer.so"))
+                    self.env["LD_PRELOAD"] = (preload[:renderer_end] + ":" + glx_standin +
+                                              preload[renderer_end:])
+                    self.env["WINE_WAYLAND_STEAM_OVERLAY_INLINE"] = "1"
+                    # The overlay in the frame is scaled along with it when
+                    # the game uses a lower display mode. Let Wine scale what
+                    # the game draws into a frame of the window's size on
+                    # screen instead, so the overlay keeps the screen's
+                    # resolution, as with the Vulkan fullscreen hack below.
+                    self.env.setdefault("WINE_DISABLE_OPENGL_FULLSCREEN_HACK", "0")
+                else:
+                    self.env["WINE_WAYLAND_STEAM_OVERLAY_INLINE"] = "0"
             # Lets Wine give the driver PASS_THROUGH for HDR swapchains (Windows
             # HDR descriptions) while the Steam overlay and MangoHud still see
             # the real HDR colorspace, so they draw with correct colors.
@@ -2841,6 +2990,10 @@ class Session:
             if (os.path.isdir(hdr_layer_dir) and
                     not nonzero(self.env.get("DISABLE_WINE_HDR_COLORSPACE_LAYER", "0"))):
                 append_to_env_str(self.env, "VK_ADD_LAYER_PATH", hdr_layer_dir, ":")
+                # The loader ignores VK_ADD_LAYER_PATH while VK_LAYER_PATH is
+                # set, as pressure-vessel does in the Steam runtime container.
+                if "VK_LAYER_PATH" in self.env:
+                    append_to_env_str(self.env, "VK_LAYER_PATH", hdr_layer_dir, ":")
                 self.env["WINE_HDR_COLORSPACE_LAYER"] = "1"
             # Set primary monitor if given
             if "PROTON_WAYLAND_MONITOR" in self.env:
@@ -2856,8 +3009,13 @@ class Session:
             self.dlloverrides["winewayland.drv"] = "b"
             # This is required for OpenGL to work on winewayland
             self.env["WINE_USE_EGL"] = "1"
-            # FSHack is not supported on winewayland (yet)
+            # The OpenGL fullscreen hack is only used on winewayland where
+            # Steam draws its overlay into the frame of the game (above).
+            # The Vulkan one scales lower resolutions to the window's size on
+            # screen, so host layers like the Steam overlay keep the screen's
+            # resolution instead of being scaled along with the game.
             self.env["WINE_DISABLE_FULLSCREEN_HACK"] = "1"
+            self.env.setdefault("WINE_DISABLE_VULKAN_FULLSCREEN_HACK", "0")
             # Enable the move hack
             self.env.setdefault("WINE_MOVE_HACK", "1")
             # It is not possible for winewayland to support xalia since
@@ -3061,6 +3219,13 @@ class Session:
 
         if platform.machine() == 'aarch64':
             self.env.setdefault("FEX_DISKCACHE", "1")
+            if "FEX_DISKCACHEANONCACHING" not in self.env:
+                # Code a game's own JIT writes rarely matches at the next launch, so its entries only
+                # pile up, and every process of the game loads the whole index into memory.
+                self.env["FEX_DISKCACHEANONCACHING"] = "0"
+                # runinprefix has not reached its pre-write SID step yet.
+                if update_prefix_files:
+                    g_compatdata.drop_fex_cache_with_runtime_code()
             if os.environ.get("SteamGameId", 0) == "1167630": # Teardown
                 # https://github.com/microsoft/mimalloc/issues/958
                 self.env["MIMALLOC_DISABLE_REDIRECT"] = "1"
@@ -3086,6 +3251,24 @@ class Session:
         if local_env is None:
             local_env = self.env
         return subprocess.call(args, env=local_env, stderr=self.log_file, stdout=self.log_file)
+
+    def become(self, args):
+        # Only fall back before changing process state. Never retry a failed exec.
+        if any(stream is None or stream.closed for stream in (sys.stdout, sys.stderr)):
+            return self.run_proc(args)
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except (AttributeError, OSError, ValueError):
+            return self.run_proc(args)
+
+        # Python ignores these two, and an ignored signal stays ignored in the program that takes over.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+        if self.log_file is not None:
+            os.dup2(self.log_file.fileno(), 1)
+            os.dup2(self.log_file.fileno(), 2)
+        os.execvpe(args[0], args, self.env)
 
     def run(self):
         umu_without_steam = "UMU_ID" in os.environ and os.environ.get("UMU_USE_STEAM") != "1"
@@ -3138,7 +3321,9 @@ class Session:
             else:
                 argv = [g_proton.wine_bin, "c:\\windows\\system32\\steam.exe"]
 
+        command = adverb + argv + sys.argv[2:] + self.cmdlineappend
         observer = None
+        observer_disabled = False
 
         def observer_note(message):
             # log() handles OSError only; a closed stderr raises ValueError. Diagnostics must
@@ -3161,6 +3346,8 @@ class Session:
                     self.log_file if self.log_file is not None else sys.stderr,
                     mirror=sys.stderr, wineserver_path=g_proton.wineserver_bin)
                 observer.start()
+            else:
+                observer_disabled = True
         except Exception as exc:
             observer_note("SoftDenchi observer could not start: " + type(exc).__name__)
             if observer is not None:
@@ -3169,9 +3356,15 @@ class Session:
                 except Exception as stop_exc:  # noqa: BLE001 -- diagnostics must not block the launch
                     observer_note("SoftDenchi observer could not stop: " + type(stop_exc).__name__)
             observer = None
+
+        # Both the observer and background protonfixes need this parent. Keep the
+        # run_proc path on observer errors, even if its thread has already exited.
+        if observer_disabled and remote_debug_proc is None and threading.active_count() == 1:
+            return self.become(command)
+
         rc = None
         try:
-            rc = self.run_proc(adverb + argv + sys.argv[2:] + self.cmdlineappend)
+            rc = self.run_proc(command)
             if observer is not None:
                 try:
                     observer.launcher_returned()
@@ -3262,10 +3455,12 @@ if __name__ == "__main__":
         #start target app
         setup_game_dir_drive()
         setup_steam_dir_drive()
+        g_compatdata.setup_known_dlls()
         rc = g_session.run()
     elif sys.argv[1] == "waitforexitandrun":
         #wait for wineserver to shut down
         g_session.run_proc([g_proton.wineserver_bin, "-w"])
+        g_compatdata.setup_known_dlls()
         #then run
         rc = g_session.run()
     elif sys.argv[1] == "runinprefix":
