@@ -4,7 +4,7 @@ Wine's wineserver makes the user SID from /etc/machine-id and getuid(). DroidDec
 proot ("NativeGuest", DDNATV_ROOT in the environment) reports getuid() as 0, so an existing
 prefix would get another SID. This Proton's wineserver uses the SID kept in the prefix's
 .softdenchi-user-sid when the file is there (and stops when it is there but not valid). The
-prefix preparation tool writes that file under proot.
+prefix preparation tool can write it from the marker without proot (recovery.sh 4 in 2.0.5).
 
 This module stops a launch without proot that would silently use another SID: an existing prefix
 (system.reg is there) with neither a valid SID file nor a "created without proot" marker made for
@@ -105,13 +105,15 @@ def machine_prefix(path=MACHINE_ID):
 
 
 def marker_state(prefix, machine):
-    """"absent", "current" (made for this machine-id) or "other" (anything else at the name)."""
+    """Distinguish a changed machine ID from a missing or unusable marker for recovery advice."""
     state, data = _read_regular(prefix, MARKER, 64)
     if state == "absent":
         return "absent"
     if state == "ok" and machine is not None and data == (machine + "\n").encode("ascii"):
         return "current"
-    return "other"
+    if state == "ok" and re.fullmatch(rb"[0-9A-Fa-f]{16}\n", data):
+        return "other"
+    return "invalid"
 
 
 def _place_marker(prefix, machine):
@@ -176,9 +178,10 @@ def before_session(prefix, env, verb, machine_id=MACHINE_ID):
     if sid == "invalid":
         raise Stop(SID_FILE + " is not a valid user SID file")
     if marker == "other":
-        raise Stop(MARKER + " was not made for this /etc/machine-id (the SID would change)")
-    raise Stop("this prefix was not made without proot and has no " + SID_FILE
-               + " (the SID would change); prepare it under proot first")
+        raise Stop(MARKER + " does not match /etc/machine-id (the SID would change). Keep this prefix. "
+                   "After closing Wine, use bash recovery.sh option 4 in tool 2.0.5 if this game is listed.")
+    raise Stop("no usable " + MARKER + " or " + SID_FILE + " (the SID would change). "
+               "Keep this prefix. Check bash status.sh and ask for help before making changes. Do not reset or redo.")
 
 
 def before_prefix_write(prefix, env, verb):

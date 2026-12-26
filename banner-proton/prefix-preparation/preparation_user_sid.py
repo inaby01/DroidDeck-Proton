@@ -2,7 +2,7 @@
 
 Wine's wineserver makes the user SID ``S-1-5-21-<a>-<b>-<uid>-1000`` from the first 16 characters of
 /etc/machine-id and getuid(). Without proot getuid() is 0, so the SID of a prefix made under proot would
-change; the preparation Proton (r2 and later) uses the SID kept in ``pfx/.softdenchi-user-sid`` instead,
+change; the preparation Proton (since 11-12.8-softdenchi-r2) uses the SID kept in ``pfx/.softdenchi-user-sid`` instead,
 and marks a prefix it made without proot (``.softdenchi-created-without-proot``). status.sh reads both to
 tell whether the Proton's SID step would stop a launch (design 7.3).
 

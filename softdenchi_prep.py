@@ -567,7 +567,7 @@ class Launch:
             except (OSError, vc.Invalid) as exc:
                 template = exc
         detail.update(template_size=size, appended=len(tail), appended_sha256=tail_sha256)
-        self.template = {"template": template, "original": original, "tail_sha256": tail_sha256, "detail": detail}
+        self.template = {"template": template, "original": original, "detail": detail}
 
     def fail(self, reason):
         """The SID step or the prefix creation stopped the launch after the request was taken."""

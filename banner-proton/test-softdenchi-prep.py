@@ -664,7 +664,7 @@ class FakeWine:
         self.wineserver = root / "wineserver"
         extra = f"[ \"$1\" = cmd.exe ] && cp '{rewrite[0]}' '{rewrite[1]}'\n" if rewrite else ""
         for path, body in ((self.wine, extra), (self.wineserver, "")):
-            path.write_text(f"#!/bin/sh\necho \"$0 $*\" >> '{self.log}'\n{body}exit 0\n")
+            path.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> '{self.log}'\n{body}exit 0\n")
             path.chmod(0o755)
 
     def calls(self):
@@ -793,6 +793,15 @@ class StageTests(Base):
         self.assertEqual(json.loads((self.place() / launch.RESULT).read_text())["state"], "failed")
 
     def test_droiddecks_appended_vc_record_is_released(self):
+        self.check_vc_template(42, 34433, "14.42.34433.0", appended=True)
+
+    def test_same_numeric_version_still_restores_the_four_original_keys(self):
+        self.check_vc_template(51, 36247, "14.51.36247.00", appended=True)
+
+    def test_same_numeric_version_without_droiddeck_values_is_kept(self):
+        self.check_vc_template(51, 36247, "14.51.36247.00", appended=False)
+
+    def check_vc_template(self, minor, build, version, appended):
         import preparation_vc_record as vc
 
         def key(ident, minor, build, version):
@@ -801,13 +810,14 @@ class StageTests(Base):
                     f"\"Major\"=dword:0000000e\n\"Minor\"=dword:{minor:08x}\n\"Rbld\"=dword:00000000\n"
                     f"\"Version\"=\"{version}\"\n")
         own = ("native-arm64", "native-x64", "wow-x64", "wow-x86")
-        archive = "WINE REGISTRY Version 2\n" + "".join(key(ident, 42, 34433, "14.42.34433.0") for ident in own)
+        archive = "WINE REGISTRY Version 2\n" + "".join(key(ident, minor, build, version) for ident in own)
         registry = self.proton / "files/share/default_pfx_arm64/system.reg"
         registry.write_text(archive)
         prep.record_template(str(self.proton / "files/share"), str(self.proton / prep.TEMPLATE_FILE))
         # DroidDeck appends to the template at a Steam start (droiddeck-seed-redists).
-        with open(registry, "a") as stream:
-            stream.write("\n" + "\n".join(key(ident, 51, 36247, "v14.51.36247.00") for ident in vc.KEYS))
+        if appended:
+            with open(registry, "a") as stream:
+                stream.write("\n" + "\n".join(key(ident, 51, 36247, "v14.51.36247.00") for ident in vc.KEYS))
         after = self.root / "after.reg"
         after.write_text(archive)
         compat = self.compat()
@@ -815,8 +825,17 @@ class StageTests(Base):
         place, _, returned = self.run_launch(compat)
         self.assertEqual(returned, "game")
         stage = next(item for item in json.loads((place / launch.RESULT).read_text())["stages"] if item["name"] == "vc-record")
-        self.assertEqual((stage["detail"]["decision"], stage["detail"]["verified"]), ("release", True))
-        self.assertTrue(any(" cmd.exe /d /c " in call for call in self.fake.calls()))
+        commands = [call for call in self.fake.calls() if " cmd.exe /d /c " in call]
+        if appended:
+            self.assertEqual((stage["detail"]["decision"], stage["detail"]["verified"]), ("release", True))
+            self.assertEqual(stage["detail"]["values"], 36)
+            self.assertEqual(len(commands), 1)
+            for ident in own:
+                self.assertIn(f"add HKLM\\{vc.KEYS[ident]} /v Version /t REG_SZ /d {version} /reg:64 /f", commands[0])
+        else:
+            self.assertEqual(stage["detail"]["decision"], "template-original")
+            self.assertEqual(stage["detail"]["values"], 24)
+            self.assertEqual(commands, [])
 
     def test_an_appended_template_tail_is_read(self):
         compat = self.compat()
@@ -828,7 +847,8 @@ class StageTests(Base):
                                         str(self.root / "games/game.exe"), self.lib_dir, PREFIX_VERSION,
                                         str(self.proton / "files/share/default_pfx_arm64") + "/", lambda text: None)
         self.addCleanup(state.close)
-        self.assertIsNotNone(state.template["tail_sha256"])
+        tail = b"\n[Software\\\\Wow6432Node\\\\Other] 1\n"
+        self.assertEqual(state.template["detail"]["appended_sha256"], hashlib.sha256(tail).hexdigest())
 
 
 class ProtonCallTests(unittest.TestCase):
@@ -862,7 +882,6 @@ class ProtonCallTests(unittest.TestCase):
         self.assertLess(sid, init)
         self.assertLess(init, after)
         self.assertLess(after, fixes)
-
 
     @staticmethod
     def execute(nodes, scope):

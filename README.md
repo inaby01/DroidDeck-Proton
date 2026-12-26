@@ -563,7 +563,10 @@ file `softdenchi_user_sid_support` in the distribution tells the tool this. With
 (`softdenchi_sid.py`) stops a launch, before Wine starts, of an existing prefix that has neither a
 valid SID file nor a `pfx/.softdenchi-created-without-proot` marker for the current
 `/etc/machine-id`; it puts that marker in a prefix it is about to create without proot, and a launch
-under proot removes it.
+under proot removes it. If the machine ID changes and the original marker is valid, close Wine
+and use `bash recovery.sh` option 4 in tool 2.0.5 if it lists the game. If both the marker and
+saved SID are missing or unusable, keep the prefix and check `bash status.sh` before seeking help.
+Resetting or redoing the prefix would erase its authentication state.
 
 `patches/softdenchi-fd-diag.patch` (ours, applied last) writes lines starting with `softdenchi-fd-diag:`
 to stderr (the session log), with numbers only, to tell where a new process's wineserver socket

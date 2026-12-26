@@ -101,7 +101,11 @@ class BeforeSessionTests(Fixture):
 
     def test_existing_prefix_without_value_or_marker_stops(self):
         self.existing()
-        self.assertIn("SID would change", self.stops(WITHOUT))
+        reason = self.stops(WITHOUT)
+        self.assertIn("SID would change", reason)
+        self.assertIn("status.sh", reason)
+        self.assertIn("Do not reset or redo", reason)
+        self.assertNotIn("recovery.sh", reason)
 
     def test_build_environment_profile_list_only_still_stops(self):
         self.existing()
@@ -163,7 +167,9 @@ class BeforeSessionTests(Fixture):
         self.before(WITHOUT)
         (self.pfx / "system.reg").write_text("x")
         self.machine_id.write_text("fedcba9876543210" + "0" * 16)
-        self.assertIn("machine-id", self.stops(WITHOUT))
+        reason = self.stops(WITHOUT)
+        self.assertIn("machine-id", reason)
+        self.assertIn("recovery.sh option 4", reason)
 
     def test_unreadable_or_odd_marker_stops(self):
         self.existing()
@@ -172,7 +178,9 @@ class BeforeSessionTests(Fixture):
             with self.subTest(make=make):
                 path = self.pfx / MARKER
                 make(path)
-                self.stops(WITHOUT)
+                reason = self.stops(WITHOUT)
+                self.assertIn("status.sh", reason)
+                self.assertNotIn("recovery.sh", reason)
                 if path.is_dir() and not path.is_symlink():
                     path.rmdir()
                 else:
