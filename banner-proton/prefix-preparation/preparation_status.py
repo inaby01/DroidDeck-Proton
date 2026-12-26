@@ -455,21 +455,31 @@ def exit_lines(row_found, slot, redo):
 
 # ---- the preparation Protons -------------------------------------------------------------------------
 
+FEX_PARENT_NOTE = ("この束の準備用Protonは配置も置き直しもできません。compatibilitytools.d の所有者が"
+                   "実行ユーザーと違うか、権限が 0700 ではありません。")
+
+
 def bundle_slot_check(ctx, collect=True):
     """The bundle's payload from the asset folder and its placed folder: {"payload", "slot", "differences"}."""
     import preparation_selection as selection
     from preparation_customization import plan_customizations
-    from preparation_installation import verify_slot
+    from preparation_installation import fex_placement_blocked, verify_slot
     from preparation_payload import fex_contract
     found = {"payload": "unverified", "slot": "unverified", "directory": view_of.bundle_slot(ctx.config)}
     try:
         inventory = selection.read_payload_inventory(ctx.config, ctx.directory)
-        fex_contract(inventory)
+        contract = fex_contract(inventory)
         found["payload"] = "verified"
         custom = plan_customizations(inventory, ctx.config["payload"]["archive"], ctx.config["payload"]["mode"],
                                      ctx.renderer)
         found["inventory"], found["customization"] = inventory, custom
         tool = safe_path(ctx.steam / "compatibilitytools.d" / custom.directory, ctx.steam)
+        if fex_placement_blocked(contract, tool.parent):
+            # The parent alone does not establish a content difference or justify removal or replacement.
+            found["placement_blocked"] = "fex-parent"
+            if not os.path.lexists(tool):
+                found["slot"] = "absent"
+            return found
         if not os.path.lexists(tool):
             found["slot"] = "absent"
             return found
@@ -511,6 +521,8 @@ def slot_rows(ctx, bundle_found, settings_view, games):
 
 def _print_slots(output, rows, bundle_found):
     print(file=output)
+    if bundle_found.get("placement_blocked") == "fex-parent":
+        print(FEX_PARENT_NOTE, file=output)
     print("置いてある準備用Proton" + ("" if rows else ": なし"), file=output)
     for item in rows:
         state = "使える（本体が取り込み済み）" if item["usable"] else "置いた（取り込み待ち：Steamを1回起動すると本体が取り込みます）"
@@ -519,6 +531,8 @@ def _print_slots(output, rows, bundle_found):
         if item["bundle"]:
             if bundle_found["slot"] == "verified":
                 print("  中身: 配布物と一致", file=output)
+            elif bundle_found.get("placement_blocked") == "fex-parent":
+                print("  中身: 親フォルダーの条件を満たさないため未確認", file=output)
             elif bundle_found["slot"] != "absent":
                 error = bundle_found.get("error") or {}
                 detail = error.get("tree_diagnostic") or {}

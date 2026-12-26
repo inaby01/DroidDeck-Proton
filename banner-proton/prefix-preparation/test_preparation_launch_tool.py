@@ -216,6 +216,59 @@ class LaunchFixture(unittest.TestCase):
 
 
 class PlacementTests(LaunchFixture):
+    def shipped_appconfig(self):
+        self.source.make_archive(extra={"files": None, "files/share": None, "files/share/fex-emu": None,
+                                        "files/share/fex-emu/AppConfig": None,
+                                        "files/share/fex-emu/AppConfig/example.json": b"{}"})
+        self.config = bundle(self.source.archive.name, self.source.sha, self.after)
+
+    def test_nonprivate_parent_prevents_placement_and_status_explains_why(self):
+        self.shipped_appconfig()
+        self.slot.parent.mkdir()
+        self.slot.parent.chmod(0o755)
+        _, report, output = self.script("status")
+        self.assertEqual(report["bundle_slot"]["slot"], "absent")
+        self.assertIn("compatibilitytools.d", output)
+        self.assertIn("0700", output)
+        _, report, output = self.script("prepare", "y\n")
+        self.assertEqual(report["status"], "stopped", output)
+        self.assertNotIn("placed_slot_differs", report)
+        self.assertFalse(self.slot.exists())
+        self.assertFalse(self.place().exists())
+
+    def test_parent_change_after_adoption_does_not_block_requests_or_allow_replacement(self):
+        self.shipped_appconfig()
+        self.place_and_adopt()
+        self.slot.parent.chmod(0o755)
+        before = self.tree(self.slot)
+        with self.assertRaisesRegex(Invalid, "private 0700") as caught:
+            batch.plan_placement(self.ctx(), replacing=True)
+        self.assertFalse(hasattr(caught.exception, "installed_tree_diagnostic"))
+        _, report, output = self.script("prepare", "n\n")
+        self.assertEqual(report["status"], "cancelled", output)
+        self.assertFalse(self.place().exists())
+        _, report, output = self.script("prepare", "y\n")
+        self.assertEqual(report["status"], "done", output)
+        self.assertEqual(report["placed_slot_differs"]["check"], "fex-parent")
+        self.assertNotIn("placement", report)
+        self.assertIn("0700", output)
+        self.assertNotIn("recovery.sh の2", output)
+        self.assertTrue((self.place() / "request.json").is_file())
+        self.assertFalse(self.compatdata().exists())
+        _, report, output = self.script("status")
+        self.assertEqual(report["bundle_slot"]["slot"], "unverified")
+        self.assertIn("0700", output)
+        self.assertNotIn("置き直せます", output)
+        self.environment["DDNATV_ROOT"] = "/"
+        _, _, output = self.script("recovery", "2\nn\n")
+        self.assertIn("0700", output)
+        self.assertIn("確かめられないため、消しません", output)
+        self.assertIn("整理できるものはありません", output)
+        self.assertEqual(self.tree(self.slot), before)
+        self.assertEqual(self.slot.parent.stat().st_mode & 0o777, 0o755)
+        self.slot.parent.chmod(0o700)
+        self.assertEqual(self.script("status")[1]["bundle_slot"]["slot"], "verified")
+
     def test_prepare_places_without_the_wrapper_and_then_only_reuses(self):
         code, report, output = self.script("prepare", "y\n")
         self.assertEqual(code, 2)

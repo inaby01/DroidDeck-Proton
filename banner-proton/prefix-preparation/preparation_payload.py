@@ -679,10 +679,9 @@ def fex_contract(inventory):
     return FEX_PAYLOAD_CONTRACT
 
 
-def require_private_fex_parent(parent):
+def private_fex_parent(parent):
     info = safe_path(parent).stat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
-            "private 0700 tool parent required for FEX runtime contract")
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
 
 
 def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
@@ -715,7 +714,7 @@ def verify_fex_runtime_tree(root, inventory, overlays=None, collect=False):
             # without this contract). Only DroidDeck's redist step, which runs on the Steam start before the
             # first launch, is accepted then; Python caches only with AppConfig, as in 2.0.0.
             return None
-        require_private_fex_parent(parent)
+        require(private_fex_parent(parent), "private 0700 tool parent required for FEX runtime contract")
         before = directory.lstat()
         if shipped:
             # The walk compares kind, mode and all contents, with its usual difference report.

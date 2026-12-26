@@ -283,7 +283,11 @@ def interactive_batch(directory, renderer, config, *, input_stream=None, output_
         requests, skipped = request_list(ctx, games)
         report["skipped"] = skipped
         print(file=output)
-        if differs is not None:
+        if differs is not None and differs.get("check") == "fex-parent":
+            from preparation_status import FEX_PARENT_NOTE
+            print(FEX_PARENT_NOTE, file=output)
+            print("置いてある準備用Protonの中身は未確認です。置き直さずに準備の依頼へ進みます。", file=output)
+        elif differs is not None:
             why = " ".join(str(part) for part in (differs.get("check"), differs.get("relative_path")) if part)
             print("この束の準備用Protonは置いてありますが、配布物と違います（" + _text(why or "違い") + "）。置き直さずに続けます"
                   "（置き直すには recovery.sh の2）。", file=output)

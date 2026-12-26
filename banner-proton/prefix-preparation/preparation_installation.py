@@ -17,7 +17,7 @@ from preparation_payload import (
     FEX_PAYLOAD_CONTRACT,
     fex_contract,
     inspect_archive,
-    require_private_fex_parent,
+    private_fex_parent,
     runtime_writes,
     verify_fex_runtime_tree,
     verify_published_tree,
@@ -71,6 +71,11 @@ def verify_slot(directory, inventory, overlays, collect=False):
     return verify_published_tree(directory, inventory, overlays, collect=collect)
 
 
+def fex_placement_blocked(contract, parent):
+    """A missing parent is created privately by the writer."""
+    return contract == FEX_PAYLOAD_CONTRACT and parent.exists() and not private_fex_parent(parent)
+
+
 def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, replacing=False):
     """``replacing`` (recovery.sh 2) plans a new tree for a destination that holds a slot which does not
     match; nothing here compares or changes that slot."""
@@ -82,8 +87,12 @@ def plan_installation(*, archive, sha512, archive_root, mode, steam, renderer, r
     require(inventory.external_links == 0, "external payload links require separate policy")
     customization = checked("expected-customizations", plan_customizations, inventory, safe_path(archive).name, mode, renderer)
     destination = safe_path(steam / "compatibilitytools.d" / customization.directory, steam)
-    if contract == FEX_PAYLOAD_CONTRACT and destination.parent.exists():
-        require_private_fex_parent(destination.parent)
+    if fex_placement_blocked(contract, destination.parent):
+        error = Invalid("private 0700 compatibilitytools.d required for FEX AppConfig")
+        if not replacing and destination.is_dir():
+            # Design 4.3: report the difference for an existing slot. No placement or verified reuse.
+            error.installed_tree_diagnostic = {"check": "fex-parent"}
+        raise error
     action, tool_writes = "install-new", None
     if replacing:
         require(destination.is_dir(), "no slot to replace")

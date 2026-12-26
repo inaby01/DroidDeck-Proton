@@ -109,7 +109,11 @@ A bundle produces three scripts. Each embeds the same sources and the bundle, an
 - Nothing of DroidDeck is read for the placement (no helper templates, no label, no registered game).
 - A placed bundle folder that no longer matches is shown by `prepare.sh` and `status.sh` (what differs)
   and `prepare.sh` goes on with the requests (design 4.3: DroidDeck's launch uses that folder either
-  way); `recovery.sh` 2 replaces it.
+  way). If the parent of a placed folder with shipped `AppConfig` no longer meets the ownership
+  or 0700 requirement, the tool warns before asking for confirmation and leaves the contents
+  unverified. Requests still use the usual eligibility checks. Neither placement nor replacement
+  can proceed until the parent meets the requirement. A parent warning alone does not make the
+  folder eligible for removal. For a content mismatch, use `recovery.sh` 2 to replace the folder.
 
 ## Requests
 
